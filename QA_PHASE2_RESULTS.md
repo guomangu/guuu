@@ -1,6 +1,6 @@
 # Résultats QA — Phase 2
 
-**Date :** 11 décembre 2026  
+**Date :** 11 décembre 2026
 **Nature :** revue documentaire et contrôles statiques du dépôt guuu.
 
 ## Résultats observés
@@ -22,12 +22,16 @@
 
 ## Vérifications locales exécutées
 
-Dans le worktree `worker_tests`, après les changements de ce rapport :
+Dans le worktree `worker_tests`, après la correction :
 
 | Commande | Résultat |
 | --- | --- |
 | `git diff --check` | Réussie (code retour 0, aucune sortie). |
 | `git status --short --branch` | A montré uniquement les documents QA de ce worktree en modification avant commit. |
+
+Après la fusion du premier rapport QA, `git show --check` sur le dépôt principal
+a signalé un espace final sur la ligne de date ci-dessus. Il a été retiré dans
+ce correctif; ce contrôle après fusion explique la correction de forme.
 
 Aucun build, lint applicatif ou test automatisé n'est applicable : le dépôt ne
 contient pas encore les applications ou une suite de tests de phase 2.
