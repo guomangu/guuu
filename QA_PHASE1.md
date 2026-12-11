@@ -6,7 +6,7 @@ Cette checklist vérifie les fichiers et les prérequis locaux. Elle ne prouve n
 
 - [ ] L'exemple d'environnement ne contient aucun secret réel; `.env` et les données persistantes sont ignorés par Git.
 - [ ] Le Compose expose uniquement les ports nécessaires; l'API Peergos sur `8000` reste privée au réseau Compose.
-- [ ] Les variables `PEERGOS_IMAGE` et `CADDY_IMAGE` présentes dans `.env.example` correspondent aux références utilisées par Compose et contiennent chacune un tag explicite ou un digest; aucun `PEERGOS_TAG` inutilisé ne laisse l'image implicite.
+- [ ] `PEERGOS_IMAGE` et `CADDY_IMAGE` sont volontairement vides dans `.env.example`; une fois `.env` renseigné, chaque valeur contient une référence `image:tag` explicite ou un digest, et Compose refuse les valeurs vides. Aucun `PEERGOS_TAG` inutilisé ne laisse l'image implicite.
 - [ ] Les arguments Peergos, le chemin du volume de données, la configuration S3 et les paramètres mémoire sont documentés comme dépendants de la version choisie.
 - [ ] Caddy ne configure pas `tls { dns <provider> ... }` avec une image standard sans module DNS. Le wildcard est présenté comme conditionné à DNS-01, à un provider construit dans Caddy et à un domaine correctement configuré.
 - [ ] La documentation décrit ports, DNS, préparation des identifiants S3, protections des secrets et étapes manuelles avant tout démarrage.
