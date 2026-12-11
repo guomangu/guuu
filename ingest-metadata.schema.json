@@ -19,6 +19,7 @@
     "cast": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 50 },
     "videoFile": { "$ref": "#/$defs/relativeFile" },
     "audioFile": { "$ref": "#/$defs/relativeFile" },
+    "comicFile": { "$ref": "#/$defs/relativeFile" },
     "coverFile": { "$ref": "#/$defs/relativeFile" },
     "posterFile": { "$ref": "#/$defs/relativeFile" },
     "backdropFile": { "$ref": "#/$defs/relativeFile" },
@@ -89,7 +90,7 @@
     },
     {
       "if": { "properties": { "type": { "const": "comic" } }, "required": ["type"] },
-      "then": { "required": ["coverFile"] }
+      "then": { "required": ["comicFile"] }
     }
   ],
   "$defs": {
