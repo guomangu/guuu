@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T19:31:04+01:00_
+_Dernière mise à jour : 2026-12-11T19:34:52+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -14,3 +14,5 @@ _Dernière mise à jour : 2026-12-11T19:31:04+01:00_
   - CLI local ingest-media.py, schéma metadata et convention livrés. Copie/encodage vers sortie explicite non destructive; contrôles chemins/symlinks, TMDb v3 avec clé env masquée, attribution, ffprobe/ffmpeg sans shell, choix codec, faststart et SRT→VTT. QA intégrée : 26/26 tests mocks, py_compile, JSON parse, --help/--about et git diff --check passent; main/worktrees propres. Pas d’accès TMDb réel, de média traité, d’exécution réelle ffmpeg/ffprobe ou de montage/sync Peergos. Schéma Draft 2020-12 non exécuté dans un validateur complet.
 - [x] **Phase 6 — Validation intégrée, sécurité et documentation** (`DONE` — 2026-12-11T19:31:04+01:00)
   - QA_PHASE6.md intégrée. Suites P3/P4/P5 réussies (14/14, 15/15, 29/29, P5 avec ResourceWarning traité en erreur), node --check, py_compile, parsing JSON et git diff --check 8a31efd..HEAD passent. Audit manifests/vendors, surfaces XSS/CSP statique, grants, chemins, redirections TMDb et ICS; main et worktrees propres. Le schéma Draft 2020-12 est parsé mais non validé par un validateur complet. Tests Peergos/navigateur/CSP runtime, TMDb et médias réels, codecs, DNS/S3 et déploiement restent non exécutés.
+- [ ] **Cycle 1 — Récurrences iCalendar fidèles dans l’Agenda** (`IN_PROGRESS` — 2026-12-11T19:34:52+01:00)
+  - Audit culture et benchmark consignés dans BENCHMARKS.md. Défaut confirmé : l’Agenda accepte toutes les fréquences RFC 5545 mais son expansion manuelle n’en réalise qu’un sous-ensemble, ignore RDATE/EXDATE et plafonne à 600 occurrences. Priorité I=9, A=10, E=3, S=30. Corriger l’expansion avec ICAL.js 2.2.1 déjà embarqué, sans nouvelle dépendance; borner le travail par vue et tester règles complexes, exceptions, séries anciennes et fenêtres longues.
