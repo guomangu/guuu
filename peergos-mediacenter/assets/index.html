@@ -24,10 +24,11 @@
       <div class="top-actions">
         <label class="search-box" for="search-input">
           <span aria-hidden="true">⌕</span>
+          <span class="sr-only">Rechercher un média</span>
           <input id="search-input" type="search" placeholder="Rechercher un titre…" autocomplete="off">
-          <kbd>/</kbd>
+          <kbd aria-hidden="true">/</kbd>
         </label>
-        <button id="scan-button" class="button button-quiet" type="button">
+        <button id="scan-button" class="button button-quiet" type="button" aria-label="Scanner la bibliothèque média">
           <span aria-hidden="true">↻</span><span class="button-label">Scanner</span>
         </button>
         <button id="grant-button" class="avatar-button" type="button" aria-label="Choisir un dossier média" title="Choisir un dossier média">＋</button>
