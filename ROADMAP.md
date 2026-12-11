@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T20:02:32+01:00_
+_Dernière mise à jour : 2026-12-11T20:28:04+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -16,3 +16,5 @@ _Dernière mise à jour : 2026-12-11T20:02:32+01:00_
   - QA_PHASE6.md intégrée. Suites P3/P4/P5 réussies (14/14, 15/15, 29/29, P5 avec ResourceWarning traité en erreur), node --check, py_compile, parsing JSON et git diff --check 8a31efd..HEAD passent. Audit manifests/vendors, surfaces XSS/CSP statique, grants, chemins, redirections TMDb et ICS; main et worktrees propres. Le schéma Draft 2020-12 est parsé mais non validé par un validateur complet. Tests Peergos/navigateur/CSP runtime, TMDb et médias réels, codecs, DNS/S3 et déploiement restent non exécutés.
 - [x] **Cycle 1 — Récurrences iCalendar fidèles dans l’Agenda** (`DONE` — 2026-12-11T20:02:32+01:00)
   - Intégré dans main : expansion ICAL.js complète pour les fréquences RFC, BY*, COUNT/UNTIL, RDATE/EXDATE et TZID/VTIMEZONE; import ICS canonisé sous limites, export réassaini, édition all-day et protection des récurrences avancées, annulation/yield et avertissement visible aux plafonds. QA_CYCLE1.md intégrée. Validation sur main : Phase 3 14/14, Phase 4 25/25, Phase 5 29/29 (-B -W error::ResourceWarning), node --check JS/CJS et git diff --check 774c523..HEAD passent. Aucun navigateur, instance Peergos, réseau, CSP runtime ou test d’import/export réel n’a été exécuté; les dates d’un événement importé avec TZID/récurrence avancée ne sont pas déplaçables via le formulaire.
+- [ ] **Cycle 2 — Noms accessibles pour la recherche et le scan** (`PENDING` — 2026-12-11T20:28:04+01:00)
+  - Audit UI via guuu.fr : le champ recherche est annoncé « / » et le bouton Scanner n'a pas de nom accessible. Les vues Films/Séries/Musique et la recherche répondent. Corriger les noms accessibles en conservant le raccourci /, ajouter une régression automatisée, puis refaire la revue BrowserOS sur l'onglet guuu.fr réutilisé. Ne pas lancer le scan réel : l'API Peergos n'est pas présente dans la prévisualisation (404).
