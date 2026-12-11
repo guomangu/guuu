@@ -15,10 +15,12 @@ La FAQ officielle TMDb indique que l'accès API gratuit est destiné à un usage
 Sources officielles consultées le 11 décembre 2026 :
 
 - [FAQ officielle TMDb — API, attribution et notice](https://developer.themoviedb.org/docs/faq)
-- [Authentification application TMDb](https://developer.themoviedb.org/docs/authentication-application) — les appels peuvent utiliser l'en-tête Bearer; éviter la clé dans une URL qui serait susceptible d'être journalisée.
+- [Authentification application TMDb](https://developer.themoviedb.org/docs/authentication-application) — l'authentification API v3 par clé utilise le paramètre de requête `api_key`. L'en-tête Bearer est une méthode distincte qui utilise le « API Read Access Token », pas la clé v3 `TMDB_API_KEY` attendue par ce CLI. La clé reste fournie par l'environnement et ne doit jamais être imprimée.
 - [Recherche puis détails TMDb](https://developer.themoviedb.org/docs/search-and-query-for-details)
 - [Construction des URLs d'image](https://developer.themoviedb.org/docs/image-basics) — utiliser `base_url`, une taille disponible et le chemin d'image retourné, plutôt qu'une supposition figée.
 - [Recherche et affiches de films](https://developer.themoviedb.org/reference/search-movie), [recherche de séries](https://developer.themoviedb.org/reference/search-tv), [images de films](https://developer.themoviedb.org/reference/movie-images) et [images de séries](https://developer.themoviedb.org/reference/tv-series-images).
+
+Comme la clé v3 se trouve dans la query string, toute journalisation doit masquer la valeur `api_key` dans l'URL brute et dans ses paramètres. Les messages d'erreur et chaînes d'exception provenant d'une requête doivent également être expurgés avant affichage ou journalisation; ils ne doivent pas réémettre URL, query ni secret.
 
 La FAQ rappelle que les données et images exposées par l'API ne sont pas revendiquées comme propriété de TMDb; elle ne confère pas une licence générale de redistribution. L'utilisateur doit vérifier les conditions applicables à son projet, notamment avant tout usage commercial ou redistribution. Ce pipeline ne constitue ni une vérification de droits ni une garantie de disponibilité des images.
 
