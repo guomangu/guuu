@@ -147,6 +147,185 @@ test('hero theme colors stay readable over white banner art', () => {
   assertRatio('eyebrow-color', 4.5);
 });
 
+test('light theme controls and status messages meet WCAG contrast from their CSS tokens', (t) => {
+  const css = fs.readFileSync(path.join(appRoot, 'assets', 'css', 'app.css'), 'utf8');
+  const html = fs.readFileSync(path.join(appRoot, 'assets', 'index.html'), 'utf8');
+  const normalize = (value) => value.trim().replace(/\s+/g, ' ');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, declarations]) => ({
+    selectors: selector.split(',').map(normalize),
+    declarations,
+  }));
+  const blockFor = (selector) => {
+    const matches = rules.filter((candidate) => candidate.selectors.includes(normalize(selector)));
+    assert.ok(matches.length, `missing CSS rule for ${selector}`);
+    return matches.map((rule) => rule.declarations).join('\n');
+  };
+  const declaration = (block, property, context) => {
+    const match = block.match(new RegExp(`(?:^|;)\\s*${property.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&')}\\s*:\\s*([^;]+)`, 'i'));
+    assert.ok(match, `missing ${property} declaration in ${context}`);
+    return match[1].trim();
+  };
+
+  const darkRoot = blockFor(':root');
+  const lightRoot = blockFor(':root[data-theme="light"]');
+  const lightTokens = new Map([...lightRoot.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)]
+    .map(([, name, value]) => [name, value.trim()]));
+  const token = (name) => {
+    assert.ok(lightTokens.has(name), `missing light theme token ${name}`);
+    return lightTokens.get(name);
+  };
+  const color = (value, context, depth = 0, underlay = null) => {
+    assert.ok(depth < 5, `cyclic CSS variable in ${context}`);
+    const variable = value.match(/^var\((--[\w-]+)\)$/);
+    if (variable) return color(token(variable[1]), context, depth + 1, underlay);
+    const rgba = value.match(/^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)$/i);
+    if (rgba) {
+      assert.ok(underlay, `an opaque underlay is required to resolve ${value} for ${context}`);
+      const base = color(underlay, `${context} underlay`, depth + 1);
+      const alpha = Number(rgba[4]);
+      assert.ok(alpha >= 0 && alpha <= 1, `invalid alpha in ${value}`);
+      return rgba.slice(1, 4).map((channel, index) => Number(channel) * alpha + base[index] * (1 - alpha));
+    }
+    const hex = value.match(/^#([\da-f]{3}|[\da-f]{6})$/i);
+    assert.ok(hex, `expected a resolvable hex color for ${context}, received ${value}`);
+    const digits = hex[1].length === 3 ? [...hex[1]].map((digit) => digit + digit).join('') : hex[1];
+    return [0, 2, 4].map((offset) => Number.parseInt(digits.slice(offset, offset + 2), 16));
+  };
+  const luminance = (rgb) => rgb.map((channel) => {
+    const normalized = channel / 255;
+    return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+  const contrast = (foreground, background) => {
+    const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+    return (values[0] + 0.05) / (values[1] + 0.05);
+  };
+  const assertContrast = (label, foreground, background, minimum, backgroundUnderlay = null) => {
+    const ratio = contrast(
+      color(foreground, `${label} foreground`),
+      color(background, `${label} background`, 0, backgroundUnderlay),
+    );
+    t.diagnostic(`${label}: ${ratio.toFixed(2)}:1 (minimum ${minimum}:1)`);
+    assert.ok(ratio >= minimum, `${label} contrast ${ratio.toFixed(2)}:1 is below ${minimum}:1`);
+    return ratio;
+  };
+  const styled = (selector, property) => declaration(
+    blockFor(`:root[data-theme="light"] ${selector}`), property, selector,
+  );
+  const background = token('--bg');
+  const topbar = styled('.topbar', 'background');
+  const white = token('--control-surface');
+  const hover = token('--control-hover');
+
+  // The actual Scanner control uses .button-quiet; ensure its visible class is covered.
+  const scanner = html.match(/<button\b(?=[^>]*\bid\s*=\s*(["'])scan-button\1)[^>]*>/i);
+  assert.ok(scanner, 'the Scanner button must exist');
+  assert.match(scanner[0], /\bclass\s*=\s*(["'])[^"']*\bbutton-quiet\b[^"']*\1/i);
+  const quietColor = styled('.button-quiet', 'color');
+  const quietBorder = styled('.button-quiet', 'border-color');
+  const quietBackground = styled('.button-quiet', 'background');
+  const quietHoverBackground = styled('.button-quiet:hover', 'background');
+  assert.equal(quietBorder, 'var(--control-border)');
+  assert.equal(quietBackground, 'var(--control-surface)');
+  assert.equal(quietHoverBackground, 'var(--control-hover)');
+  assertContrast('Scanner button label', quietColor, white, 4.5);
+  assertContrast('Scanner button border', quietBorder, white, 3);
+  assertContrast('Scanner button border on hover', quietBorder, hover, 3);
+
+  const nav = styled('.nav-link:not(:hover):not(.is-active)', 'color');
+  assert.equal(nav, 'var(--text-secondary)');
+  assertContrast('Inactive navigation', nav, topbar, 4.5, background);
+  const activeUnderline = styled('.nav-link.is-active::after', 'background');
+  assert.equal(activeUnderline, 'var(--accent)');
+  assertContrast('Active navigation underline', activeUnderline, topbar, 3, background);
+
+  const action = styled('.text-button', 'color');
+  const actionHover = styled('.text-button:hover', 'color');
+  assert.equal(action, 'var(--text-secondary)');
+  assert.equal(actionHover, 'var(--accent-text)');
+  assertContrast('Action link', action, background, 4.5);
+  assertContrast('Action link hover', actionHover, background, 4.5);
+
+  const secondary = token('--text-secondary');
+  const muted = token('--text-muted');
+  assert.equal(styled('.content-section .eyebrow', 'color'), 'var(--text-muted)');
+  assert.equal(styled('.empty-copy', 'color'), 'var(--text-muted)');
+  assert.equal(styled('.muted-copy', 'color'), 'var(--text-muted)');
+  assertContrast('Secondary text', secondary, background, 4.5);
+  assertContrast('Empty copy', muted, background, 4.5);
+  assertContrast('Muted copy', muted, background, 4.5);
+  assertContrast('Eyebrow', muted, background, 4.5);
+
+  const searchLabel = styled('.search-box input::placeholder', 'color');
+  const shortcut = styled('.search-box kbd', 'color');
+  const shortcutBorder = styled('.search-box kbd', 'border-color');
+  const shortcutSurface = styled('.search-box kbd', 'background');
+  assert.equal(searchLabel, 'var(--text-secondary)');
+  assert.equal(shortcut, 'var(--text-secondary)');
+  assert.equal(shortcutBorder, 'var(--control-border)');
+  assertContrast('Search placeholder', searchLabel, white, 4.5);
+  assertContrast('Search shortcut', shortcut, shortcutSurface, 4.5);
+  assertContrast('Search shortcut border', shortcutBorder, shortcutSurface, 3);
+
+  for (const [kind, foregroundToken, backgroundToken, borderToken] of [
+    ['info', '--status-confirmation-text', '--status-confirmation-background', '--status-confirmation-border'],
+    ['success', '--status-confirmation-text', '--status-confirmation-background', '--status-confirmation-border'],
+    ['loading', '--status-loading-text', '--status-loading-background', '--status-loading-border'],
+    ['error', '--status-error-text', '--status-error-background', '--status-error-border'],
+  ]) {
+    const selector = kind === 'info'
+      ? '.status-banner[data-kind="info"]'
+      : `.status-banner[data-kind="${kind}"]`;
+    const rule = blockFor(`:root[data-theme="light"] ${selector}`);
+    const foreground = declaration(rule, 'color', `${kind} status`);
+    const surface = declaration(rule, 'background', `${kind} status`);
+    const border = declaration(rule, 'border-color', `${kind} status`);
+    assert.equal(foreground, `var(${foregroundToken})`, `${kind} status must use its text token`);
+    assert.equal(surface, `var(${backgroundToken})`, `${kind} status must use its background token`);
+    assert.equal(border, `var(${borderToken})`, `${kind} status must use its border token`);
+    assertContrast(`${kind} status text`, foreground, surface, 4.5);
+    assertContrast(`${kind} status border`, border, surface, 3);
+  }
+
+  const avatarBorder = styled('.avatar-button', 'border-color');
+  assert.equal(avatarBorder, 'var(--accent-text)');
+  assertContrast('Avatar icon control boundary', avatarBorder, token('--control-accent-soft'), 3);
+  const controlBorders = [
+    ['search box', '.search-box', white, 'var(--control-border)'],
+    ['quiet button', '.button-quiet', white, 'var(--control-border)'],
+    ['glass button', '.button-glass', white, 'var(--control-border)'],
+    ['filter group', '.filter-pills', white, 'var(--control-border)'],
+    ['episode control', '.episode-button', white, 'var(--control-border)'],
+    ['media tag', '.tag', white, 'var(--control-border)'],
+  ];
+  for (const [label, selector, surface, expectedBorder] of controlBorders) {
+    const border = styled(selector, 'border-color');
+    assert.equal(border, expectedBorder, `${label} must use the expected visible border token`);
+    assertContrast(`${label} boundary`, border, surface, 3);
+  }
+  const accent = token('--accent');
+  assertContrast('Primary control fill', accent, background, 3);
+  assertContrast('Primary control fill on hover', token('--accent-text'), background, 3);
+
+  // Light-only tokens and rules must not leak into the default dark theme.
+  for (const [name, value] of [
+    ['--bg', '#090b10'], ['--text', '#f5f6fa'], ['--muted', '#9da3b2'], ['--accent', '#c1f56b'],
+  ]) {
+    assert.equal(declaration(darkRoot, name, 'dark :root'), value, `${name} dark theme value changed`);
+  }
+  for (const name of [
+    '--text-secondary', '--text-muted', '--control-border', '--control-surface', '--control-hover',
+    '--control-accent-soft', '--status-confirmation-text', '--status-confirmation-background',
+    '--status-confirmation-border', '--status-loading-text', '--status-loading-background',
+    '--status-loading-border', '--status-error-text', '--status-error-background', '--status-error-border',
+  ]) {
+    assert.ok(!darkRoot.includes(name), `${name} must remain scoped to the light theme`);
+  }
+  for (const rule of rules.filter(({ declarations }) => /var\(--(?:text-secondary|text-muted|control-|status-)/.test(declarations))) {
+    assert.ok(rule.selectors.every((selector) => selector.startsWith(':root[data-theme="light"]')),
+      `light palette rule escaped its theme scope: ${rule.selectors.join(', ')}`);
+  }
+});
+
 test('browser code does not use dynamic evaluation or external script origins', () => {
   const jsRoot = path.join(appRoot, 'assets', 'js');
   assert.ok(fs.existsSync(jsRoot), 'assets/js must exist');
