@@ -44,6 +44,41 @@ test('entry point and styles use local assets only', () => {
   assert.doesNotMatch(css, /url\(\s*["']?(?:https?:)?\/\//i);
 });
 
+test('search and scanner controls expose descriptive accessible names', () => {
+  const htmlPath = path.join(appRoot, 'assets', 'index.html');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  const attribute = (source, name) => {
+    const match = source.match(new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'i'));
+    return match ? match[2] : '';
+  };
+
+  const searchInputMatch = html.match(/<input\b(?=[^>]*\bid\s*=\s*(["'])search-input\1)[^>]*>/i);
+  assert.ok(searchInputMatch, '#search-input must exist');
+  const explicitSearchName = attribute(searchInputMatch[0], 'aria-label');
+  const labels = [...html.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label\s*>/gi)];
+  const associatedLabel = labels.find(([, attrs, body]) =>
+    attribute(attrs, 'for') === 'search-input' || /<input\b(?=[^>]*\bid\s*=\s*(["'])search-input\1)/i.test(body));
+  const labelText = associatedLabel
+    ? associatedLabel[2]
+      .replace(/<([a-z][\w-]*)\b[^>]*\baria-hidden\s*=\s*(["'])true\2[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+      .replace(/<kbd\b[^>]*>[\s\S]*?<\/kbd\s*>/gi, ' ')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    : '';
+  const searchName = explicitSearchName || labelText;
+  assert.match(searchName, /recherch|biblioth|m[eé]dia/i, 'search must have a descriptive accessible name');
+  assert.doesNotMatch(searchName, /^\/$/, 'the / keyboard shortcut must not be the search name');
+  assert.match(associatedLabel?.[2] || html, /<kbd\b[^>]*>\s*\/\s*<\/kbd\s*>/i, 'the visible / shortcut hint must remain');
+
+  const scanButton = html.match(/<button\b(?=[^>]*\bid\s*=\s*(["'])scan-button\1)[^>]*>[\s\S]*?<\/button\s*>/i);
+  assert.ok(scanButton, '#scan-button must exist');
+  const scanName = attribute(scanButton[0].slice(0, scanButton[0].indexOf('>') + 1), 'aria-label');
+  const visibleScanLabel = scanButton[0].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(visibleScanLabel, /Scanner/i, 'the visible scan label must remain');
+  assert.match(scanName, /Scanner/i, 'the accessible scan name must include the visible label');
+});
+
 test('browser code does not use dynamic evaluation or external script origins', () => {
   const jsRoot = path.join(appRoot, 'assets', 'js');
   assert.ok(fs.existsSync(jsRoot), 'assets/js must exist');
