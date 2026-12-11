@@ -20,6 +20,44 @@ function manifestFor(appName) {
   return JSON.parse(read(`${appName}/peergos-app.json`));
 }
 
+function calendarAppSource() {
+  const agendaSourcePath = process.env.GUUU_CALENDAR_APP_SOURCE || path.join(repoRoot, 'peergos-calendar-view/assets/js/app.js');
+  return fs.readFileSync(agendaSourcePath, 'utf8');
+}
+
+const calendarICAL = require(path.join(repoRoot, 'peergos-calendar-view/assets/vendor/ical.min.js')).default;
+
+function calendarRecurrenceApi() {
+  const source = calendarAppSource()
+    .replace(/^import ICAL from ['"]\.\.\/vendor\/ical\.min\.js['"];\s*/, 'const ICAL = window.ICAL;');
+  const window = { ICAL: calendarICAL };
+  const document = {
+    getElementById() { return null; },
+    addEventListener() {},
+  };
+  vm.runInNewContext(source, { window, document, Date, URLSearchParams, crypto: { randomUUID: () => 'generated-id' }, setTimeout });
+  assert.ok(window.CalendarRecurrence, 'Agenda exposes its recurrence API for deterministic tests');
+  return window.CalendarRecurrence;
+}
+
+function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid, allDay = false }) {
+  const dateProp = (name, value) => allDay ? `${name};VALUE=DATE:${value}` : `${name}${tzid ? `;TZID=${tzid}` : ''}:${value}`;
+  return [
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    ...(tzid ? [
+      'BEGIN:VTIMEZONE', `TZID:${tzid}`,
+      'BEGIN:DAYLIGHT', 'TZOFFSETFROM:-0500', 'TZOFFSETTO:-0400', 'TZNAME:EDT', 'DTSTART:19700308T020000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU', 'END:DAYLIGHT',
+      'BEGIN:STANDARD', 'TZOFFSETFROM:-0400', 'TZOFFSETTO:-0500', 'TZNAME:EST', 'DTSTART:19701101T020000', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU', 'END:STANDARD',
+      'END:VTIMEZONE',
+    ] : []),
+    'BEGIN:VEVENT', `UID:${uid}`, dateProp('DTSTART', start), dateProp('DTEND', end),
+    ...(rrule ? [`RRULE:${rrule}`] : []),
+    ...(rdate ? [dateProp('RDATE', rdate)] : []),
+    ...(exdate ? [dateProp('EXDATE', exdate)] : []),
+    'SUMMARY:Recurrence fixture', 'END:VEVENT', 'END:VCALENDAR', ''
+  ].join('\r\n');
+}
+
 test('all integrated manifests satisfy Peergos field limits and scoped permissions', () => {
   for (const appName of apps) {
     const manifest = manifestFor(appName);
@@ -255,16 +293,7 @@ test('Calendar keeps vendor assets local, pins hashes and licenses, and uses no 
 });
 
 test('Calendar serializes all-day events as date-only and timed events as UTC iCalendar values', () => {
-  const source = read('peergos-calendar-view/assets/js/app.js');
-  const escapeStart = source.indexOf('  function escapeICS(');
-  const localStart = source.indexOf('  function localInput(', escapeStart);
-  const dateStart = source.indexOf('  function parseDate(', localStart);
-  const parseICSStart = source.indexOf('  function parseICS(', dateStart);
-  const serializeStart = source.indexOf('  function serializeICS(', parseICSStart);
-  const expandStart = source.indexOf('  function expandRecurring(', serializeStart);
-  assert.ok([escapeStart, localStart, dateStart, parseICSStart, serializeStart, expandStart].every((index) => index >= 0));
-  const functions = source.slice(escapeStart, localStart) + source.slice(dateStart, parseICSStart) + source.slice(serializeStart, expandStart);
-  const { serializeICS, safeRRule } = vm.runInNewContext(`(() => { ${functions}; return { serializeICS, safeRRule }; })()`, { Date });
+  const { serializeICS } = calendarRecurrenceApi();
   const text = serializeICS([
     { id: 'day', title: 'Date', start: '2026-06-01', end: '2026-06-02', allDay: true },
     { id: 'timed', title: 'Heure', start: '2026-06-01T10:30:00.000Z', end: '2026-06-01T11:30:00.000Z', allDay: false },
@@ -275,19 +304,14 @@ test('Calendar serializes all-day events as date-only and timed events as UTC iC
   assert.match(text, /DTSTART:20260601T103000Z\r\n/);
   assert.match(text, /DTEND:20260601T113000Z\r\n/);
   assert.match(text, /RRULE:FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE\r\n/);
-  assert.equal(safeRRule('FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE'), 'FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE');
+  assert.match(serializeICS([{
+    id: 'valid-rrule', title: 'Valid', start: '2026-06-01T10:30:00.000Z', end: '2026-06-01T11:30:00.000Z',
+    allDay: false, rrule: 'FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE',
+  }]), /RRULE:FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE\r\n/);
 });
 
 test('Calendar escapes all untrusted text fields and rejects injected or invalid RRULE properties', () => {
-  const source = read('peergos-calendar-view/assets/js/app.js');
-  const escapeStart = source.indexOf('  function escapeICS(');
-  const localStart = source.indexOf('  function localInput(', escapeStart);
-  const dateStart = source.indexOf('  function parseDate(', localStart);
-  const parseICSStart = source.indexOf('  function parseICS(', dateStart);
-  const serializeStart = source.indexOf('  function serializeICS(', parseICSStart);
-  const expandStart = source.indexOf('  function expandRecurring(', serializeStart);
-  const functions = source.slice(escapeStart, localStart) + source.slice(dateStart, parseICSStart) + source.slice(serializeStart, expandStart);
-  const { serializeICS } = vm.runInNewContext(`(() => { ${functions}; return { serializeICS }; })()`, { Date });
+  const { serializeICS } = calendarRecurrenceApi();
   const injected = serializeICS([{
     id: 'uid\r\nX-INJECTED:uid',
     title: 'title\r\nX-INJECTED:title',
@@ -319,6 +343,205 @@ test('Calendar escapes all untrusted text fields and rejects injected or invalid
       end: '2026-06-01T11:30:00.000Z', allDay: false, rrule: rule,
     }]), undefined, `unsafe RRULE was accepted: ${JSON.stringify(rule)}`);
   }
+});
+
+test('Calendar expands every RFC frequency in a requested window', async () => {
+  const api = calendarRecurrenceApi();
+  const cases = [
+    ['SECONDLY', '20260101T100000Z', '20260101T100003Z', 'FREQ=SECONDLY;COUNT=4'],
+    ['MINUTELY', '20260101T100000Z', '20260101T100300Z', 'FREQ=MINUTELY;COUNT=4'],
+    ['HOURLY', '20260101T100000Z', '20260101T130000Z', 'FREQ=HOURLY;COUNT=4'],
+    ['DAILY', '20260101T100000Z', '20260104T100000Z', 'FREQ=DAILY;COUNT=4'],
+    ['WEEKLY', '20260105T100000Z', '20260126T100000Z', 'FREQ=WEEKLY;COUNT=4'],
+    ['MONTHLY', '20260115T100000Z', '20260415T100000Z', 'FREQ=MONTHLY;COUNT=4'],
+    ['YEARLY', '20260115T100000Z', '20290115T100000Z', 'FREQ=YEARLY;COUNT=4'],
+  ];
+  for (const [frequency, start, end, rrule] of cases) {
+    const [item] = api.parseICS(calendarFixture({ uid: frequency, start, end: start.replace(/T\d{6}Z$/, 'T110000Z'), rrule }));
+    const expanded = await api.expand(item, new Date('2026-01-01T00:00:00Z'), new Date('2030-01-01T00:00:00Z'));
+    assert.equal(expanded.truncated, false, `${frequency} should finish within the test window`);
+    assert.equal(expanded.events.length, 4, `${frequency} occurrence count`);
+    assert.ok(expanded.events.every((event) => event.extendedProps.sourceId === frequency));
+  }
+});
+
+test('Calendar honors BY rules, COUNT and UNTIL without dropping occurrences', async () => {
+  const api = calendarRecurrenceApi();
+  const [byDay] = api.parseICS(calendarFixture({
+    uid: 'by-day', start: '20260113T090000Z', end: '20260113T100000Z',
+    rrule: 'FREQ=MONTHLY;COUNT=3;BYDAY=2TU',
+  }));
+  const byDayEvents = await api.expand(byDay, new Date('2026-01-01T00:00:00Z'), new Date('2026-04-01T00:00:00Z'));
+  assert.deepEqual(Array.from(byDayEvents.events, (event) => event.start), [
+    '2026-01-13T09:00:00.000Z', '2026-02-10T09:00:00.000Z', '2026-03-10T09:00:00.000Z',
+  ]);
+
+  const [bySetPos] = api.parseICS(calendarFixture({
+    uid: 'set-position', start: '20261130T090000Z', end: '20261130T100000Z',
+    rrule: 'FREQ=MONTHLY;COUNT=3;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1',
+  }));
+  const lastWeekdays = await api.expand(bySetPos, new Date('2026-11-01T00:00:00Z'), new Date('2027-02-01T00:00:00Z'));
+  assert.deepEqual(Array.from(lastWeekdays.events, (event) => event.start), [
+    '2026-11-30T09:00:00.000Z', '2026-12-31T09:00:00.000Z', '2027-01-29T09:00:00.000Z',
+  ]);
+
+  const [until] = api.parseICS(calendarFixture({
+    uid: 'until', start: '20260101T090000Z', end: '20260101T100000Z',
+    rrule: 'FREQ=DAILY;UNTIL=20260104T090000Z',
+  }));
+  const throughUntil = await api.expand(until, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-20T00:00:00Z'));
+  assert.deepEqual(Array.from(throughUntil.events, (event) => event.start), [
+    '2026-01-01T09:00:00.000Z', '2026-01-02T09:00:00.000Z', '2026-01-03T09:00:00.000Z', '2026-01-04T09:00:00.000Z',
+  ]);
+});
+
+test('Calendar imports, expands and exports RDATE and EXDATE properties', async () => {
+  const api = calendarRecurrenceApi();
+  const source = calendarFixture({
+    uid: 'date-lists', start: '20260601T100000Z', end: '20260601T110000Z',
+    rrule: 'FREQ=DAILY;COUNT=4', rdate: '20260607T100000Z', exdate: '20260602T100000Z',
+  }).replace('SUMMARY:Recurrence fixture', 'X-ARBITRARY:discard-me\r\nSUMMARY:Recurrence fixture');
+  const [item] = api.parseICS(source);
+  assert.equal(Object.prototype.hasOwnProperty.call(item, 'icalComponent'), false,
+    'arbitrary imported VEVENT properties are not retained as a raw component');
+  const expanded = await api.expand(item, new Date('2026-06-01T00:00:00Z'), new Date('2026-06-10T00:00:00Z'));
+  assert.deepEqual(Array.from(expanded.events, (event) => event.start), [
+    '2026-06-01T10:00:00.000Z', '2026-06-03T10:00:00.000Z', '2026-06-04T10:00:00.000Z', '2026-06-07T10:00:00.000Z',
+  ]);
+  const exported = api.serializeICS([item]);
+  assert.match(exported, /RRULE:FREQ=DAILY;COUNT=4/);
+  assert.match(exported, /RDATE:20260607T100000Z/);
+  assert.match(exported, /EXDATE:20260602T100000Z/);
+  assert.doesNotMatch(exported, /X-ARBITRARY:|discard-me/);
+});
+
+test('Calendar keeps all-day date strings and clears imported RRULE, RDATE and EXDATE when recurrence is removed', async () => {
+  const api = calendarRecurrenceApi();
+  const [allDay] = api.parseICS(calendarFixture({
+    uid: 'all-day', allDay: true, start: '20260601', end: '20260602', rrule: 'FREQ=DAILY;COUNT=3',
+  }));
+  assert.equal(allDay.allDay, true);
+  assert.equal(allDay.start, '2026-06-01');
+  assert.equal(allDay.end, '2026-06-02');
+  assert.equal(api.editorDatesChanged(allDay, true, '2026-06-01', '2026-06-02'), false,
+    'unchanged all-day date strings do not appear changed after opening the editor');
+  assert.equal(api.editorDatesChanged(allDay, true, '2026-06-02', '2026-06-03'), true);
+  const expanded = await api.expand(allDay, new Date('2026-06-01T00:00:00Z'), new Date('2026-06-05T00:00:00Z'));
+  assert.deepEqual(Array.from(expanded.events, (event) => [event.start, event.end]), [
+    ['2026-06-01', '2026-06-02'], ['2026-06-02', '2026-06-03'], ['2026-06-03', '2026-06-04'],
+  ]);
+  const allDayICS = api.serializeICS([allDay]);
+  assert.match(allDayICS, /DTSTART;VALUE=DATE:20260601/);
+  assert.match(allDayICS, /DTEND;VALUE=DATE:20260602/);
+
+  const [recurring] = api.parseICS(calendarFixture({
+    uid: 'remove-recurrence', start: '20260601T100000Z', end: '20260601T110000Z',
+    rrule: 'FREQ=DAILY;COUNT=3', rdate: '20260610T100000Z', exdate: '20260602T100000Z',
+  }));
+  const recurrenceState = api.recurrenceForSelection(recurring, '');
+  assert.equal(recurrenceState.rrule, '');
+  assert.equal(recurrenceState.recurrenceProperties.length, 0);
+  const cleared = { ...recurring, ...recurrenceState };
+  const clearedICS = api.serializeICS([cleared]);
+  assert.doesNotMatch(clearedICS, /RRULE:|RDATE:|EXDATE:/);
+});
+
+test('Calendar keeps old series visible in a distant view instead of truncating at 600', async () => {
+  const api = calendarRecurrenceApi();
+  const [item] = api.parseICS(calendarFixture({
+    uid: 'old-series', start: '19900115T100000Z', end: '19900115T110000Z', rrule: 'FREQ=DAILY',
+  }));
+  const expanded = await api.expand(item, new Date('2026-01-15T00:00:00Z'), new Date('2026-01-17T00:00:00Z'));
+  assert.equal(expanded.truncated, false);
+  assert.deepEqual(Array.from(expanded.events, (event) => event.start), [
+    '2026-01-15T10:00:00.000Z', '2026-01-16T10:00:00.000Z',
+  ]);
+});
+
+test('Calendar preserves TZID and local wall time across DST, including date exceptions', async () => {
+  const api = calendarRecurrenceApi();
+  const [item] = api.parseICS(calendarFixture({
+    uid: 'dst-series', tzid: 'America/New_York',
+    start: '20260307T090000', end: '20260307T100000',
+    rrule: 'FREQ=DAILY;COUNT=4', exdate: '20260308T090000', rdate: '20260312T090000',
+  }));
+  const expanded = await api.expand(item, new Date('2026-03-07T00:00:00Z'), new Date('2026-03-14T00:00:00Z'));
+  assert.deepEqual(Array.from(expanded.events, (event) => event.start), [
+    '2026-03-07T14:00:00.000Z', '2026-03-09T13:00:00.000Z', '2026-03-10T13:00:00.000Z', '2026-03-12T13:00:00.000Z',
+  ]);
+  const exported = api.serializeICS([item]);
+  assert.match(exported, /TZID=America\/New_York/);
+  assert.match(exported, /RDATE(?:;TZID=America\/New_York)?:20260312T090000/);
+  assert.match(exported, /EXDATE(?:;TZID=America\/New_York)?:20260308T090000/);
+});
+
+test('Calendar bounds dense unbounded recurrence and marks partial expansion explicitly', async () => {
+  const api = calendarRecurrenceApi();
+  const [item] = api.parseICS(calendarFixture({
+    uid: 'dense', start: '20260101T000000Z', end: '20260101T000001Z', rrule: 'FREQ=SECONDLY',
+  }));
+  let eventLoopTurn = false;
+  setTimeout(() => { eventLoopTurn = true; }, 0);
+  const expanded = await api.expand(item, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-02T00:00:00Z'), { maxIterations: 20, chunkSize: 5 });
+  assert.equal(expanded.truncated, true, 'a limited expansion cannot look complete');
+  assert.equal(expanded.iterations, 21, 'the single lookahead is charged to the work budget');
+  assert.ok(eventLoopTurn, 'chunking yields to the browser event loop');
+  assert.ok(expanded.events.length <= 20);
+});
+
+test('Calendar surfaces a visible warning instead of silently presenting truncated results as complete', () => {
+  const source = calendarAppSource();
+  assert.match(source, /if\s*\(result\.truncated\)\s*\{[\s\S]{0,500}status\(/);
+  assert.match(source, /limite de calcul pour cette vue/i);
+});
+
+test('Calendar yields during large views and discards results after navigation cancellation', async () => {
+  const api = calendarRecurrenceApi();
+  const [base] = api.parseICS(calendarFixture({
+    uid: 'bulk-base', start: '20260101T090000Z', end: '20260101T100000Z',
+  }));
+  const items = Array.from({ length: 250 }, (_, index) => ({ ...base, id: `bulk-${index}` }));
+  let cancelled = false;
+  setTimeout(() => { cancelled = true; }, 0);
+  const result = await api.expandEvents(items, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-03T00:00:00Z'), {
+    isCancelled: () => cancelled,
+  });
+  assert.equal(result.cancelled, true);
+  assert.equal(result.events.length, 0, 'partial rows from an obsolete view are discarded');
+  assert.equal(result.iterations, 200);
+  assert.match(calendarAppSource(), /if\s*\(result\.cancelled\s*\|\|\s*generation\s*!==\s*refreshGeneration\)\s*return/,
+    'refreshCalendar returns before applying an obsolete expansion');
+});
+
+test('Calendar distinguishes complete finite series from truncation at exact iteration and occurrence limits', async () => {
+  const api = calendarRecurrenceApi();
+  const createSeries = (uid, count) => api.parseICS(calendarFixture({
+    uid, start: '20260101T090000Z', end: '20260101T100000Z', rrule: `FREQ=DAILY;COUNT=${count}`,
+  }))[0];
+  const rangeStart = new Date('2026-01-01T00:00:00Z');
+  const rangeEnd = new Date('2026-01-20T00:00:00Z');
+
+  const exactOccurrenceLimit = await api.expand(createSeries('exact-occurrences', 4), rangeStart, rangeEnd, {
+    maxIterations: 20, maxOccurrences: 4, chunkSize: 2,
+  });
+  const overOccurrenceLimit = await api.expand(createSeries('over-occurrences', 5), rangeStart, rangeEnd, {
+    maxIterations: 20, maxOccurrences: 4, chunkSize: 2,
+  });
+  assert.equal(exactOccurrenceLimit.events.length, 4);
+  assert.equal(exactOccurrenceLimit.truncated, false);
+  assert.equal(overOccurrenceLimit.events.length, 4);
+  assert.equal(overOccurrenceLimit.truncated, true);
+
+  const exactIterationLimit = await api.expand(createSeries('exact-iterations', 4), rangeStart, rangeEnd, {
+    maxIterations: 4, maxOccurrences: 20, chunkSize: 2,
+  });
+  const overIterationLimit = await api.expand(createSeries('over-iterations', 5), rangeStart, rangeEnd, {
+    maxIterations: 4, maxOccurrences: 20, chunkSize: 2,
+  });
+  assert.equal(exactIterationLimit.events.length, 4);
+  assert.equal(exactIterationLimit.truncated, false);
+  assert.equal(overIterationLimit.events.length, 4);
+  assert.equal(overIterationLimit.truncated, true);
 });
 
 test('Clip Studio pins the local single-thread FFmpeg assets, provenance, licenses and processing contract', () => {
