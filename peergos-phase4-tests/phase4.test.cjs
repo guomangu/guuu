@@ -40,8 +40,8 @@ function calendarRecurrenceApi() {
   return window.CalendarRecurrence;
 }
 
-function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid }) {
-  const dateProp = (name, value) => `${name}${tzid ? `;TZID=${tzid}` : ''}:${value}`;
+function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid, allDay = false }) {
+  const dateProp = (name, value) => allDay ? `${name};VALUE=DATE:${value}` : `${name}${tzid ? `;TZID=${tzid}` : ''}:${value}`;
   return [
     'BEGIN:VCALENDAR', 'VERSION:2.0',
     ...(tzid ? [
@@ -413,6 +413,37 @@ test('Calendar imports, expands and exports RDATE and EXDATE properties', async 
   assert.match(exported, /RDATE:20260607T100000Z/);
   assert.match(exported, /EXDATE:20260602T100000Z/);
   assert.doesNotMatch(exported, /X-ARBITRARY:|discard-me/);
+});
+
+test('Calendar keeps all-day date strings and clears imported RRULE, RDATE and EXDATE when recurrence is removed', async () => {
+  const api = calendarRecurrenceApi();
+  const [allDay] = api.parseICS(calendarFixture({
+    uid: 'all-day', allDay: true, start: '20260601', end: '20260602', rrule: 'FREQ=DAILY;COUNT=3',
+  }));
+  assert.equal(allDay.allDay, true);
+  assert.equal(allDay.start, '2026-06-01');
+  assert.equal(allDay.end, '2026-06-02');
+  assert.equal(api.editorDatesChanged(allDay, true, '2026-06-01', '2026-06-02'), false,
+    'unchanged all-day date strings do not appear changed after opening the editor');
+  assert.equal(api.editorDatesChanged(allDay, true, '2026-06-02', '2026-06-03'), true);
+  const expanded = await api.expand(allDay, new Date('2026-06-01T00:00:00Z'), new Date('2026-06-05T00:00:00Z'));
+  assert.deepEqual(Array.from(expanded.events, (event) => [event.start, event.end]), [
+    ['2026-06-01', '2026-06-02'], ['2026-06-02', '2026-06-03'], ['2026-06-03', '2026-06-04'],
+  ]);
+  const allDayICS = api.serializeICS([allDay]);
+  assert.match(allDayICS, /DTSTART;VALUE=DATE:20260601/);
+  assert.match(allDayICS, /DTEND;VALUE=DATE:20260602/);
+
+  const [recurring] = api.parseICS(calendarFixture({
+    uid: 'remove-recurrence', start: '20260601T100000Z', end: '20260601T110000Z',
+    rrule: 'FREQ=DAILY;COUNT=3', rdate: '20260610T100000Z', exdate: '20260602T100000Z',
+  }));
+  const recurrenceState = api.recurrenceForSelection(recurring, '');
+  assert.equal(recurrenceState.rrule, '');
+  assert.equal(recurrenceState.recurrenceProperties.length, 0);
+  const cleared = { ...recurring, ...recurrenceState };
+  const clearedICS = api.serializeICS([cleared]);
+  assert.doesNotMatch(clearedICS, /RRULE:|RDATE:|EXDATE:/);
 });
 
 test('Calendar keeps old series visible in a distant view instead of truncating at 600', async () => {
