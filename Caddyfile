@@ -1,0 +1,4 @@
+# TLS automatique standard pour le seul nom PEERGOS_DOMAIN; pas de certificat wildcard.
+{$PEERGOS_DOMAIN} {
+	reverse_proxy peergos:8000
+}
