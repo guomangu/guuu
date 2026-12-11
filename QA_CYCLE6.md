@@ -30,10 +30,18 @@ python3 tools/preview_server.py --host 10.8.0.4 --port 8888 --api-base https://a
 ```
 
 ```sh
-python3 tools/preview_api.py --host 10.8.0.4 --port 3333 --state-dir /tmp/guuu-preview-api-cycle6
+python3 tools/preview_api.py --host 10.8.0.4 --port 3333 --state-dir /tmp/guuu-preview-api
 ```
 
 The static process serves only app assets and injects the configured API base into HTML. The API process stores only synthetic preview state under the supplied directory, outside the repository; its folder and file pickers return empty results. Stop either process with `Ctrl-C`. Keep the existing port 8888 preview active until the final cutover; stop that old process only when replacing it with the static preview server.
+
+## BrowserOS review
+
+BrowserOS used one `https://guuu.fr` tab for the review. HTTPS requests to both `guuu.fr` and `api.guuu.fr` reached their listeners. The root and all seven `/apps/<slug>/` routes rendered with HTTP 200; the injected client base was `https://api.guuu.fr/peergos-api/v0`.
+
+The UI issued GET requests for grants, folder contents, `data/catalog.json`, `data/watch-progress.json`, `data/boards.json`, `data/calendar.json`, and `data/audiobooks-state.json`. PDF Studio, Clip Studio, Agenda, Comic Reader, Wiki, and Podcaster also issued their folder/file-picker GET requests; the pickers returned no actual files. For Agenda, a disposable event produced a PUT to `data/calendar.json` with HTTP 200, followed by a GET with HTTP 200; the event appeared in the UI. The API was then stopped, the new `/tmp/guuu-preview-api` state removed, and the API restarted. After reload, a control GET returned HTTP 200 with `events: []`, and the disposable title was absent. Browser console showed no errors.
+
+This verifies the synthetic preview API flow only. It does not exercise Peergos or external writes, complete file flows for PDF Studio, Clip Studio, or Comic Reader, scanning, or media playback. The final MKV remains untouched and unread; this review does not establish end-to-end coverage of every platform feature.
 
 ## Limits
 
