@@ -1,0 +1,16 @@
+# Local credentials and environment
+.env
+.env.*
+!.env.example
+
+# Runtime state and persistent service data
+peergos-data/
+caddy-data/
+caddy-config/
+*.log
+*.pid
+
+# Local editor and operating-system files
+.DS_Store
+.idea/
+.vscode/
