@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T20:37:10+01:00_
+_Dernière mise à jour : 2026-12-11T20:51:31+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -18,5 +18,5 @@ _Dernière mise à jour : 2026-12-11T20:37:10+01:00_
   - Intégré dans main : expansion ICAL.js complète pour les fréquences RFC, BY*, COUNT/UNTIL, RDATE/EXDATE et TZID/VTIMEZONE; import ICS canonisé sous limites, export réassaini, édition all-day et protection des récurrences avancées, annulation/yield et avertissement visible aux plafonds. QA_CYCLE1.md intégrée. Validation sur main : Phase 3 14/14, Phase 4 25/25, Phase 5 29/29 (-B -W error::ResourceWarning), node --check JS/CJS et git diff --check 774c523..HEAD passent. Aucun navigateur, instance Peergos, réseau, CSP runtime ou test d’import/export réel n’a été exécuté; les dates d’un événement importé avec TZID/récurrence avancée ne sont pas déplaçables via le formulaire.
 - [x] **Cycle 2 — Noms accessibles pour la recherche et le scan** (`DONE` — 2026-12-11T20:33:53+01:00)
   - Intégré dans main : libellés accessibles descriptifs pour recherche et Scanner, raccourci / préservé; régression ajoutée. Validation : P3 15/15, node --check des 3 JS, git diff --check; worktrees propres. BrowserOS PASS sur guuu.fr pour les noms, navigation Films/Séries/Musique et recherche. Aucun scan/dossier Peergos touché; API grants 404 dans la prévisualisation. Capture mobile : contraste du titre Hero à examiner au cycle suivant.
-- [ ] **Cycle 3 — Contraste du titre Hero en thème clair** (`PENDING` — 2026-12-11T20:37:10+01:00)
-  - Audit BrowserOS sur guuu.fr (capture mobile) : le thème clair définit --text à #14171c alors que le Hero reste sombre; son titre hérite donc d'un texte sombre presque illisible. Priorité I=8, A=10, E=1, S=80. Comparaison documentaire : BENCHMARKS.md référence Jellyfin Web (GPL-2.0), dont le thème distingue le texte de contraste sur les fonds d'image; aucune reprise de code. Recommandations WCAG 2.2 : au moins 3:1 pour le titre large. Corriger le style et ajouter une régression; revue BrowserOS sur guuu.fr en mobile/thème clair, sans accès ni écriture Peergos.
+- [x] **Cycle 3 — Contraste du titre Hero en thème clair** (`DONE` — 2026-12-11T20:51:31+01:00)
+  - Surface sombre dédiée au texte et au compteur du Hero, avec tokens clairs. Sur fond blanc composé : titre 11,22:1, méta 9,26:1, synopsis 7,24:1, eyebrow 5,69:1, compteur 11,22:1; régression de calcul ajoutée. Validation main : P3 16/16, node --check des 3 JS, git diff --check; worktrees propres. BrowserOS PASS sur guuu.fr en thème clair/mobile, y compris image Hero blanche simulée dans le DOM; parcours Films/Séries/Musique/recherche OK. Aucun scan; API grants 404 dans la prévisualisation.
