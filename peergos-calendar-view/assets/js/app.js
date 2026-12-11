@@ -20,7 +20,50 @@ import ICAL from '../vendor/ical.min.js';
   }
 
   function escapeICS(value) {
-    return String(value || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
+    return String(value || '').replace(/\\/g, '\\\\').replace(/\r\n|\r|\n/g, '\\n').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/,/g, '\\,').replace(/;/g, '\\;');
+  }
+
+  function safeRRule(value) {
+    const rule = String(value || '').replace(/^RRULE:/i, '');
+    if (!rule || rule.length > 512 || !/^[\x21-\x7e]+$/.test(rule)) throw new Error('La règle de récurrence est vide, trop longue ou contient des caractères non ASCII/de contrôle.');
+    const allowed = new Set(['FREQ', 'INTERVAL', 'COUNT', 'UNTIL', 'BYSECOND', 'BYMINUTE', 'BYHOUR', 'BYDAY', 'BYMONTHDAY', 'BYYEARDAY', 'BYWEEKNO', 'BYMONTH', 'BYSETPOS', 'WKST']);
+    const parts = new Map();
+    for (const component of rule.split(';')) {
+      const match = component.match(/^([A-Z]+)=([A-Z0-9,+-]+)$/i);
+      if (!match) throw new Error('La règle de récurrence a un format invalide.');
+      const key = match[1].toUpperCase();
+      const componentValue = match[2].toUpperCase();
+      if (!allowed.has(key) || parts.has(key)) throw new Error('La règle de récurrence contient un élément non pris en charge.');
+      parts.set(key, componentValue);
+    }
+    const frequencies = new Set(['SECONDLY', 'MINUTELY', 'HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']);
+    if (!frequencies.has(parts.get('FREQ'))) throw new Error('La règle de récurrence ne contient pas une fréquence valide.');
+    const numberList = (key, minimum, maximum, positive = false) => {
+      if (!parts.has(key)) return;
+      const values = parts.get(key).split(',');
+      if (values.some((entry) => !/^[+-]?\d+$/.test(entry) || (positive && Number(entry) <= 0) || (minimum < 0 && Number(entry) === 0) || Number(entry) < minimum || Number(entry) > maximum)) throw new Error(`La règle de récurrence contient une valeur ${key} invalide.`);
+    };
+    numberList('INTERVAL', 1, Number.MAX_SAFE_INTEGER, true);
+    numberList('COUNT', 1, Number.MAX_SAFE_INTEGER, true);
+    numberList('BYSECOND', 0, 60);
+    numberList('BYMINUTE', 0, 59);
+    numberList('BYHOUR', 0, 23);
+    numberList('BYMONTHDAY', -31, 31);
+    numberList('BYYEARDAY', -366, 366);
+    numberList('BYWEEKNO', -53, 53);
+    numberList('BYMONTH', 1, 12, true);
+    numberList('BYSETPOS', -366, 366);
+    if (parts.has('BYDAY')) {
+      const days = new Set(['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']);
+      const entries = parts.get('BYDAY').split(',');
+      if (entries.some((entry) => {
+        const match = entry.match(/^([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$/);
+        return !match || (match[1] !== undefined && (Number(match[1]) === 0 || Math.abs(Number(match[1])) > 53)) || !days.has(match[2]);
+      })) throw new Error('La règle de récurrence contient une valeur BYDAY invalide.');
+    }
+    if (parts.has('WKST') && !/^(MO|TU|WE|TH|FR|SA|SU)$/.test(parts.get('WKST'))) throw new Error('La règle de récurrence contient une valeur WKST invalide.');
+    if (parts.has('UNTIL') && !/^\d{8}(?:T\d{6}Z)?$/.test(parts.get('UNTIL'))) throw new Error('La règle de récurrence contient une valeur UNTIL invalide.');
+    return rule;
   }
 
   function localInput(value) {
@@ -67,7 +110,7 @@ import ICAL from '../vendor/ical.min.js';
       lines.push(`SUMMARY:${escapeICS(item.title)}`);
       if (item.location) lines.push(`LOCATION:${escapeICS(item.location)}`);
       if (item.description) lines.push(`DESCRIPTION:${escapeICS(item.description)}`);
-      if (item.rrule) lines.push(`RRULE:${String(item.rrule).replace(/^RRULE:/i, '')}`);
+      if (item.rrule) lines.push(`RRULE:${safeRRule(item.rrule)}`);
       lines.push('END:VEVENT');
     }
     lines.push('END:VCALENDAR');
