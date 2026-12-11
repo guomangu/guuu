@@ -87,6 +87,82 @@ function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid, allDay =
   ].join('\r\n');
 }
 
+function clipStudioHarness({ ffmpegExitCode = 0, saveStatus = 200, apiBase = 'https://api.guuu.fr/peergos-api/v0' } = {}) {
+  const appRoot = path.join(repoRoot, 'peergos-clip-studio');
+  const source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  const ids = ['status', 'drive-picker', 'local-file', 'source-name', 'start-time', 'end-time',
+    'operation', 'output-name', 'progress-bar', 'progress-text', 'process'];
+  const elements = new Map(ids.map((id) => [id, {
+    id,
+    value: '',
+    textContent: '',
+    disabled: false,
+    dataset: {},
+    style: {},
+    files: [],
+    listeners: new Map(),
+    addEventListener(type, callback) { this.listeners.set(type, callback); },
+    dispatch(type, event = {}) {
+      const callback = this.listeners.get(type);
+      return callback ? callback({ target: this, ...event }) : undefined;
+    },
+  }]));
+  elements.get('operation').value = 'cut-mp4';
+  elements.get('output-name').value = 'extrait.mp4';
+  elements.get('start-time').value = '0';
+  elements.get('end-time').value = '';
+
+  const ffmpegInstances = [];
+  class FFmpegStub {
+    constructor() {
+      this.execCalls = [];
+      this.writes = [];
+      this.reads = [];
+      ffmpegInstances.push(this);
+    }
+    on() {}
+    async load() {}
+    async writeFile(name, bytes) { this.writes.push({ name, bytes: Array.from(bytes) }); }
+    async exec(args) { this.execCalls.push([...args]); return ffmpegExitCode; }
+    async readFile(name) { this.reads.push(name); return Uint8Array.from([0x4d, 0x34, 0x41]); }
+    async deleteFile() {}
+  }
+
+  const requests = [];
+  const fetch = async (url, options = {}) => {
+    requests.push({ url: String(url), options });
+    return { ok: saveStatus >= 200 && saveStatus < 300, status: saveStatus };
+  };
+  let ready;
+  const document = {
+    baseURI: 'https://guuu.fr/apps/clip-studio/',
+    body: { dataset: {} },
+    getElementById(id) { return elements.get(id); },
+    addEventListener(type, callback) { if (type === 'DOMContentLoaded') ready = callback; },
+  };
+  const window = {
+    location: { search: '' },
+    PEERGOS_API_BASE: apiBase,
+    FFmpegWASM: { FFmpeg: FFmpegStub },
+  };
+  vm.runInNewContext(source, {
+    window, document, URL, URLSearchParams, Uint8Array, Blob, Math, Number, String,
+    Promise, Error, encodeURIComponent, fetch,
+  }, { filename: 'peergos-clip-studio/assets/js/app.js' });
+  ready();
+
+  return {
+    elements,
+    ffmpegInstances,
+    requests,
+    async selectSyntheticSource(name = 'synthetic-short.mp4') {
+      const input = elements.get('local-file');
+      input.files = [{ name, size: 1024, arrayBuffer: async () => Uint8Array.from([0, 1, 2, 3]).buffer }];
+      await input.dispatch('change');
+    },
+  };
+}
+
 test('all integrated manifests satisfy Peergos field limits and scoped permissions', () => {
   for (const appName of apps) {
     const manifest = manifestFor(appName);
@@ -722,4 +798,125 @@ test('Clip Studio pins the local single-thread FFmpeg assets, provenance, licens
   assert.match(source, /ffmpeg\.readFile\(outputName\)/);
   assert.match(source, /\$\{API_BASE\}\/save\//);
   assert.match(notices, /workers same-origin/);
+});
+
+test('Clip Studio exposes AAC/M4A without removing MP3 or the MP4 operations', () => {
+  const html = read('peergos-clip-studio/assets/index.html');
+  const options = [...html.matchAll(/<option\b[^>]*value=["']([^"']+)["'][^>]*>([\s\S]*?)<\/option>/gi)]
+    .map((match) => ({ value: match[1], label: match[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() }));
+  assert.ok(options.some((option) => option.value === 'audio-aac' && /AAC/i.test(option.label) && /M4A/i.test(option.label)));
+  assert.ok(options.some((option) => option.value === 'audio-mp3' && /MP3/i.test(option.label)));
+  assert.ok(options.some((option) => option.value === 'cut-mp4' && /MP4/i.test(option.label)));
+  assert.ok(options.some((option) => option.value === 'remux-mp4' && /MP4/i.test(option.label)));
+});
+
+test('Clip Studio builds an audio-only AAC M4A command and sends the M4A to the configured API', async () => {
+  const harness = clipStudioHarness();
+  await harness.selectSyntheticSource();
+  const operation = harness.elements.get('operation');
+  const outputName = harness.elements.get('output-name');
+  outputName.value = 'episode.mp4';
+  operation.value = 'audio-aac';
+  operation.dispatch('change');
+  assert.equal(outputName.value, 'episode.m4a');
+
+  await harness.elements.get('process').dispatch('click');
+
+  assert.deepEqual(harness.ffmpegInstances[0].execCalls, [[
+    '-i', 'source.mp4', '-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', 'episode.m4a',
+  ]]);
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.requests[0].url, 'https://api.guuu.fr/peergos-api/v0/save/episode.m4a');
+  assert.equal(harness.requests[0].options.method, 'POST');
+  assert.equal(harness.requests[0].options.body.type, 'audio/mp4');
+  assert.match(harness.elements.get('status').textContent, /Export terminé/);
+});
+
+test('Clip Studio keeps MP3 extraction and MP4 cut/remux argument contracts', async () => {
+  const mp3 = clipStudioHarness();
+  await mp3.selectSyntheticSource();
+  mp3.elements.get('output-name').value = 'episode.m4a';
+  mp3.elements.get('operation').value = 'audio-mp3';
+  mp3.elements.get('operation').dispatch('change');
+  assert.equal(mp3.elements.get('output-name').value, 'episode.mp3');
+  await mp3.elements.get('process').dispatch('click');
+  assert.deepEqual(mp3.ffmpegInstances[0].execCalls, [[
+    '-i', 'source.mp4', '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', 'episode.mp3',
+  ]]);
+  assert.equal(mp3.requests[0].options.body.type, 'audio/mpeg');
+
+  const cut = clipStudioHarness();
+  await cut.selectSyntheticSource();
+  cut.elements.get('start-time').value = '1.5';
+  cut.elements.get('end-time').value = '4';
+  await cut.elements.get('process').dispatch('click');
+  assert.deepEqual(cut.ffmpegInstances[0].execCalls, [[
+    '-ss', '1.5', '-i', 'source.mp4', '-t', '2.5', '-c', 'copy', '-movflags', '+faststart', 'extrait.mp4',
+  ]]);
+
+  const remux = clipStudioHarness();
+  await remux.selectSyntheticSource();
+  remux.elements.get('operation').value = 'remux-mp4';
+  remux.elements.get('operation').dispatch('change');
+  await remux.elements.get('process').dispatch('click');
+  assert.deepEqual(remux.ffmpegInstances[0].execCalls, [[
+    '-i', 'source.mp4', '-c', 'copy', '-movflags', '+faststart', 'extrait.mp4',
+  ]]);
+});
+
+test('Clip Studio rejects invalid ranges and output names before starting FFmpeg', async () => {
+  const range = clipStudioHarness();
+  await range.selectSyntheticSource();
+  range.elements.get('start-time').value = '5';
+  range.elements.get('end-time').value = '4';
+  await range.elements.get('process').dispatch('click');
+  assert.equal(range.ffmpegInstances.length, 0);
+  assert.match(range.elements.get('status').textContent, /fin doit être un nombre supérieur au début/);
+
+  const name = clipStudioHarness();
+  await name.selectSyntheticSource();
+  name.elements.get('operation').value = 'audio-aac';
+  name.elements.get('operation').dispatch('change');
+  name.elements.get('output-name').value = '..';
+  await name.elements.get('process').dispatch('click');
+  assert.equal(name.ffmpegInstances.length, 0);
+  assert.match(name.elements.get('status').textContent, /nom de sortie simple/);
+});
+
+test('Clip Studio rejects a manually selected output extension that does not match the operation', async () => {
+  const cases = [
+    ['audio-aac', 'episode.mp3'],
+    ['audio-mp3', 'episode.m4a'],
+    ['cut-mp4', 'episode.m4a'],
+    ['remux-mp4', 'episode.mp3'],
+  ];
+  for (const [mode, mismatchedName] of cases) {
+    const harness = clipStudioHarness();
+    await harness.selectSyntheticSource();
+    harness.elements.get('operation').value = mode;
+    harness.elements.get('operation').dispatch('change');
+    harness.elements.get('output-name').value = mismatchedName;
+    await harness.elements.get('process').dispatch('click');
+    assert.equal(harness.ffmpegInstances.length, 0, `${mode} with ${mismatchedName} should not start FFmpeg`);
+    assert.equal(harness.elements.get('status').dataset.kind, 'error');
+  }
+});
+
+test('Clip Studio reports AAC encoder and export failures without claiming completion', async () => {
+  const encoderFailure = clipStudioHarness({ ffmpegExitCode: 1 });
+  await encoderFailure.selectSyntheticSource();
+  encoderFailure.elements.get('operation').value = 'audio-aac';
+  encoderFailure.elements.get('operation').dispatch('change');
+  await encoderFailure.elements.get('process').dispatch('click');
+  assert.match(encoderFailure.elements.get('status').textContent, /FFmpeg a terminé avec le code 1/);
+  assert.equal(encoderFailure.requests.length, 0);
+  assert.equal(encoderFailure.elements.get('progress-text').textContent, 'Échec');
+
+  const saveFailure = clipStudioHarness({ saveStatus: 500 });
+  await saveFailure.selectSyntheticSource();
+  saveFailure.elements.get('operation').value = 'audio-aac';
+  saveFailure.elements.get('operation').dispatch('change');
+  await saveFailure.elements.get('process').dispatch('click');
+  assert.match(saveFailure.elements.get('status').textContent, /dialogue de sauvegarde Peergos a répondu HTTP 500/);
+  assert.equal(saveFailure.elements.get('progress-text').textContent, 'Échec');
 });
