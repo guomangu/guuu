@@ -1,72 +1,44 @@
 # Compatibilité Peergos — Phase 2
 
-État vérifié le 11 décembre 2026 à partir de la documentation officielle
-[Custom Apps](https://book.peergos.org/features/apps.html), du dépôt
-[Peergos/example-apps](https://github.com/Peergos/example-apps) et de la
-[spécification du projet](sp_cification_technique_peergos_drive_media_center%20(1).md).
-Cette note vérifie les contrats Peergos décrits par la documentation; elle ne
-prouve pas le fonctionnement d'une instance ni de chaque application tierce.
+Vérification statique effectuée le 11 décembre 2026 contre la [documentation officielle Custom Apps](https://book.peergos.org/features/apps.html) consultée ce jour, le [catalogue Peergos/example-apps](https://github.com/Peergos/example-apps) sur sa branche `main`, et la spécification produit locale. La documentation ne publie pas de numéro de version serveur associé à ces contrats. Cette note décrit ce qui est documenté; elle ne prouve pas le comportement d'une version de serveur ou d'une application donnée.
 
-## Contrats vérifiés
+## Contrats documentés
 
-| Sujet | Contrat documenté | Conséquence pour guuu |
+| Sujet | Contrat observé dans la documentation | Conséquence pour guuu |
 | --- | --- | --- |
-| Format d'une app | Fichiers HTML/JS/CSS dans un dossier; manifeste obligatoire `peergos-app.json`; point d'entrée `assets/index.html`. | Garder chaque app autonome dans son dossier et vérifier son manifeste avant import. |
-| Champs du manifeste | `schemaVersion` vaut actuellement 1; `displayName` ≤ 25 caractères alphanumériques, tirets ou underscores; `description` ≤ 100 caractères; `author` ≤ 32 caractères; `version` au format `Major.Minor.Patch-Suffix`. `fileExtensions`, `mimeTypes`, `fileTypes`, `launchable`, `folderAction`, `libraryFolders`, `newFileExtensions` et `permissions` sont documentés. | Valider chaque valeur et ne poser `libraryFolders` que sur une app `folderAction` qui doit aussi être lançable sans contexte dossier. Un nouveau type de fichier demande un placeholder vide dans `assets/`. |
-| Permissions du manifeste | La documentation énumère `STORE_APP_DATA`, `EDIT_CHOSEN_FILE`, `READ_CHOSEN_FOLDER`, `EXCHANGE_MESSAGES_WITH_FRIENDS`, `USE_MAILBOX`, `MANAGE_CONTACTS`, `ACCESS_PROFILE_PHOTO`, `CSP_UNSAFE_EVAL`. | Les trois permissions de stockage/édition/lecture prévues par le projet sont des noms documentés. N'ajouter les permissions que si le parcours les exige. `CSP_UNSAFE_EVAL` permet à l'app d'utiliser `eval()` et doit être évitée sauf besoin établi. |
-| Choix de dossiers / grants | Les grants sont accordés à l'exécution par un dialogue Peergos; aucune permission de manifeste ne leur est dédiée. `GET /peergos-api/v0/folders?persist=true` demande un grant persistant. `GET /peergos-api/v0/grants/` liste les grants; les routes `/folder/:grantId/...` adressent des chemins relatifs. | Demander l'accord utilisateur au moment nécessaire, réutiliser seulement les grants non stale, et ne jamais reconstruire un chemin depuis le champ d'affichage `path`. Pour écrire dans un grant, demander `write=true` et contrôler la réponse. |
-| Fichiers / données privées | `GET/POST/PUT/DELETE/PATCH /peergos-api/v0/data/...` s'applique à l'espace de données privé de l'app. `PUT` ou `POST /peergos-api/v0/save/<nom>` ouvre un dialogue de sauvegarde. | Le catalogue et l'état de lecture de Media Center peuvent être gardés dans `data/`. Le bouton de sauvegarde explicite peut employer `/save/`; un fichier choisi est différent des données privées de l'app. |
-| Pickers et dossiers | `GET /peergos-api/v0/folders` propose le sélecteur de dossiers; les paramètres `persist` et `write` demandent des grants. `GET /peergos-api/v0/file-picker` accepte `extension`. Les dossiers autorisés sont listés sous `/peergos-api/v0/folder/:grantId/`. | Les parcours PDF avec file picker, l'indexation de dossiers approuvés et l'accès média sont cohérents avec les API documentées, sous réserve de tester la version Peergos déployée. |
-| Streaming | La documentation précise que les URLs de fichiers d'un grant fonctionnent directement dans le balisage HTML et que les requêtes Range/streaming sont prises en charge. | Le `<video>` HTML5 peut utiliser une URL de fichier accordé; tester réellement les formats et le seek avec serveur/navigateur cibles. Le support codec reste une contrainte navigateur, pas une promesse du contrat Peergos. |
-| Thème / langue | `theme` et `lang` sont transmis comme paramètres d'URL; le fallback de langue est `navigator.language`. | Compatible avec les vues prévues dans la spec; prévoir le fallback décrit. |
-| Chat | L'API `/peergos-api/v0/chat/` est documentée pour créer et lire les conversations de l'app. | La présence de l'API ne valide pas à elle seule le jeu multiplayer proposé; l'usage, la confidentialité et les limites doivent être vérifiés avant de le présenter comme une fonction acquise. |
+| Paquet d'application | Répertoire d'assets HTML/JavaScript/CSS, manifeste obligatoire `peergos-app.json`, entrée `assets/index.html`; le sous-dossier `data/` est l'espace privé de l'app. | Livrer chaque application comme dossier autonome. Vérifier son paquet réellement produit avant de l'importer. |
+| Champs du manifeste | `schemaVersion` vaut actuellement 1; `displayName` est limité à 25 caractères (alphanumériques, tiret, soulignement), `description` à 100 caractères et `author` à 32. La documentation décrit `version` au format `Major.Minor.Patch-Suffix`, ainsi que les champs `fileExtensions`, `mimeTypes`, `fileTypes`, `launchable`, `folderAction`, `libraryFolders`, `appIcon`, `template`, `tile`, `newFileExtensions` et `permissions`. | Valider chaque manifeste contre les règles documentées. `libraryFolders` est optionnel pour `folderAction` et autorise un lancement depuis le Launcher sans contexte de dossier, sur les dossiers déjà accordés. Pour `newFileExtensions`, créer aussi le fichier placeholder vide demandé sous `assets/`. |
+| Permissions | Liste publiée : `STORE_APP_DATA`, `EDIT_CHOSEN_FILE`, `READ_CHOSEN_FOLDER`, `EXCHANGE_MESSAGES_WITH_FRIENDS`, `USE_MAILBOX`, `MANAGE_CONTACTS`, `ACCESS_PROFILE_PHOTO`, `CSP_UNSAFE_EVAL`. La dernière permet à l'app d'utiliser `eval()`. | Ne déclarer que les droits nécessaires à la fonction réelle. Éviter `CSP_UNSAFE_EVAL` sauf justification examinée. Les permissions ne remplacent pas le consentement d'accès aux dossiers. |
+| Sélecteur et grants | `GET /peergos-api/v0/folders` ouvre le sélecteur. Sans `write` ou `persist`, il retourne les chemins choisis; `?persist=true` ou `?write=true` demande plutôt un grant. La réponse contient les valeurs effectivement approuvées (`grantId`, `write`, `persist`, `granted`, `stale`); annulation = tableau vide. `GET /peergos-api/v0/grants/` liste les grants et `DELETE /peergos-api/v0/grants/:grantId` en retire un. | Inspecter la réponse de chaque demande et vérifier les flags effectivement approuvés. Utiliser uniquement `grantId` pour les URLs, jamais le champ `path` qui est destiné à l'affichage et absent pour un grant stale. |
+| Ressources accordées | `/peergos-api/v0/folder/:grantId/<chemin-relatif>` adresse les fichiers par chemin relatif. `GET` lit un fichier ou liste `{files, subFolders}`; `PUT` crée/remplace, `POST` crée avec nom généré, `POST?type=directory` crée un dossier, `PATCH` ajoute avec `X-Update-Range: append`, `DELETE` supprime. Les changements sur un grant lecture seule échouent en 403; grant stale/chemin absent en 404; grant inconnu ou chemin interdit en 400. | Construire les URLs avec des segments relatifs validés; ne pas relancer en boucle sur un 404 de grant stale. Demander `write=true` seulement pour les actions qui écrivent dans le dossier. |
+| Espace privé et sauvegarde | `/peergos-api/v0/data/...` cible uniquement les fichiers privés de l'app. La documentation spécifie `GET`, `POST`, `PUT`, `DELETE` et `PATCH` (append). `PUT` ou `POST /peergos-api/v0/save/<nom>` ouvre un dialogue de sauvegarde avec le contenu dans le corps. | Index et progression privés peuvent aller dans `data/` avec `STORE_APP_DATA`. `/save/` est une action de sauvegarde choisie par l'utilisateur, pas le moyen de modifier un fichier du grant. |
+| Pickers | `GET /peergos-api/v0/file-picker?extension=...` filtre le sélecteur de fichiers; la réponse réussie est un tableau contenant le chemin sélectionné. `GET /folders` supporte aussi `multiple=false` pour ne choisir qu'un dossier. | Après le sélecteur, contrôler le tableau retourné (y compris l'annulation). Le picker seul ne constitue pas un grant persistant. |
+| Streaming | Une URL de fichier sous `/folder/:grantId/` peut être utilisée directement dans le balisage HTML. La documentation affirme que les requêtes Range et le streaming y fonctionnent comme pour tout autre fichier. | L'API Peergos documente l'accès Range; les codecs, le conteneur, le seek réel et les sous-titres dépendent encore du navigateur, du serveur et des fichiers de test. |
+| Thème et langue | Les paramètres d'URL `theme` et `lang` sont documentés. `lang` peut être absent sur d'anciennes versions; la doc recommande `navigator.language` comme repli. | Lire les paramètres à l'exécution et prévoir le repli pour la langue. Les valeurs transmises doivent être testées avec la version déployée. |
+| Chat | La documentation décrit les API Chat V0 (`/peergos-api/v0/chat/`) et V1 (`/peergos-api/v1/chat/`), avec méthodes et payloads différents. | La présence des routes ne valide pas à elle seule une fonction multiplayer. L'app doit choisir explicitement une version d'API et tester les opérations requises. |
+| Isolation et réseau | Les apps sont servies sur un hostname dédié, dans un processus de navigateur séparé, avec CSP destinée à bloquer les requêtes externes. La même documentation signale explicitement que CSP ne bloque pas encore WebRTC dans les navigateurs cités et conseille de n'installer que des apps de confiance. | Ne pas interpréter la CSP comme preuve d'absence de fuite réseau. Auditer le code, les ressources et les dépendances effectivement livrés; ne pas déclarer « zéro requête externe » sans vérification runtime. |
 
-## Écarts et précautions dans la spécification
+## Écarts et limites de la spécification produit
 
-- Les routes `/grants/`, `/folders`, `/folder/:grantId/...`, `/data/`,
-  `/file-picker`, `/save/` et `/chat/` citées dans la spec ont des équivalents
-  dans la documentation officielle. Cependant, le détail des réponses de
-  certains exemples a évolué; s'appuyer sur le contrat actuel ci-dessus et
-  tester avec la version de serveur réellement choisie.
-- `READ_CHOSEN_FOLDER` n'est pas le droit qui autorise un grant persistant: le
-  dialogue de grant est le consentement utilisateur séparé. La spec ne doit pas
-  suggérer que le manifeste suffit à accéder automatiquement à `/Media`.
-- Une app de lecture seule ne devrait pas demander `EDIT_CHOSEN_FILE` ou
-  `write=true`; une app n'a besoin de `STORE_APP_DATA` que si elle conserve un
-  état dans son espace privé Peergos.
-- L'instruction de la spec promet l'absence de toute requête réseau externe.
-  La documentation décrit une CSP restrictive, mais indique aussi que les
-  navigateurs n'appliquent pas encore la restriction CSP à WebRTC. Peergos
-  recommande donc de n'installer que des apps de confiance. La CSP ne remplace
-  pas l'audit du code, des origines chargées et des dépendances.
-- La spécification de Phase 3 décrit un bouton de copie de chemin FUSE. Aucun
-  chemin local FUSE/WebDAV n'est fourni par l'API Custom Apps documentée; le
-  montage relève du client natif et dépend de sa configuration. Ne pas traiter
-  ce bouton comme une intégration web Peergos vérifiée.
-- Le protocole d'installation documenté consiste à placer/téléverser le
-  répertoire de l'app, puis à installer son manifeste via le menu contextuel.
-  L'installation automatique des 15 modules, la présence de leurs dossiers et
-  leur compatibilité ne découlent pas de ce protocole; elles sont suivies dans
-  l'inventaire catalogue et l'audit de licences.
+- Les routes `/grants/`, `/folders`, `/folder/:grantId/...`, `/data/`, `/file-picker`, `/save/` et `/chat/` ont des contrats documentés. Les exemples de la spécification n'explicitent pas toujours toutes les méthodes, les réponses d'annulation ou les permissions effectives; suivre les règles ci-dessus et vérifier la version serveur retenue.
+- `READ_CHOSEN_FOLDER` autorise la lecture du dossier choisi ou du dossier de contexte tant que l'app est ouverte. Ce droit ne crée pas automatiquement un grant persistant. Le dialogue de grant est le consentement distinct de l'utilisateur.
+- Une app de lecture seule ne devrait pas demander `EDIT_CHOSEN_FILE` ou un grant avec `write=true`. `STORE_APP_DATA` ne se justifie que si l'app conserve des données dans son espace privé.
+- Les chemins FUSE/WebDAV locaux ne font pas partie du contrat documenté des Custom Apps. Un bouton « copier le chemin local FUSE » ne peut fonctionner qu'avec un chemin/configuration fourni séparément par le client natif.
+- Le protocole d'installation du catalogue est manuel (téléverser le dossier, puis choisir **Install App** sur `peergos-app.json`). Il ne prouve ni l'existence des 15 modules demandés, ni leurs licences, ni leur compatibilité; ces points sont audités séparément dans `PHASE2_CATALOG.md`, `PHASE2_LICENSES.md` et `PHASE2_MANIFESTS.md`.
 
-## Règles de préparation recommandées
+## Préparation recommandée
 
-1. N'importer que les dossiers effectivement présents et dont la licence et
-   les composants embarqués sont vérifiés séparément.
-2. Conserver les permissions d'origine des apps officielles sauf modification
-   justifiée par une fonction demandée; afficher et examiner les permissions
-   avant installation, comme le recommande le README officiel.
-3. Pour chaque app préparée, garder sa provenance, son commit/tag source, son
-   manifeste et les licences de ses dépendances; ne pas transformer un lien
-   README en preuve qu'une fonction (HEIC, codec, synchronisation ou coffre)
-   est intégrée et testée.
-4. Tester les appels API et chemins de fichiers dans une instance Peergos
-   contrôlée avant de déclarer une app installable. Aucun serveur Peergos n'est
-   configuré dans ce jalon.
+1. Importer seulement une application présente et dont la provenance, la licence et les dépendances ont été examinées séparément.
+2. Garder la provenance, le commit/tag, le manifeste et les avis de licence de chaque composant embarqué.
+3. Contrôler les permissions affichées et demander le consentement de dossier uniquement lorsque la fonction en a besoin.
+4. Tester les routes, les erreurs, les grants révoqués/stale, le streaming, le CSP et les parcours réels sur une instance Peergos de test avant de déclarer les apps compatibles ou installables.
 
-## Références officielles
+## Vérifications non effectuées dans cette phase
 
-- [Documentation Custom Apps Peergos](https://book.peergos.org/features/apps.html)
-- [Catalogue officiel Peergos/example-apps](https://github.com/Peergos/example-apps)
-- [Guide d'installation des apps (README du catalogue)](https://github.com/Peergos/example-apps/blob/main/README.md)
-- [Interface web Peergos](https://github.com/Peergos/web-ui)
+Aucune instance Peergos ni aucun compte de test n'était configuré. L'installation des applications, le consentement/révocation de grants, les réponses runtime, le streaming/seek, les codecs, les sous-titres, l'inspection réseau/CSP/WebRTC et les parcours UI restent à exécuter. Cette note n'affirme pas ces résultats.
+
+## Références
+
+- [Documentation officielle Custom Apps Peergos](https://book.peergos.org/features/apps.html) — manifeste, permissions, isolation, API Drive, grants, pickers, streaming et Chat; consultée le 11 décembre 2026.
+- [Peergos/example-apps — branche main](https://github.com/Peergos/example-apps) et [README d'installation](https://github.com/Peergos/example-apps/blob/main/README.md).
+- [Spécification produit guuu](sp_cification_technique_peergos_drive_media_center%20(1).md).
