@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Agenda — Peergos</title>
+  <link rel="stylesheet" href="css/app.css">
+  <script defer src="vendor/fullcalendar.global.min.js"></script>
+  <script defer src="vendor/fullcalendar-locales-all.global.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div><p class="eyebrow">PEERGOS · ESPACE PRIVÉ</p><h1>Agenda</h1></div>
+    <div class="actions">
+      <label class="button secondary" for="import-file">Importer .ics</label>
+      <input id="import-file" type="file" accept=".ics,text/calendar" hidden>
+      <button id="import-drive" class="button secondary" type="button">Depuis Peergos</button>
+      <button id="export-ics" class="button secondary" type="button">Exporter .ics</button>
+      <button id="new-event" class="button primary" type="button">＋ Événement</button>
+    </div>
+  </header>
+  <main>
+    <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+    <div class="calendar-shell">
+      <div class="calendar-note">Vos événements sont enregistrés dans les données privées de cette application. L’export iCalendar peut être importé dans un client compatible.</div>
+      <div id="calendar" aria-label="Calendrier des événements"></div>
+    </div>
+  </main>
+  <dialog id="event-dialog" aria-labelledby="dialog-title">
+    <form id="event-form" method="dialog">
+      <div class="dialog-head"><div><p class="eyebrow">ÉVÉNEMENT</p><h2 id="dialog-title">Nouvel événement</h2></div><button id="close-dialog" class="icon-button" type="button" aria-label="Fermer">×</button></div>
+      <input id="event-id" type="hidden">
+      <label>Titre<input id="event-title" maxlength="180" required></label>
+      <label class="all-day-toggle"><input id="event-all-day" type="checkbox"> Toute la journée</label>
+      <div class="two-col"><label>Début<input id="event-start" type="datetime-local" required></label><label>Fin<input id="event-end" type="datetime-local" required></label></div>
+      <label>Lieu<input id="event-location" maxlength="180"></label>
+      <label>Description<textarea id="event-description" rows="3" maxlength="2000"></textarea></label>
+      <label>Récurrence<select id="event-recurrence"><option value="">Aucune</option><option value="DAILY">Chaque jour</option><option value="WEEKLY">Chaque semaine</option><option value="MONTHLY">Chaque mois</option></select></label>
+      <div class="dialog-actions"><button id="delete-event" class="button danger" type="button" hidden>Supprimer</button><span></span><button id="cancel-event" class="button secondary" type="button">Annuler</button><button class="button primary" type="submit">Enregistrer</button></div>
+    </form>
+  </dialog>
+  <footer>Peergos Agenda · Aucun service calendrier externe n’est appelé.</footer>
+</body>
+</html>

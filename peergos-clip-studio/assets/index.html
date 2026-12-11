@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Clip Studio — Peergos</title>
+  <link rel="stylesheet" href="css/app.css">
+  <script defer src="vendor/ffmpeg/ffmpeg.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <header class="topbar"><div><p class="eyebrow">PEERGOS · TRAITEMENT LOCAL</p><h1>Clip Studio</h1></div><span class="offline-pill"><i></i> Moteur embarqué</span></header>
+  <main>
+    <div id="status" class="status" role="status" aria-live="polite">Sélectionnez une vidéo depuis Peergos ou votre appareil.</div>
+    <section class="panel source-panel">
+      <div><p class="eyebrow">1 · SOURCE</p><h2>Choisir une vidéo</h2><p class="muted">Le fichier et le traitement restent dans ce navigateur. La lecture des formats dépend des codecs intégrés au moteur FFmpeg.</p></div>
+      <div class="source-actions"><button id="drive-picker" class="button primary" type="button">Choisir dans Peergos</button><label class="button secondary" for="local-file">Depuis cet appareil</label><input id="local-file" type="file" accept="video/*,.mkv,.avi,.mov,.webm" hidden></div>
+      <p id="source-name" class="source-name">Aucune vidéo sélectionnée</p>
+    </section>
+    <section class="panel editor-panel">
+      <div class="section-title"><div><p class="eyebrow">2 · OPÉRATION</p><h2>Préparer l’extrait</h2></div><span class="local-badge">Sans service externe</span></div>
+      <div class="operation-grid">
+        <label>Début (secondes)<input id="start-time" type="number" min="0" step="0.1" value="0"></label>
+        <label>Fin (secondes)<input id="end-time" type="number" min="0" step="0.1" placeholder="Durée complète"></label>
+        <label>Sortie<select id="operation"><option value="cut-mp4">Découper en MP4 sans recompression</option><option value="remux-mp4">Remuxer vers MP4</option><option value="audio-mp3">Extraire en MP3</option></select></label>
+        <label>Nom du fichier de sortie<input id="output-name" maxlength="90" value="extrait.mp4"></label>
+      </div>
+      <div class="requirements"><strong>Limites locales</strong><span>Le fichier WASM occupe environ 31 MiB. Le navigateur doit autoriser les workers same-origin et WebAssembly; la CSP de votre instance Peergos n’a pas été testée. Les fichiers volumineux demandent davantage de mémoire.</span></div>
+      <div class="progress-wrap"><div id="progress-bar" class="progress-bar"></div></div><p id="progress-text" class="progress-text">Prêt</p>
+      <button id="process" class="button primary process-button" type="button" disabled>Charger le moteur local et traiter</button>
+    </section>
+    <section class="panel notes"><h2>À propos</h2><p>Clip Studio utilise une version mono-thread locale de FFmpeg WebAssembly. Le traitement peut être lent ou manquer de mémoire pour les vidéos longues. Les fichiers de sortie sont proposés dans le dialogue de sauvegarde Peergos.</p><p>Les pistes et conteneurs disponibles dépendent des composants compilés dans ce moteur; aucun test avec un serveur Peergos ou un fichier de production n’est déclaré réussi.</p></section>
+  </main>
+  <footer>Peergos Clip Studio · Les URLs de traitement pointent uniquement vers les assets locaux et les APIs Peergos documentées.</footer>
+</body>
+</html>
