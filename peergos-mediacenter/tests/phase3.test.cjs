@@ -141,5 +141,5 @@ test('scanner recurses only through approved grants and returns normalized media
   assert.equal(records[0].type, 'movie');
   assert.equal(records[0].grantId, 'grant-1');
   assert.equal(records[0].relativePath, 'Films/Example (2020).mp4');
-  assert.deepEqual(records[0].subtitles.map((track) => track.lang), ['fr']);
+  assert.deepEqual(Array.from(records[0].subtitles, (track) => track.lang), ['fr']);
 });
