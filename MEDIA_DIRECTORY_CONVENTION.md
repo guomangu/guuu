@@ -7,14 +7,14 @@ Media/
 ├── Films/
 │   └── Inception (2010)/
 │       ├── Inception (2010).mp4
-│       ├── poster.jpg
-│       ├── backdrop.jpg
+│       ├── poster.png                 # .jpg si c'est l'extension source
+│       ├── backdrop.jpg               # .png si c'est l'extension source
 │       ├── sub_fr.vtt
 │       └── metadata.json
 ├── Series/
 │   └── Severance (2022)/
-│       ├── poster.jpg
-│       ├── backdrop.jpg
+│       ├── poster.jpg                 # .png si c'est l'extension source
+│       ├── backdrop.png               # .jpg si c'est l'extension source
 │       ├── metadata.json              # type=series
 │       └── Saison 01/
 │           └── S01E01 - Good News About Hell/
@@ -44,7 +44,7 @@ Media/
 - Les noms de dossier et de fichier sont des composants relatifs simples. Ils ne commencent pas par `/`, ne contiennent ni `..`, ni séparateur de chemin intégré, ni caractères de contrôle. Les titres TMDb sont nettoyés avant d'être utilisés comme noms; conserver l'identifiant de la source dans les métadonnées plutôt que dans le chemin.
 - Le nom fourni par l'utilisateur reste la référence pour les fichiers originaux. La préparation produit une copie dans le dossier de sortie explicite; elle ne renomme, ne déplace ni ne supprime la source.
 - Une destination déjà existante est une collision à signaler. Le comportement par défaut est de ne pas remplacer un fichier, une affiche ou des métadonnées existantes.
-- Les fichiers image utilisent `poster.jpg` (affiche) et `backdrop.jpg` (fond), ou `cover.jpg` pour musique, livre audio et BD. Une image absente est omise; ne créer ni image factice ni champ de chemin qui ne correspond à aucun fichier. Pour une BD, l'archive `.cbz` est le contenu principal; `cover.jpg` reste facultative.
+- Les affiches et fonds utilisent respectivement `poster.jpg` ou `poster.png`, et `backdrop.jpg` ou `backdrop.png`, selon l'extension de l'image fournie par TMDb. Le pipeline stdlib conserve ces octets et ne ré-encode pas les images; si l'extension source n'est pas `.jpg` ou `.png`, il utilise `.jpg` comme nom de destination sans prétendre convertir le contenu. `metadata.json` doit donner le nom réel dans `posterFile` et `backdropFile`. Une image absente est omise; ne créer ni image factice ni champ de chemin qui ne correspond à aucun fichier. `cover.jpg` reste le nom conventionnel pour musique, livre audio et BD lorsqu'une couverture existe. Pour une BD, l'archive `.cbz` est le contenu principal et `cover.jpg` reste facultative.
 - Les chemins dans `videoFile`, `audioFile`, `comicFile`, `coverFile`, `posterFile`, `backdropFile` et `subtitles[].file` sont relatifs au dossier contenant `metadata.json`, sans `/` initial ni remontée `..`.
 - Les sous-titres sont des fichiers WebVTT `.vtt`. `subtitles[]` lie chaque piste à un fichier présent dans le même dossier avec une langue BCP 47 courte et un libellé lisible.
 - Les images/métadonnées récupérées de TMDb doivent être identifiées dans `source`, avec fournisseur, ID de contenu, type de média et date de récupération quand ces valeurs sont disponibles. Les notices d'attribution TMDb doivent rester présentes dans le guide/outil qui consomme ces métadonnées.
