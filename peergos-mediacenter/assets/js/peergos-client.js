@@ -15,7 +15,8 @@
 
   function safeSegments(value, label) {
     if (typeof value !== "string") throw new TypeError((label || "Path") + " must be a string");
-    const trimmed = value.replace(/^\/+|\/+$/g, "");
+    if (value.startsWith("/")) throw new TypeError("Absolute " + (label || "path") + " is not allowed");
+    const trimmed = value.replace(/\/+$/g, "");
     if (!trimmed) return [];
     return trimmed.split("/").map((segment) => {
       if (!segment || segment === "." || segment === ".." || segment.startsWith(".") || /[\\\u0000-\u001f\u007f]/.test(segment)) {
