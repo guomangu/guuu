@@ -33,9 +33,11 @@
     if (typeof value.grantId !== "string" || !value.grantId.trim() || value.grantId === "." || value.grantId === "..") return null;
     if (typeof value.write !== "boolean" || typeof value.persist !== "boolean" || typeof value.stale !== "boolean") return null;
     if (typeof value.granted !== "number" || !Number.isFinite(value.granted) || value.granted < 0) return null;
+    const hasPath = Object.prototype.hasOwnProperty.call(value, "path");
+    if ((!value.stale && (!hasPath || typeof value.path !== "string")) || (hasPath && typeof value.path !== "string")) return null;
     return {
       grantId: value.grantId,
-      path: typeof value.path === "string" ? value.path : "",
+      path: hasPath ? value.path : "",
       write: value.write === true,
       persist: value.persist === true,
       granted: Number.isFinite(value.granted) ? value.granted : null,
