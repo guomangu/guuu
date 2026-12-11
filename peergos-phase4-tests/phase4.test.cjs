@@ -3,11 +3,13 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const repoRoot = path.resolve(__dirname, '..');
 const apps = [
   'peergos-pdf-studio', 'peergos-kanban', 'peergos-podcaster',
-  'peergos-wiki', 'peergos-comic-reader',
+  'peergos-wiki', 'peergos-comic-reader', 'peergos-calendar-view',
+  'peergos-clip-studio',
 ];
 
 function read(relativePath) {
@@ -43,6 +45,14 @@ test('all integrated manifests satisfy Peergos field limits and scoped permissio
   const comics = manifestFor('peergos-comic-reader');
   assert.deepEqual([...comics.permissions].sort(), ['READ_CHOSEN_FOLDER', 'STORE_APP_DATA']);
   assert.deepEqual(comics.fileExtensions, ['cbz', 'zip']);
+
+  const agenda = manifestFor('peergos-calendar-view');
+  assert.deepEqual([...agenda.permissions].sort(), ['READ_CHOSEN_FOLDER', 'STORE_APP_DATA']);
+  assert.deepEqual(agenda.fileExtensions, ['ics']);
+  assert.equal(agenda.folderAction, true);
+  const clip = manifestFor('peergos-clip-studio');
+  assert.deepEqual(clip.permissions, ['READ_CHOSEN_FOLDER']);
+  assert.deepEqual([...clip.fileExtensions].sort(), ['avi', 'mkv', 'mov', 'mp4', 'webm']);
 });
 
 test('HTML/CSS references resolve locally and do not point to CDNs', () => {
@@ -204,4 +214,110 @@ test('integrated apps use no unverified calendar, WebDAV, FUSE, or external serv
     assert.doesNotMatch(source, /\/peergos-api\/v0\/(?:caldav|webdav|fuse)\b/i, `${appName}: unverified route`);
     assert.doesNotMatch(source, /https?:\/\//i, `${appName}: embedded external endpoint`);
   }
+});
+
+test('Calendar keeps vendor assets local, pins hashes and licenses, and uses no CalDAV endpoint', () => {
+  const app = 'peergos-calendar-view';
+  const notices = read(`${app}/THIRD_PARTY_NOTICES.md`);
+  const vendors = [
+    ['fullcalendar.global.min.js', '673b42b6c0032ca6d414afd7ea73989c9af479e9665765f77612c307f24ae9f3'],
+    ['fullcalendar-locales-all.global.min.js', '9737a6d16f0509a2de82708d8444271786cc9e9abd0eee088940e89d2397080f'],
+    ['ical.min.js', '6643f20634241dc040e02c2f10e3c48cf9bcda4b3180f4321a3d05a3a83dfe52'],
+  ];
+  for (const [file, expectedHash] of vendors) {
+    const vendorPath = path.join(repoRoot, app, 'assets/vendor', file);
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(vendorPath)).digest('hex'), expectedHash, `${file} SHA-256`);
+    assert.ok(notices.includes(file), `${file} listed in notices`);
+  }
+  for (const license of ['FULLCALENDAR-LICENSE.md', 'FULLCALENDAR-CORE-LICENSE.md', 'ICALJS-LICENSE.txt']) {
+    assert.ok(fs.existsSync(path.join(repoRoot, app, 'assets/vendor', license)), `${license} exists`);
+  }
+  assert.match(notices, /FullCalendar[^\n]*6\.1\.15/);
+  assert.match(notices, /`ical\.js` 2\.2\.1/);
+  for (const integrity of [
+    'sha512-CFnh1yswjRh9puJVDk8VGwTlyZ6eXxr4qLI7QCA0+bozyAm+BluP1US5mOtgk0gEq23nQxGSNDoBvAraz++saQ==',
+    'sha512-BuX7o6ALpLb84cMw1FCB9/cSgF4JbVO894cjJZ6kP74jzbUZNjtwffwRdA+Id8rrLjT30d/7TrkW90k4zbXB5Q==',
+    'sha512-yK/UlPbEs316igb/tjRgbFA8ZV75rCsBJp/hWOatpyaPNlgw0dGDmU+FoicOcwX4xXkeXOkYiOmCqNPFpNPkQg==',
+  ]) assert.ok(notices.includes(integrity), `missing npm integrity ${integrity}`);
+  assert.match(notices, /MIT/);
+  assert.match(notices, /MPL-2\.0/);
+  const source = read(`${app}/assets/js/app.js`);
+  assert.match(source, /\/peergos-api\/v0\/data\/calendar\.json/);
+  assert.match(source, /\/peergos-api\/v0\/file-picker\?extension=ics/);
+  assert.match(source, /\/peergos-api\/v0\/save\/calendar\.ics/);
+  assert.doesNotMatch(source, /\/peergos-api\/v0\/[^'"`]*caldav/i);
+  assert.match(source, /new window\.FullCalendar\.Calendar/);
+  assert.match(source, /function parseICS\(text\)/);
+  assert.match(source, /function serializeICS\(items\)/);
+  assert.match(source, /DTSTART;VALUE=DATE/);
+  assert.match(source, /DTEND;VALUE=DATE/);
+  assert.match(source, /type = allDay \? 'date' : 'datetime-local'/);
+});
+
+test('Calendar serializes all-day events as date-only and timed events as UTC iCalendar values', () => {
+  const source = read('peergos-calendar-view/assets/js/app.js');
+  const escapeStart = source.indexOf('  function escapeICS(');
+  const localStart = source.indexOf('  function localInput(', escapeStart);
+  const dateStart = source.indexOf('  function parseDate(', localStart);
+  const parseICSStart = source.indexOf('  function parseICS(', dateStart);
+  const serializeStart = source.indexOf('  function serializeICS(', parseICSStart);
+  const expandStart = source.indexOf('  function expandRecurring(', serializeStart);
+  assert.ok([escapeStart, localStart, dateStart, parseICSStart, serializeStart, expandStart].every((index) => index >= 0));
+  const functions = source.slice(escapeStart, localStart) + source.slice(dateStart, parseICSStart) + source.slice(serializeStart, expandStart);
+  const { serializeICS } = vm.runInNewContext(`(() => { ${functions}; return { serializeICS }; })()`, { Date });
+  const text = serializeICS([
+    { id: 'day', title: 'Date', start: '2026-06-01', end: '2026-06-02', allDay: true },
+    { id: 'timed', title: 'Heure', start: '2026-06-01T10:30:00.000Z', end: '2026-06-01T11:30:00.000Z', allDay: false },
+  ]);
+  assert.match(text, /DTSTART;VALUE=DATE:20260601\r\n/);
+  assert.match(text, /DTEND;VALUE=DATE:20260602\r\n/);
+  assert.match(text, /DTSTART:20260601T103000Z\r\n/);
+  assert.match(text, /DTEND:20260601T113000Z\r\n/);
+});
+
+test('Clip Studio pins the local single-thread FFmpeg assets, provenance, licenses and processing contract', () => {
+  const app = 'peergos-clip-studio';
+  const base = `${app}/assets/vendor/ffmpeg`;
+  const notices = read(`${app}/THIRD_PARTY_NOTICES.md`);
+  const expected = new Map([
+    ['ffmpeg.js', 'a4c09a1997ac582a735fc21e20f9913df4af6dde4ebb373f1d714a4b6e7616f1'],
+    ['814.ffmpeg.js', '8cd38f1f2d4765208c9faf93a84d6cb73aebb66d438d5741adc95916c8db520d'],
+    ['ffmpeg-core.js', 'a34873964b0f62aec516bac75e3aa9086ec3535d4d07f0269aa94ea748b6cb71'],
+    ['ffmpeg-core.wasm', '2390efa7fb66e7e42dbae15427571a5ffc96b829480904c30f471f0a78967f61'],
+  ]);
+  for (const [file, expectedHash] of expected) {
+    const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(repoRoot, base, file))).digest('hex');
+    assert.equal(digest, expectedHash, `${file} SHA-256`);
+  }
+  assert.equal(fs.statSync(path.join(repoRoot, base, 'ffmpeg-core.wasm')).size, 32129114,
+    'single-thread FFmpeg core is exactly 32,129,114 bytes (about 31 decimal MB / 30.64 MiB)');
+  for (const license of ['FFMPEG-WASM-MIT.txt', 'FFMPEG-CORE-LICENSE.md']) {
+    const text = read(`${base}/${license}`);
+    assert.match(text, /MIT License/);
+  }
+  assert.match(notices, /@ffmpeg\/ffmpeg` 0\.12\.10/);
+  assert.match(notices, /@ffmpeg\/core` 0\.12\.6/);
+  assert.match(notices, /MIT/);
+  assert.match(notices, /e0d4c62a229ba58ea0c6e6b881e289f2fefe97c4/);
+  assert.match(notices, /v0\.12\.10/);
+  assert.match(notices, /sha512-lVtk8PW8e\+NUzGZhPTWj2P1J4\/NyuCrbDD3O9IGpSeLYtUZKBqZO8CNj1WYGghep\/MXoM8e1qVY1GztTkf8YYQ==/);
+  assert.match(notices, /sha512-PrjWBTfGn2WVn9T7wGnzfFwChbqWeZc7tM9vvJZVRadYFUDakfzy7W0LpYC0cvvK0xT82qlBsk38lQhJ\/Hps5A==/);
+
+  const html = read(`${app}/assets/index.html`);
+  const source = read(`${app}/assets/js/app.js`);
+  const worker = read(`${base}/814.ffmpeg.js`);
+  assert.match(html, /vendor\/ffmpeg\/ffmpeg\.js/);
+  assert.match(source, /coreURL: localAsset\('ffmpeg-core\.js'\), wasmURL: localAsset\('ffmpeg-core\.wasm'\)/);
+  assert.match(worker, /\.\/ffmpeg-core\.js/);
+  assert.doesNotMatch(worker, /unpkg\.com\/\@ffmpeg\/core/);
+  assert.doesNotMatch(source, /https?:\/\//i);
+  assert.match(source, /operation === 'cut-mp4'/);
+  assert.match(source, /operation === 'cut-mp4' && start > 0\) args\.push\('-ss', String\(start\)\)/);
+  assert.match(source, /operation === 'cut-mp4' && end !== null\) args\.push\('-t', String\(end - start\)\)/);
+  assert.match(source, /args\.push\('-c', 'copy', '-movflags', '\+faststart'\)/);
+  assert.match(source, /operation === 'audio-mp3'/);
+  assert.match(source, /ffmpeg\.exec\(args\)/);
+  assert.match(source, /ffmpeg\.readFile\(outputName\)/);
+  assert.match(source, /\/peergos-api\/v0\/save\//);
+  assert.match(notices, /workers same-origin/);
 });
