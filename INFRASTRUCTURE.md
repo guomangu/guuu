@@ -6,11 +6,12 @@ serveur réel.
 
 ## Avant l’installation
 
-1. Choisir et vérifier une version publiée de Peergos, son image conteneur et
-   les options de lancement prises en charge par cette version. Les exemples
-   de la spécification technique ne constituent pas une confirmation de ces
-   contrats; notamment, `:master` est une référence flottante et ne convient
-   pas à une installation reproductible.
+1. Choisir et vérifier des références complètes et immuables pour les images
+   Peergos et Caddy (tag de version explicite, idéalement digest), ainsi que
+   les options de lancement prises en charge par cette version de Peergos. Les
+   exemples de la spécification technique ne constituent pas une confirmation
+   de ces contrats; notamment, `:master` est une référence flottante et ne
+   convient pas à une installation reproductible.
 2. Créer séparément un bucket S3 compatible, une identité à privilèges minimaux
    et les accès réseau nécessaires. Vérifier la région, l’endpoint, le
    chiffrement au repos et les règles de cycle de vie auprès du fournisseur.
@@ -31,9 +32,11 @@ serveur réel.
 ## Préparer la configuration
 
 Copier `.env.example` vers `.env`, puis remplir les valeurs après vérification
-des paramètres ci-dessus. Choisir une version explicite pour `PEERGOS_TAG`.
-Ne pas démarrer le service tant que les valeurs obligatoires sont vides ou que
-les options Peergos n’ont pas été confirmées pour l’image sélectionnée.
+des paramètres ci-dessus. `PEERGOS_IMAGE` et `CADDY_IMAGE` doivent contenir
+chacune une référence complète `image:tag` ou `image@sha256:digest`; aucune
+valeur par défaut n’est fournie. Ne pas démarrer le service tant que les
+valeurs obligatoires sont vides ou que les options Peergos n’ont pas été
+confirmées pour l’image sélectionnée.
 
 Le fichier `.gitignore` exclut `.env` ainsi que les répertoires d’état. Vérifier
 `git status --ignored` avant chaque commit et ne jamais ajouter un fichier
