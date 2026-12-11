@@ -188,6 +188,7 @@ def tmdb_metadata(kind: str, title: str, year: int | None, language: str, api_ke
         "schemaVersion": 1,
         "type": "movie" if kind == "movie" else "series",
         "title": str(shown_title),
+        "originalTitle": str(detail.get("original_title") or detail.get("original_name") or shown_title),
         "year": year_from_date(release),
         "overview": str(detail.get("overview") or ""),
         "genres": [str(item.get("name")) for item in genres if isinstance(item, dict) and item.get("name")],
@@ -311,7 +312,7 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
 
 
 def write_json(destination: Path, value: dict[str, Any]) -> None:
-    allowed = {"schemaVersion", "type", "title", "year", "overview", "genres", "rating", "durationMinutes", "cast",
+    allowed = {"schemaVersion", "type", "title", "originalTitle", "year", "overview", "genres", "rating", "durationMinutes", "cast",
                "videoFile", "audioFile", "comicFile", "coverFile", "posterFile", "backdropFile", "subtitles", "source",
                "seriesTitle", "seasonNumber", "episodeNumber", "artist", "album", "trackNumber", "discNumber",
                "author", "narrator", "isbn", "volumeNumber", "pageCount", "language", "credits"}
@@ -335,7 +336,7 @@ def write_json(destination: Path, value: dict[str, Any]) -> None:
     for field in ("durationMinutes", "trackNumber", "discNumber", "volumeNumber", "pageCount"):
         if field in normalized and (isinstance(normalized[field], bool) or not isinstance(normalized[field], int) or normalized[field] < (0 if field == "durationMinutes" else 1)):
             raise IngestError(f"Metadata {field} has an invalid value.")
-    for field in ("title", "overview", "seriesTitle", "artist", "album", "author", "narrator", "language", "isbn"):
+    for field in ("title", "originalTitle", "overview", "seriesTitle", "artist", "album", "author", "narrator", "language", "isbn"):
         if field in normalized and not isinstance(normalized[field], str):
             raise IngestError(f"Metadata {field} must be a string.")
     for field in ("genres", "cast"):
@@ -415,7 +416,7 @@ def video_command(args: argparse.Namespace) -> None:
     ffmpeg = require_program("ffmpeg")
     streams = probe_media(source, ffprobe)["streams"]
     metadata: dict[str, Any] = {"schemaVersion": 1, "type": "movie" if kind == "movie" else "series",
-                                "title": title, "year": year, "overview": "", "genres": [],
+                                "title": title, "originalTitle": title, "year": year, "overview": "", "genres": [],
                                 "rating": None, "durationMinutes": None, "cast": [], "source": {"provider": "manual"}}
     images: dict[str, bytes] = {}
     if not args.no_tmdb:
@@ -453,6 +454,7 @@ def video_command(args: argparse.Namespace) -> None:
         else:
             episode_title = args.episode_title or f"Episode {args.episode}"
             episode_metadata = {"schemaVersion": 1, "type": "episode", "title": episode_title,
+                                "originalTitle": episode_title,
                                 "videoFile": destination.name, "seriesTitle": title,
                                 "seasonNumber": args.season, "episodeNumber": args.episode,
                                 "subtitles": subtitle_files, "source": metadata.get("source", {"provider": "manual"})}
@@ -517,7 +519,7 @@ def stage_command(args: argparse.Namespace) -> None:
         copied = True
         media_type = {"music": "music", "audiobooks": "audiobook", "comics": "comic"}[args.category]
         file_field = "comicFile" if args.category == "comics" else "audioFile"
-        metadata = {"schemaVersion": 1, "type": media_type, "title": title, "year": year,
+        metadata = {"schemaVersion": 1, "type": media_type, "title": title, "originalTitle": title, "year": year,
                     "overview": args.overview or "", file_field: filename, "source": {"provider": "manual"}}
         if args.artist:
             metadata["artist"] = args.artist
