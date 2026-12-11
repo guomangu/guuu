@@ -20,8 +20,12 @@
     return filename.replace(/\.[^.]+$/, "").replace(/[._]+/g, " ").trim() || filename;
   }
 
-  function cleanText(value, fallback) {
-    return typeof value === "string" && value.trim() ? value.trim() : (fallback || "");
+  function cleanText(value, fallback, limit = 1000) {
+    return typeof value === "string" && value.trim() ? value.trim().slice(0, limit) : (fallback || "");
+  }
+
+  function boundedNumber(value, minimum, maximum = Number.POSITIVE_INFINITY) {
+    return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : null;
   }
 
   function normalizedMetadata(raw) {
@@ -29,15 +33,19 @@
     const type = ["movie", "series", "episode", "music"].includes(raw.type) ? raw.type : "";
     return {
       type,
-      title: cleanText(raw.title),
-      year: Number.isFinite(Number(raw.year)) && raw.year !== "" ? Number(raw.year) : null,
-      overview: cleanText(raw.overview),
-      genres: Array.isArray(raw.genres) ? raw.genres.filter((item) => typeof item === "string").slice(0, 30) : [],
-      rating: Number.isFinite(Number(raw.rating)) && raw.rating !== "" ? Number(raw.rating) : null,
-      durationMinutes: Number.isFinite(Number(raw.durationMinutes)) && raw.durationMinutes !== "" ? Number(raw.durationMinutes) : null,
-      cast: Array.isArray(raw.cast) ? raw.cast.filter((item) => typeof item === "string").slice(0, 50) : [],
+      title: cleanText(raw.title, "", 300),
+      year: Number.isInteger(raw.year) ? boundedNumber(raw.year, 1800, 2200) : null,
+      overview: cleanText(raw.overview, "", 20000),
+      genres: Array.isArray(raw.genres) ? raw.genres.filter((item) => typeof item === "string").slice(0, 30).map((item) => item.slice(0, 100)) : [],
+      rating: boundedNumber(raw.rating, 0, 10),
+      durationMinutes: boundedNumber(raw.durationMinutes, 0),
+      cast: Array.isArray(raw.cast) ? raw.cast.filter((item) => typeof item === "string").slice(0, 50).map((item) => item.slice(0, 200)) : [],
       videoFile: cleanText(raw.videoFile),
-      subtitles: Array.isArray(raw.subtitles) ? raw.subtitles.filter((item) => item && typeof item === "object" && typeof item.file === "string") : [],
+      subtitles: Array.isArray(raw.subtitles) ? raw.subtitles.filter((item) => item && typeof item === "object" && typeof item.file === "string").slice(0, 32).map((item) => ({
+        file: cleanText(item.file, "", 255),
+        lang: cleanText(item.lang, "und", 8),
+        label: cleanText(item.label, cleanText(item.lang, "Sous-titres", 8), 100),
+      })) : [],
     };
   }
 

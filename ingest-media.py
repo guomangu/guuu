@@ -38,6 +38,40 @@ class IngestError(Exception):
     """An expected, safe-to-display ingestion failure."""
 
 
+class _TrustedHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow HTTPS redirects only when the destination stays on the same host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(newurl)
+        if (source.scheme != "https" or target.scheme != "https" or
+                source.hostname != target.hostname or source.port != target.port or
+                target.username is not None or target.password is not None):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _trusted_host_opener(hostname: str):
+    opener = urllib.request.build_opener(_TrustedHostRedirectHandler)
+
+    def open_request(request, *, timeout):
+        initial = urllib.parse.urlsplit(request.full_url)
+        if (initial.scheme != "https" or initial.hostname != hostname or initial.port not in (None, 443) or
+                initial.username is not None or initial.password is not None):
+            raise IngestError("Refusing a request outside the official TMDb host.")
+        return opener.open(request, timeout=timeout)
+
+    return open_request
+
+
+def _response_stays_on_host(response: Any, requested_url: str, hostname: str) -> bool:
+    geturl = getattr(response, "geturl", None)
+    final_url = geturl() if callable(geturl) else requested_url
+    parsed = urllib.parse.urlsplit(final_url)
+    return (parsed.scheme == "https" and parsed.hostname == hostname and parsed.port in (None, 443)
+            and parsed.username is None and parsed.password is None)
+
+
 def safe_name(value: str, *, fallback: str = "Untitled", limit: int = 120) -> str:
     """Return a portable single path component with no traversal characters."""
     value = unicodedata.normalize("NFKC", str(value or ""))
@@ -105,9 +139,11 @@ def tmdb_request(path: str, api_key: str, params: dict[str, str] | None = None,
     query["api_key"] = api_key
     url = f"{TMDB_API}/{path.lstrip('/')}?{urllib.parse.urlencode(query)}"
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
-    opener = opener or urllib.request.urlopen
+    opener = opener or _trusted_host_opener("api.themoviedb.org")
     try:
         with opener(request, timeout=HTTP_TIMEOUT) as response:
+            if not _response_stays_on_host(response, url, "api.themoviedb.org"):
+                raise IngestError("TMDb response used an unexpected host.")
             payload = response.read(8 * 1024 * 1024 + 1)
     except urllib.error.HTTPError as exc:
         raise IngestError(f"TMDb returned HTTP {exc.code} for the requested resource.") from None
@@ -117,6 +153,8 @@ def tmdb_request(path: str, api_key: str, params: dict[str, str] | None = None,
         raise IngestError("TMDb request timed out.") from None
     except OSError:
         raise IngestError("TMDb request failed due to a local network error.") from None
+    except IngestError:
+        raise
     except Exception:
         # A custom opener or platform HTTP stack may include the full URL in its message.
         raise IngestError("TMDb request failed.") from None
@@ -135,15 +173,19 @@ def tmdb_image(url: str, *, opener: Callable[..., Any] | None = None) -> bytes:
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or parsed.hostname not in {"image.tmdb.org"}:
         raise IngestError("Refusing an image URL outside the official TMDb image host.")
-    opener = opener or urllib.request.urlopen
+    opener = opener or _trusted_host_opener("image.tmdb.org")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with opener(request, timeout=HTTP_TIMEOUT) as response:
+            if not _response_stays_on_host(response, url, "image.tmdb.org"):
+                raise IngestError("TMDb image response used an unexpected host.")
             data = response.read(20 * 1024 * 1024 + 1)
     except urllib.error.HTTPError as exc:
         raise IngestError(f"TMDb image request returned HTTP {exc.code}.") from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise IngestError("TMDb image download failed.") from None
+    except IngestError:
+        raise
     except Exception:
         raise IngestError("TMDb image download failed.") from None
     if len(data) > 20 * 1024 * 1024:
