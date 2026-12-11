@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Peergos_MediaCenter",
+  "version": "1.0.0-initial",
+  "description": "Interface multimedia locale pour les fichiers video et audio Peergos.",
+  "author": "SelfHostedAdmin",
+  "launchable": true,
+  "folderAction": true,
+  "libraryFolders": true,
+  "fileExtensions": ["mp4", "webm", "mkv", "mp3", "flac", "ogg", "m4a"],
+  "fileTypes": ["video", "audio"],
+  "permissions": [
+    "STORE_APP_DATA",
+    "READ_CHOSEN_FOLDER"
+  ]
+}
