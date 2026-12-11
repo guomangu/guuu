@@ -58,7 +58,7 @@
     const file = activeFile();
     $('#active-name').textContent = file ? `${file.name} — ${file.pageCount} page${file.pageCount > 1 ? 's' : ''}` : 'Chargez un document pour activer les outils.';
     $('#save-active').disabled = !file;
-    ['extract','delete-page','rotate-page','apply-signature'].forEach((id) => { $('#' + id).disabled = !file; });
+    ['extract','delete-page','rotate-page','apply-signature','apply-text-signature'].forEach((id) => { $('#' + id).disabled = !file; });
     const count = file ? file.pageCount : 1;
     $('#from-page').max = String(count); $('#to-page').max = String(count); $('#signature-page').max = String(count);
   }
@@ -129,9 +129,73 @@
         const width = Math.min(180, size.width * 0.3);
         page.drawImage(png, { x: Math.max(24, size.width - width - 36), y: 30, width, height: width * png.height / png.width });
       }
+      if (operation === 'sign-text') {
+        const pageNumber = Number($('#signature-page').value);
+        const text = $('#signature-text').value.trim();
+        if (!text) {
+          const message = 'Saisissez le texte de la signature.';
+          showSignatureTextError(message); status(message, 'error'); return;
+        }
+        if (text.length > 120) {
+          const message = 'La signature ne peut pas dépasser 120 caractères.';
+          showSignatureTextError(message); status(message, 'error'); return;
+        }
+        const pageInput = $('#signature-page');
+        if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > count) {
+          const message = `Indiquez une page comprise entre 1 et ${count}.`;
+          pageInput.setAttribute('aria-invalid', 'true'); pageInput.focus(); status(message, 'error'); return;
+        }
+        pageInput.removeAttribute('aria-invalid');
+        clearSignatureTextError();
+        await insertTextSignature(pdf, pageNumber, text);
+      }
       active.bytes = await pdf.save(); active.pageCount = pdf.getPageCount();
       renderFiles(); updateActive(); await exportPdf(active.bytes);
-    } catch (error) { status(error.message || 'Le traitement du document a échoué.', 'error'); }
+    } catch (error) {
+      if (error.signatureText === true) showSignatureTextError(error.message);
+      status(error.message || 'Le traitement du document a échoué.', 'error');
+    }
+  }
+  async function insertTextSignature(pdf, pageNumber, text) {
+    const PDFLib = window.PDFLib;
+    if (!PDFLib || !PDFLib.StandardFonts || !PDFLib.StandardFonts.Helvetica) throw new Error('La police PDF locale est indisponible.');
+    const font = await pdf.embedFont(PDFLib.StandardFonts.Helvetica);
+    const page = pdf.getPage(pageNumber - 1);
+    const pageSize = page.getSize();
+    const margin = 30;
+    const availableWidth = pageSize.width - margin * 2;
+    if (availableWidth <= 0 || pageSize.height < 48) throw new Error('Cette page est trop petite pour recevoir une signature.');
+
+    let fontSize = 14;
+    let textWidth;
+    try {
+      textWidth = font.widthOfTextAtSize(text, fontSize);
+      while (textWidth > availableWidth && fontSize > 8) {
+        fontSize -= 1;
+        textWidth = font.widthOfTextAtSize(text, fontSize);
+      }
+    } catch (_) {
+      throw Object.assign(new Error('Cette police accepte les caractères latins usuels, mais pas certains symboles saisis.'), { signatureText: true });
+    }
+    if (textWidth > availableWidth) throw Object.assign(new Error('La signature est trop longue pour cette page.'), { signatureText: true });
+    const x = Math.max(margin, pageSize.width - textWidth - margin);
+    const y = Math.max(12, Math.min(30, pageSize.height - fontSize - 12));
+    page.drawText(text, { x, y, size: fontSize, font, color: PDFLib.rgb(0.09, 0.13, 0.24) });
+  }
+  function showSignatureTextError(message) {
+    const input = $('#signature-text');
+    const error = $('#signature-text-error');
+    input.setAttribute('aria-invalid', 'true');
+    error.textContent = message;
+    error.hidden = false;
+    input.focus();
+  }
+  function clearSignatureTextError() {
+    const input = $('#signature-text');
+    input.removeAttribute('aria-invalid');
+    const error = $('#signature-text-error');
+    error.textContent = '';
+    error.hidden = true;
   }
   function setupSignature() {
     const canvas = $('#signature'); const context = canvas.getContext('2d');
@@ -151,6 +215,9 @@
     $('#delete-page').addEventListener('click', () => editActive('delete'));
     $('#rotate-page').addEventListener('click', () => editActive('rotate'));
     $('#apply-signature').addEventListener('click', () => editActive('sign'));
+    $('#apply-text-signature').addEventListener('click', () => editActive('sign-text'));
+    $('#signature-text').addEventListener('input', clearSignatureTextError);
+    $('#signature-page').addEventListener('input', (event) => event.target.removeAttribute('aria-invalid'));
     setupSignature(); updateActive();
   }
   document.addEventListener('DOMContentLoaded', init, { once: true });
