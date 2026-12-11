@@ -28,7 +28,7 @@
 
   function grantRecord(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-    if (typeof value.grantId !== "string" || !value.grantId.trim()) return null;
+    if (typeof value.grantId !== "string" || !value.grantId.trim() || value.grantId === "." || value.grantId === "..") return null;
     if (typeof value.stale !== "boolean") return null;
     return {
       grantId: value.grantId,
@@ -67,7 +67,7 @@
   }
 
   function grantUrl(grantId, relativePath) {
-    if (typeof grantId !== "string" || !grantId.trim() || /[\\/\u0000-\u001f\u007f]/.test(grantId)) {
+    if (typeof grantId !== "string" || !grantId.trim() || grantId === "." || grantId === ".." || /[\\/\u0000-\u001f\u007f]/.test(grantId)) {
       throw new TypeError("Invalid Peergos grant id");
     }
     const segments = safeSegments(relativePath || "", "relative path");
@@ -84,14 +84,19 @@
   }
 
   async function requestGrant(options) {
-    if (options && options.persist === false) throw new TypeError("Media Center requires an explicit persistent folder grant");
+    if (!options || options.persist !== true) throw new TypeError("Media Center requires an explicit persistent folder grant");
     const endpoint = API_ROOT + "/folders?persist=true";
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
     const body = await jsonResponse(response, endpoint);
     if (!Array.isArray(body)) throw new PeergosApiError("Peergos returned an invalid folder grant response.", response.status, endpoint);
     // Closing the native picker is an ordinary cancellation, represented by an empty array.
-    const grants = body.map(grantRecord).filter((grant) => grant && !grant.stale);
-    return grants[0] || null;
+    if (body.length === 0) return null;
+    const grants = body.map(grantRecord).filter(Boolean);
+    const persistent = grants.find((grant) => !grant.stale && grant.persist === true);
+    if (!persistent) {
+      throw new PeergosApiError("Peergos did not confirm a persistent folder grant.", response.status, endpoint);
+    }
+    return persistent;
   }
 
   async function listFolder(grantId, relativePath) {
