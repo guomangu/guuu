@@ -68,7 +68,7 @@ Inspect the command's help output in the checked-out project before scripting it
 2. Select an explicit output directory. Review the generated paths and metadata before using the files elsewhere.
 3. If a destination already exists, stop and choose another output directory or resolve it manually. The CLI must not overwrite an existing item or delete/alter the source.
 4. For Peergos, first confirm a local Peergos mount is available and that the destination is the intended directory. Run ingestion to a staging directory, review the result, then copy/synchronize the completed files yourself using your normal Peergos client. The CLI does not know Peergos mount paths, does not call Peergos APIs, and does not trigger a sync or publication.
-5. Keep `TMDB_API_KEY` private. The CLI sends it to the official TMDb API in an authorization header when TMDb lookup is enabled; it must not print or persist the key. Disable the lookup with `--no-tmdb` when no metadata service is needed.
+5. Keep `TMDB_API_KEY` private. It is the TMDb v3 API key and is sent as the `api_key` query parameter to the official TMDb API; the CLI must never print or persist the key, request URL, or raw HTTP exception. Its errors should expose only safe status information. TMDb's Bearer authorization uses a separate Read Access Token, which this CLI does not use. Disable lookup with `--no-tmdb` when no metadata service is needed.
 
 ## Video handling
 
