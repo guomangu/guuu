@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>PDF Studio — Peergos</title>
+  <link rel="stylesheet" href="css/app.css">
+  <script defer src="vendor/pdf-lib.min.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <header class="topbar"><a class="brand" href="#main">Peergos <span>PDF Studio</span></a><span class="privacy">Traitement local dans votre navigateur</span></header>
+  <main id="main" class="shell">
+    <section class="intro"><p class="eyebrow">DOCUMENTS PRIVÉS</p><h1>Vos PDF, vos outils</h1><p>Choisissez les documents via le sélecteur Peergos. Les opérations sont effectuées dans cette page et le résultat est exporté avec le dialogue Peergos.</p></section>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <section class="panel">
+      <div class="panel-head"><div><h2>Documents sélectionnés</h2><p>Ajoutez chaque fichier séparément. Le sélecteur documenté retourne un fichier à la fois.</p></div><button id="add-pdf" class="button primary" type="button">＋ Ajouter un PDF</button></div>
+      <ol id="pdf-list" class="file-list"><li class="empty">Aucun document sélectionné.</li></ol>
+      <div class="form-row"><label for="output-name">Nom du fichier exporté</label><input id="output-name" type="text" value="document-modifie.pdf" maxlength="120"></div>
+      <div class="actions"><button id="merge" class="button primary" type="button">Fusionner les PDF</button><button id="save-active" class="button" type="button">Exporter le PDF actif</button></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><div><h2>Modifier le PDF actif</h2><p id="active-name">Chargez un document pour activer les outils.</p></div></div>
+      <div class="tool-grid">
+        <div class="tool-card"><h3>Pages</h3><div class="form-row compact"><label for="from-page">De la page</label><input id="from-page" type="number" min="1" value="1"></div><div class="form-row compact"><label for="to-page">À la page</label><input id="to-page" type="number" min="1" value="1"></div><div class="actions wrap"><button id="extract" class="button" type="button">Extraire la plage</button><button id="delete-page" class="button" type="button">Supprimer la page de</button><label class="rotation-choice" for="rotation-angle">Rotation</label><select id="rotation-angle" aria-label="Angle de rotation"><option value="90">90°</option><option value="180">180°</option></select><button id="rotate-page" class="button" type="button">Appliquer à la page</button></div></div>
+        <div class="tool-card"><h3>Signature manuscrite</h3><p class="hint">Dessinez dans la zone puis indiquez la page de destination.</p><canvas id="signature" width="640" height="180" aria-label="Zone de signature manuscrite"></canvas><div class="form-row compact"><label for="signature-page">Page</label><input id="signature-page" type="number" min="1" value="1"></div><div class="actions"><button id="clear-signature" class="button" type="button">Effacer</button><button id="apply-signature" class="button primary" type="button">Insérer la signature</button></div></div>
+      </div>
+    </section>
+    <p class="footnote">Aucun PDF n’est envoyé à un service externe. L’export demande une confirmation dans le dialogue de sauvegarde Peergos. Les PDFs très volumineux peuvent dépasser la mémoire disponible dans le navigateur.</p>
+  </main>
+</body>
+</html>

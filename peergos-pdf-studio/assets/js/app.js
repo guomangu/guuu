@@ -1,0 +1,155 @@
+(() => {
+  'use strict';
+  const $ = (selector) => document.querySelector(selector);
+  const state = { files: [], activeIndex: -1, busy: false };
+  const status = (message, kind = 'info') => {
+    const node = $('#status'); node.textContent = message; node.dataset.kind = kind;
+  };
+  const apiError = (response) => new Error(`Peergos a répondu HTTP ${response.status}.`);
+  const safePickerPath = (value) => {
+    if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) throw new Error('Chemin renvoyé par le sélecteur invalide.');
+    const segments = value.split('/').slice(1);
+    if (!segments.length || segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.startsWith('.'))) throw new Error('Le chemin choisi ne peut pas être utilisé en sécurité.');
+    return segments.map(encodeURIComponent).join('/');
+  };
+  async function pickPdf() {
+    const response = await fetch('/peergos-api/v0/file-picker?extension=pdf', { method: 'GET', headers: { Accept: 'application/json' } });
+    if (!response.ok) throw apiError(response);
+    const selected = await response.json();
+    if (!Array.isArray(selected)) throw new Error('Réponse inattendue du sélecteur Peergos.');
+    return selected[0] || null;
+  }
+  async function readPdf(path) {
+    const safePath = safePickerPath(path);
+    const response = await fetch(`/peergos-api/v0/${safePath}`, { method: 'GET' });
+    if (!response.ok) throw apiError(response);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > 200 * 1024 * 1024) throw new Error('Ce PDF est vide ou dépasse la limite de 200 Mio pour le traitement en mémoire.');
+    return bytes;
+  }
+  function safeName() {
+    let name = $('#output-name').value.trim().replace(/[^\p{L}\p{N} ._()-]/gu, '-').replace(/\s+/g, ' ');
+    if (!name) name = 'document-modifie.pdf';
+    if (!name.toLowerCase().endsWith('.pdf')) name += '.pdf';
+    return name.slice(0, 120);
+  }
+  async function exportPdf(bytes, filename = safeName()) {
+    const response = await fetch(`/peergos-api/v0/save/${encodeURIComponent(filename)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: bytes
+    });
+    if (!response.ok) throw apiError(response);
+    status(`Export demandé dans Peergos : ${filename}`, 'success');
+  }
+  function activeFile() { return state.files[state.activeIndex] || null; }
+  function renderFiles() {
+    const list = $('#pdf-list'); list.replaceChildren();
+    if (!state.files.length) { const empty = document.createElement('li'); empty.className = 'empty'; empty.textContent = 'Aucun document sélectionné.'; list.append(empty); }
+    state.files.forEach((file, index) => {
+      const row = document.createElement('li'); row.classList.toggle('selected', index === state.activeIndex);
+      const select = document.createElement('button'); select.className = 'file-select'; select.type = 'button'; select.textContent = file.name; select.title = 'Définir comme PDF actif'; select.addEventListener('click', () => { state.activeIndex = index; updateActive(); renderFiles(); });
+      const meta = document.createElement('span'); meta.className = 'file-meta'; meta.textContent = `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`;
+      const remove = document.createElement('button'); remove.className = 'button remove-file'; remove.type = 'button'; remove.textContent = 'Retirer'; remove.setAttribute('aria-label', `Retirer ${file.name}`); remove.addEventListener('click', () => { state.files.splice(index, 1); if (state.activeIndex >= state.files.length) state.activeIndex = state.files.length - 1; updateActive(); renderFiles(); });
+      row.append(select, meta, remove); list.append(row);
+    });
+  }
+  function updateActive() {
+    const file = activeFile();
+    $('#active-name').textContent = file ? `${file.name} — ${file.pageCount} page${file.pageCount > 1 ? 's' : ''}` : 'Chargez un document pour activer les outils.';
+    $('#save-active').disabled = !file;
+    ['extract','delete-page','rotate-page','apply-signature'].forEach((id) => { $('#' + id).disabled = !file; });
+    const count = file ? file.pageCount : 1;
+    $('#from-page').max = String(count); $('#to-page').max = String(count); $('#signature-page').max = String(count);
+  }
+  async function addPdf() {
+    try {
+      status('Ouvrez le sélecteur Peergos et choisissez un PDF…');
+      const path = await pickPdf();
+      if (!path) { status('Sélection annulée.'); return; }
+      const bytes = await readPdf(path);
+      const PDFDocument = window.PDFLib && window.PDFLib.PDFDocument;
+      if (!PDFDocument) throw new Error('La bibliothèque PDF locale n’a pas pu être chargée.');
+      const pdf = await PDFDocument.load(bytes);
+      let name = path.split('/').pop();
+      try { name = decodeURIComponent(name); } catch (_) { /* Keep the original display name if it is not URI-encoded. */ }
+      state.files.push({ name, path, bytes, pageCount: pdf.getPageCount() });
+      state.activeIndex = state.files.length - 1;
+      renderFiles(); updateActive(); status(`${name} prêt pour le traitement.`, 'success');
+    } catch (error) { status(error.message || 'Impossible de lire ce PDF.', 'error'); }
+  }
+  async function mergePdfs() {
+    if (state.files.length < 2) { status('Ajoutez au moins deux PDFs pour les fusionner.', 'error'); return; }
+    try {
+      const out = await window.PDFLib.PDFDocument.create();
+      for (const file of state.files) {
+        const source = await window.PDFLib.PDFDocument.load(file.bytes);
+        const pages = await out.copyPages(source, source.getPageIndices());
+        pages.forEach((page) => out.addPage(page));
+      }
+      await exportPdf(await out.save());
+    } catch (error) { status(error.message || 'La fusion a échoué.', 'error'); }
+  }
+  async function editActive(operation) {
+    const active = activeFile();
+    if (!active) return;
+    try {
+      const pdf = await window.PDFLib.PDFDocument.load(active.bytes);
+      const count = pdf.getPageCount();
+      const first = Number($('#from-page').value);
+      const last = Number($('#to-page').value);
+      if (operation === 'extract') {
+        if (!Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last < first || last > count) throw new Error(`Indiquez une plage comprise entre 1 et ${count}.`);
+        const out = await window.PDFLib.PDFDocument.create();
+        const pages = await out.copyPages(pdf, Array.from({ length: last - first + 1 }, (_, index) => first - 1 + index));
+        pages.forEach((page) => out.addPage(page));
+        await exportPdf(await out.save(), safeName().replace(/\.pdf$/i, '-pages.pdf'));
+        return;
+      }
+      if (operation === 'delete') {
+        if (!Number.isInteger(first) || first < 1 || first > count) throw new Error(`Indiquez une page comprise entre 1 et ${count}.`);
+        if (count === 1) throw new Error('Impossible de supprimer la dernière page du document.');
+        pdf.removePage(first - 1);
+      }
+      if (operation === 'rotate') {
+        if (!Number.isInteger(first) || first < 1 || first > count) throw new Error(`Indiquez une page comprise entre 1 et ${count}.`);
+        const page = pdf.getPage(first - 1);
+        const angle = Number($('#rotation-angle').value);
+        if (![90, 180].includes(angle)) throw new Error('Choisissez une rotation de 90° ou 180°.');
+        page.setRotation(window.PDFLib.degrees((page.getRotation().angle + angle) % 360));
+      }
+      if (operation === 'sign') {
+        const pageNumber = Number($('#signature-page').value);
+        if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > count) throw new Error(`Indiquez une page comprise entre 1 et ${count}.`);
+        const canvas = $('#signature');
+        if (!canvas.dataset.drawn) throw new Error('Dessinez d’abord la signature dans la zone.');
+        const png = await pdf.embedPng(canvas.toDataURL('image/png'));
+        const page = pdf.getPage(pageNumber - 1);
+        const size = page.getSize();
+        const width = Math.min(180, size.width * 0.3);
+        page.drawImage(png, { x: Math.max(24, size.width - width - 36), y: 30, width, height: width * png.height / png.width });
+      }
+      active.bytes = await pdf.save(); active.pageCount = pdf.getPageCount();
+      renderFiles(); updateActive(); await exportPdf(active.bytes);
+    } catch (error) { status(error.message || 'Le traitement du document a échoué.', 'error'); }
+  }
+  function setupSignature() {
+    const canvas = $('#signature'); const context = canvas.getContext('2d');
+    context.strokeStyle = '#16213b'; context.lineWidth = 3; context.lineCap = 'round'; context.lineJoin = 'round';
+    let drawing = false;
+    const point = (event) => { const rect = canvas.getBoundingClientRect(); return { x: (event.clientX - rect.left) * canvas.width / rect.width, y: (event.clientY - rect.top) * canvas.height / rect.height }; };
+    canvas.addEventListener('pointerdown', (event) => { drawing = true; canvas.setPointerCapture(event.pointerId); const p = point(event); context.beginPath(); context.moveTo(p.x,p.y); });
+    canvas.addEventListener('pointermove', (event) => { if (!drawing) return; const p = point(event); context.lineTo(p.x,p.y); context.stroke(); canvas.dataset.drawn = 'true'; });
+    canvas.addEventListener('pointerup', () => { drawing = false; }); canvas.addEventListener('pointercancel', () => { drawing = false; });
+    $('#clear-signature').addEventListener('click', () => { context.clearRect(0,0,canvas.width,canvas.height); delete canvas.dataset.drawn; });
+  }
+  function init() {
+    $('#add-pdf').addEventListener('click', addPdf);
+    $('#merge').addEventListener('click', mergePdfs);
+    $('#save-active').addEventListener('click', async () => { const file=activeFile(); if (file) await exportPdf(file.bytes); });
+    $('#extract').addEventListener('click', () => editActive('extract'));
+    $('#delete-page').addEventListener('click', () => editActive('delete'));
+    $('#rotate-page').addEventListener('click', () => editActive('rotate'));
+    $('#apply-signature').addEventListener('click', () => editActive('sign'));
+    setupSignature(); updateActive();
+  }
+  document.addEventListener('DOMContentLoaded', init, { once: true });
+})();

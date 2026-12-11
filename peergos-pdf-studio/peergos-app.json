@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Peergos_PDF_Studio",
+  "version": "1.0.0-initial",
+  "description": "Outils PDF locaux : fusion, pages, rotation et signature.",
+  "author": "guuu",
+  "launchable": true,
+  "fileExtensions": ["pdf"],
+  "mimeTypes": ["application/pdf"],
+  "permissions": ["READ_CHOSEN_FOLDER"]
+}
