@@ -65,3 +65,22 @@ L’audit mobile avait relevé des contrastes trop faibles dans la palette clair
 | Corriger les contrastes des contrôles, textes secondaires et états en thème clair, avec une régression calculée depuis les tokens CSS | 8 | 10 | 3 | 26,7 | Retenue |
 
 La régression extrait les couleurs et les règles appliquées depuis la CSS, résout les tokens, calcule les rapports WCAG et confirme que les règles restent limitées au thème clair. Les modifications de palette n’affectent pas les tokens du thème sombre. Le rapport de validation et ses limites figurent dans [QA_CYCLE4.md](QA_CYCLE4.md).
+
+## Cycle 9 — Fallback codec et chemin local FUSE
+
+### Audit et comparaison
+
+La lecture HTML5 reste le premier choix et conserve progression et pistes VTT. `MEDIA_ERR_SRC_NOT_SUPPORTED` décrit une source ou un codec que le navigateur ne peut pas prendre en charge; il faut l'expliquer séparément d'une erreur réseau (`MEDIA_ERR_NETWORK`) et d'une erreur de décodage (`MEDIA_ERR_DECODE`). Pour un fichier déjà présent dans le montage Peergos/FUSE, la piste retenue est d'afficher et copier son chemin local pour que l'utilisateur l'ouvre manuellement dans VLC ou MPV. Une page Web ne peut pas ouvrir directement une application OS ni confirmer que ce chemin existe sur le poste.
+
+La page officielle de [VLC.js chez Videolabs](https://videolabs.io/store/vlcjs/) décrit actuellement un accès anticipé, pas une disponibilité générale; elle indique une couche commerciale/licence Videolabs à partir de 700 USD par an, sans date publique de lancement. Le [dépôt officiel VideoLAN VLC](https://github.com/videolan/vlc) distingue VLC sous GPL-2.0-or-later et libVLC sous LGPL-2.1-or-later; des modules ou dépendances peuvent entraîner d'autres obligations GPL. Ces éléments ne suffisent pas à traiter un bundle WebAssembly complet comme une dépendance simple : il faudrait auditer ses composants, son poids, sa disponibilité et les modalités de redistribution. Aucun bundle VLC.js n'est ajouté dans ce cycle.
+
+La référence [MDN sur `MediaError.code`](https://developer.mozilla.org/en-US/docs/Web/API/MediaError/code) sépare les erreurs réseau, décodage, abandon et source non prise en charge. La [Clipboard API `writeText()`](https://developer.mozilla.org/en-US/docs/Web/API/Clipboard/writeText) est limitée au contexte sécurisé et peut être indisponible ou refusée; l'interface garde donc une valeur sélectionnable pour une copie manuelle.
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Expliquer distinctement l'erreur codec, proposer le chemin local FUSE validé et sa copie accessible avec repli manuel | 10 | 10 | 3 | 33,3 | Retenue |
+| Embarquer VLC.js/WebAssembly comme second décodeur dans le Media Center | 8 | 8 | 8 | 8 | Rejetée pour ce cycle : accès anticipé, couche commerciale, poids/licences à auditer et chemin FUSE suffisant pour le besoin de lecture native |
+
+Les sources servent à vérifier disponibilité, licences et contraintes; aucun code ni bundle externe n'est repris.
