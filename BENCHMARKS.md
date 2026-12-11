@@ -22,3 +22,24 @@ L’application Agenda protège bien ses flux d’import/export ICS (échappemen
 | Ajouter une validation complète du schéma Draft 2020-12 au pipeline de vérification | 4 | 8 | 2 | 16 | À reconsidérer après l’audit; ne justifie pas une dépendance runtime |
 
 Les scores sont des estimations relatives de l’équipe, sur 10. Les sources servent à comparer les comportements et les pratiques; aucun code externe n’est copié. Le benchmark reste statique : aucune instance Peergos ni déploiement Jellyfin n’est disponible dans cet environnement.
+
+## Cycle 3 — Contraste du titre Hero en thème clair
+
+### Audit interne
+
+Sans paramètre de thème, le Media Center sélectionne le thème clair. Son token de texte général devient presque noir, tandis que le Hero garde une surface sombre et peut afficher une jaquette de luminosité inconnue. Le titre héritait donc d’une couleur inadaptée au Hero; sur une capture mobile, il était à peine lisible. Les métadonnées et le compteur reposaient aussi sur des dégradés variables selon l’image et le breakpoint.
+
+### Comparaison et sources
+
+| Source | Licence / conditions examinées | Idée retenue |
+|---|---|---|
+| [Jellyfin Web, palette du thème](https://github.com/jellyfin/jellyfin-web/blob/master/src/themes/_base/_theme.scss) | GPL-2.0; comparaison de l’organisation des tokens uniquement; aucun code ni style repris. | Séparer la couleur de texte de la palette des surfaces et du fond média. Pour le Media Center, donner au contenu du Hero une surface de contraste stable, indépendamment de l’image et du thème clair. |
+| [WCAG 2.2, SC 1.4.3 Contraste minimum](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum) | Recommandation normative W3C; aucune implémentation reprise. | Viser au moins 3:1 pour le titre large et 4,5:1 pour les petites métadonnées et le texte de synopsis. Vérifier la composition sur une image blanche, cas lumineux maximal. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Fixer la couleur du titre et fournir un panneau de contraste constant pour le texte et le compteur du Hero, avec calcul sur une image blanche | 8 | 10 | 1 | 80 | Retenue |
+
+La solution définit une petite palette de texte pour le Hero et une surface sombre à opacité fixe de 82 % derrière le contenu et le compteur. Elle garde le visuel média hors de ces surfaces, y compris au breakpoint mobile. Le calcul automatisé utilise les couleurs définies par la CSS, compose la surface sur du blanc, puis vérifie les seuils WCAG. Aucun code Jellyfin n’a été repris.

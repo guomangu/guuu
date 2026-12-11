@@ -79,6 +79,74 @@ test('search and scanner controls expose descriptive accessible names', () => {
   assert.match(scanName, /Scanner/i, 'the accessible scan name must include the visible label');
 });
 
+test('hero theme colors stay readable over white banner art', () => {
+  const cssPath = path.join(appRoot, 'assets', 'css', 'app.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  const extractRule = (selector) => {
+    const escaped = selector.replaceAll('.', '\\.');
+    const match = css.match(new RegExp('(?:^|\\n)\\s*' + escaped + '\\s*\\{([^}]*)\\}'));
+    assert.ok(match, 'missing CSS rule for ' + selector);
+    return match[1];
+  };
+  const heroRule = extractRule('.hero');
+  const token = (name) => {
+    const match = heroRule.match(new RegExp('--hero-' + name + '\\s*:\\s*([^;]+);'));
+    assert.ok(match, 'missing --hero-' + name + ' token');
+    return match[1].trim();
+  };
+  const surfaceRule = extractRule('.hero-content');
+  const countRule = extractRule('.hero-count');
+  assert.match(surfaceRule, /background:\s*var\(--hero-contrast-surface\)/);
+  assert.match(countRule, /background:\s*var\(--hero-contrast-surface\)/);
+
+  const rgba = token('contrast-surface').match(/^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/i);
+  assert.ok(rgba, '--hero-contrast-surface must be an opaque-color overlay');
+  const overlay = rgba.slice(1, 4).map(Number);
+  const alpha = Number(rgba[4]);
+  assert.ok(overlay.every((channel) => channel >= 0 && channel <= 255), 'surface RGB channels must be valid');
+  assert.ok(alpha > 0 && alpha <= 1, 'surface alpha must be between zero and one');
+
+  const white = [255, 255, 255];
+  const background = overlay.map((channel, index) => Math.round(channel * alpha + white[index] * (1 - alpha)));
+  const parseHex = (value, name) => {
+    const match = value.match(/^#([0-9a-f]{6})$/i);
+    assert.ok(match, '--hero-' + name + ' must be a six-digit hex color');
+    return [0, 2, 4].map((offset) => Number.parseInt(match[1].slice(offset, offset + 2), 16));
+  };
+  const luminance = (rgb) => {
+    const linear = rgb.map((channel) => {
+      const value = channel / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+  };
+  const ratio = (foreground) => {
+    const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+    return (values[0] + 0.05) / (values[1] + 0.05);
+  };
+  const assertRatio = (name, threshold) => {
+    const actual = ratio(parseHex(token(name), name));
+    assert.ok(actual >= threshold, '--hero-' + name + ' contrast ' + actual.toFixed(2) + ':1 is below ' + threshold + ':1 on white art');
+    return actual;
+  };
+
+  const titleRule = extractRule('.hero h2');
+  const metaRule = extractRule('.hero-meta');
+  const bodyRule = extractRule('.hero-overview');
+  const eyebrowRule = extractRule('.hero .eyebrow');
+  const countNumberRule = extractRule('.hero-count span');
+  assert.match(titleRule, /color:\s*var\(--hero-title-color\)/);
+  assert.match(metaRule, /color:\s*var\(--hero-meta-color\)/);
+  assert.match(bodyRule, /color:\s*var\(--hero-body-color\)/);
+  assert.match(eyebrowRule, /color:\s*var\(--hero-eyebrow-color\)/);
+  assert.match(countRule, /color:\s*var\(--hero-title-color\)/);
+  assert.match(countNumberRule, /color:\s*var\(--hero-title-color\)/);
+  assertRatio('title-color', 3);
+  assertRatio('meta-color', 4.5);
+  assertRatio('body-color', 4.5);
+  assertRatio('eyebrow-color', 4.5);
+});
+
 test('browser code does not use dynamic evaluation or external script origins', () => {
   const jsRoot = path.join(appRoot, 'assets', 'js');
   assert.ok(fs.existsSync(jsRoot), 'assets/js must exist');
