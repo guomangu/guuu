@@ -78,7 +78,9 @@ Audio, audiobooks, and comics are staged as local copies with metadata; they are
 
 ## TMDb attribution and API use
 
-TMDb requires applications using its API or images to identify TMDb as the source, display the notice “This product uses the TMDB API but is not endorsed or certified by TMDB.” in an About/Credits section, and use an approved, unmodified TMDB logo. See the [official TMDb API FAQ](https://developer.themoviedb.org/docs/faq) and [image URL documentation](https://developer.themoviedb.org/docs/image-basics). This guide records the required notice; a production-facing Credits/About surface must also include an approved logo before distributing or presenting the tool as an application using TMDb.
+TMDb requires applications using its API or images to identify TMDb as the source, display the notice “This product uses the TMDB API but is not endorsed or certified by TMDB.” in an About/Credits section, and use an approved, unmodified TMDB logo. See the [official TMDb API FAQ](https://developer.themoviedb.org/docs/faq), [image URL documentation](https://developer.themoviedb.org/docs/image-basics), and [TMDb logos and attribution page](https://www.themoviedb.org/about/logos-attribution).
+
+This CLI is terminal-only. `python3 ingest-media.py --about` prints the required notice and official TMDb links; it does not display or bundle a logo. If ingested TMDb metadata or images are presented in a GUI, media catalogue, or other application, obtain an approved logo from TMDb's official logos page and display it unmodified in that application's About/Credits section. Keep it visually secondary to the product's own identity and display the exact notice alongside it. No logo asset is bundled here, and logo placement or display in a runtime UI has not been tested.
 
 TMDb API access and image downloads require internet access and an accepted TMDb API key. Unit tests use mocked responses; they do not prove live API availability, image rights for a specific use, or a successful lookup. Review TMDb's current terms and your use case before redistributing generated artwork or metadata.
 
@@ -88,4 +90,4 @@ The pipeline is a local preparation tool. Conversion time, supported codecs, fil
 
 ## Credits
 
-This product uses the TMDB API but is not endorsed or certified by TMDB. TMDB attribution in an application must include an approved, unmodified TMDB logo as required by the [official FAQ](https://developer.themoviedb.org/docs/faq).
+This product uses the TMDB API but is not endorsed or certified by TMDB. A GUI or media catalogue that presents TMDb data or images must also display an approved, unmodified TMDb logo in its About/Credits section, secondary to the product identity. Obtain the logo from the [official TMDb logos and attribution page](https://www.themoviedb.org/about/logos-attribution). The terminal CLI prints this link with `--about`; it does not render the logo.
