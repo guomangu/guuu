@@ -109,6 +109,28 @@
           <audio id="audio-player" controls preload="metadata" hidden></audio>
           <div id="player-message" class="player-message" role="status">Préparation de la lecture…</div>
         </div>
+        <section id="codec-fallback" class="codec-fallback" aria-labelledby="codec-fallback-title" hidden>
+          <div class="codec-fallback-copy">
+            <p class="eyebrow">LECTURE LOCALE</p>
+            <h2 id="codec-fallback-title">Ce format n’est pas pris en charge par le navigateur</h2>
+            <p>La lecture HTML5 reste disponible pour les formats compatibles. Pour ce média, vous pouvez copier son chemin dans le montage Peergos et l’ouvrir manuellement avec VLC ou MPV sur le même appareil.</p>
+            <p class="codec-fallback-note">Une page web ne peut pas lancer une application de bureau à partir d’un chemin de fichier. Le chemin ci-dessous sert à l’ouvrir vous-même dans VLC ou MPV.</p>
+          </div>
+          <form id="fuse-mount-form" class="fuse-mount-form" novalidate>
+            <label for="fuse-mount-root">Chemin racine du montage Peergos/FUSE</label>
+            <div class="fuse-mount-row">
+              <input id="fuse-mount-root" name="fuseMountRoot" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="/home/nom/Peergos ou P:\Peergos" aria-describedby="fuse-mount-help fuse-mount-status">
+              <button id="save-fuse-mount" class="button button-quiet" type="submit">Enregistrer sur cet appareil</button>
+            </div>
+            <p id="fuse-mount-help" class="fuse-help">Ce chemin est enregistré uniquement dans le stockage local de ce navigateur. Il n’est jamais envoyé à Peergos.</p>
+          </form>
+          <div class="fuse-copy-row">
+            <button id="copy-fuse-path" class="button button-primary" type="button" disabled>Copier le chemin local pour VLC ou MPV</button>
+          </div>
+          <label id="fuse-path-output-label" class="fuse-output-label" for="fuse-path-output" hidden>Chemin local du média à copier manuellement</label>
+          <input id="fuse-path-output" class="fuse-path-output" type="text" readonly autocomplete="off" hidden aria-describedby="fuse-mount-status">
+          <p id="fuse-mount-status" class="fuse-feedback" role="status" aria-live="polite"></p>
+        </section>
         <p class="player-note">La lecture dépend du format accepté par ce navigateur. Les fichiers non pris en charge restent accessibles depuis votre client Peergos.</p>
       </section>
     </main>
