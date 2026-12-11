@@ -274,24 +274,51 @@
     setImage(poster, fallback, item, posterPath(item));
     const backdrop = safeFileUrl(item, backdropPath(item));
     $('#detail-backdrop').style.backgroundImage = backdrop ? `url("${backdrop.replace(/["\\\n\r]/g, '')}")` : '';
-    $('#detail-play').disabled = !mediaPath(item) && !item.children?.length;
+    const firstEpisode = firstPlayableEpisode(item);
+    $('#detail-play').disabled = normalizeType(item) === 'series' ? !firstEpisode : !mediaPath(item);
     $('#episode-list').hidden = type !== 'series' || !(item.children && item.children.length);
     renderEpisodes(item);
     setView('details');
+  }
+
+  function firstPlayableEpisode(item) {
+    if (!item || !Array.isArray(item.children)) return null;
+    return item.children.find((episode) => mediaPath(episode) && (episode.grantId || item.grantId)) || null;
   }
 
   function renderEpisodes(item) {
     const container = $('#episode-list');
     container.replaceChildren();
     if (!item.children || !item.children.length) return;
-    const heading = document.createElement('h2'); heading.textContent = 'Épisodes'; container.append(heading);
-    item.children.forEach((episode, index) => {
-      const button = document.createElement('button'); button.className = 'episode-button'; button.type = 'button';
-      const number = document.createElement('span'); number.className = 'episode-number'; number.textContent = String(index + 1).padStart(2, '0');
-      const title = document.createElement('span'); title.className = 'episode-name'; title.textContent = mediaTitle(episode);
-      button.append(number, title);
-      button.addEventListener('click', () => openPlayer({ ...episode, grantId: episode.grantId || item.grantId }));
-      container.append(button);
+    const seasonOf = (episode) => {
+      const location = String(episode.folderPath || episode.relativePath || episode.mediaPath || '');
+      const match = location.match(/(?:^|[/\\])(?:Saison|Season)\s*0*(\d+)(?:[/\\]|$)|(?:^|[/\\])S(\d{1,2})E\d{1,2}(?:\b|[-_ .])/i);
+      const number = match && (match[1] || match[2]);
+      return number ? `Saison ${String(Number(number)).padStart(2, '0')}` : 'Épisodes';
+    };
+    const groups = new Map();
+    item.children.forEach((episode) => {
+      const season = seasonOf(episode);
+      if (!groups.has(season)) groups.set(season, []);
+      groups.get(season).push(episode);
+    });
+    const ordered = [...groups.entries()].sort(([a], [b]) => a === 'Épisodes' ? 1 : b === 'Épisodes' ? -1 : a.localeCompare(b, 'fr', { numeric: true }));
+    ordered.forEach(([season, episodes]) => {
+      const group = document.createElement('section');
+      group.className = 'episode-season';
+      group.setAttribute('aria-label', season);
+      const heading = document.createElement('h2');
+      heading.textContent = season;
+      group.append(heading);
+      episodes.forEach((episode, index) => {
+        const button = document.createElement('button'); button.className = 'episode-button'; button.type = 'button';
+        const number = document.createElement('span'); number.className = 'episode-number'; number.textContent = String(index + 1).padStart(2, '0');
+        const title = document.createElement('span'); title.className = 'episode-name'; title.textContent = mediaTitle(episode);
+        button.append(number, title);
+        button.addEventListener('click', () => openPlayer({ ...episode, grantId: episode.grantId || item.grantId }));
+        group.append(button);
+      });
+      container.append(group);
     });
   }
 
@@ -342,7 +369,12 @@
       const saved = state.progress.items && state.progress.items[key];
       if (saved && saved.positionSeconds > 0 && saved.durationSeconds && saved.positionSeconds < saved.durationSeconds - 5) player.currentTime = saved.positionSeconds;
       $('#player-message').hidden = true;
-      player.play().catch(() => { /* Le navigateur attend parfois une action de lecture explicite. */ });
+      try {
+        const playResult = player.play();
+        if (playResult && typeof playResult.catch === 'function') playResult.catch(() => {});
+      } catch (error) {
+        console.info('Le navigateur attend une action de lecture explicite.', error);
+      }
     };
     player.onerror = () => showPlayerMessage('Ce navigateur ne peut pas lire ce format. Essayez un fichier MP4/H.264/AAC compatible ou l’application Peergos native.');
     player.onplay = () => { $('#player-message').hidden = true; };
@@ -386,6 +418,20 @@
     }
   }
 
+  async function loadCatalogCache() {
+    try {
+      const cached = await state.client.readData('catalog.json');
+      const cachedItems = Array.isArray(cached) ? cached : Array.isArray(cached?.items) ? cached.items : [];
+      const validIds = new Set(activeGrants().map((grant) => grant.grantId));
+      // Cache entries are only useful while their own folder capability is still active.
+      state.items = cachedItems.filter((item) => item && item.grantId && validIds.has(item.grantId));
+      return state.items.length > 0;
+    } catch (error) {
+      state.items = [];
+      return false;
+    }
+  }
+
   async function refreshGrants() {
     if (typeof state.client.listGrants === 'function') {
       const result = await state.client.listGrants();
@@ -424,7 +470,7 @@
       showStatus('Scan de vos dossiers accordés…', 'loading');
       const result = await window.MediaScanner.scan(state.client, grants);
       state.items = Array.isArray(result) ? result : Array.isArray(result?.items) ? result.items : [];
-      await state.client.writeData('catalog.json', { items: state.items, scannedAt: Date.now() }).catch(() => {});
+      await state.client.writeData('catalog.json', { items: state.items, grantIds: grants.map((grant) => grant.grantId), scannedAt: Date.now() }).catch(() => {});
       await loadProgress();
       renderHome();
       renderLibrary();
@@ -446,7 +492,11 @@
     $('#grant-button').addEventListener('click', chooseFolder);
     $('#hero-play').addEventListener('click', () => openPlayer(state.heroItem));
     $('#hero-details').addEventListener('click', () => state.heroItem && showDetails(state.heroItem));
-    $('#detail-play').addEventListener('click', () => state.selected && openPlayer(state.selected));
+    $('#detail-play').addEventListener('click', () => {
+      if (!state.selected) return;
+      const item = normalizeType(state.selected) === 'series' ? firstPlayableEpisode(state.selected) : state.selected;
+      if (item) openPlayer({ ...item, grantId: item.grantId || state.selected.grantId });
+    });
     $('#detail-close').addEventListener('click', () => setView('home'));
     $('#detail-back').addEventListener('click', () => setView('home'));
     $('#player-back').addEventListener('click', () => state.selected ? setView('details') : setView('home'));
@@ -484,7 +534,9 @@
       state.grants = Array.isArray(result?.grants) ? result.grants : [];
       await refreshGrants();
       await loadProgress();
+      await loadCatalogCache();
       renderHome();
+      renderLibrary();
       if (!activeGrants().length) showStatus('Choisissez un dossier média pour commencer. Peergos vous demandera votre accord.', 'info');
       else if (window.MediaScanner && typeof window.MediaScanner.scan === 'function') await scanLibrary();
       else showStatus('Le scanner de bibliothèque n’est pas disponible.', 'error');
