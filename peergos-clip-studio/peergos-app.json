@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Peergos_Clip_Studio",
+  "version": "1.0.0-initial",
+  "description": "Découpe et conversion média locale dans votre navigateur.",
+  "author": "guuu",
+  "launchable": true,
+  "folderAction": true,
+  "fileExtensions": ["mp4", "mkv", "avi", "mov", "webm"],
+  "fileTypes": ["video"],
+  "permissions": ["READ_CHOSEN_FOLDER"]
+}

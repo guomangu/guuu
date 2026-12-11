@@ -1,0 +1,12 @@
+# Notices de dépendances — Peergos Clip Studio
+
+Le traitement FFmpeg s'exécute dans le navigateur à partir de ressources locales. Le fichier WASM fait environ 31 MiB; le navigateur doit aussi allouer la mémoire d'entrée, de sortie et de travail. Cette version est single-thread; le bundle multithread et SharedArrayBuffer ne sont pas utilisés.
+
+| Composant | Version et source | Licence déclarée | Fichiers embarqués / SHA-256 |
+|---|---|---|---|
+| ffmpeg.wasm wrapper | `@ffmpeg/ffmpeg` 0.12.10, archive npm `https://registry.npmjs.org/@ffmpeg/ffmpeg/-/ffmpeg-0.12.10.tgz`; intégrité npm `sha512-lVtk8PW8e+NUzGZhPTWj2P1J4/NyuCrbDD3O9IGpSeLYtUZKBqZO8CNj1WYGghep/MXoM8e1qVY1GztTkf8YYQ==` | MIT | `assets/vendor/ffmpeg/ffmpeg.js` — `a4c09a1997ac582a735fc21e20f9913df4af6dde4ebb373f1d714a4b6e7616f1`; `814.ffmpeg.js` — `8cd38f1f2d4765208c9faf93a84d6cb73aebb66d438d5741adc95916c8db520d` (fallback unpkg remplacé par le core local) |
+| FFmpeg WebAssembly core, single-thread | `@ffmpeg/core` 0.12.6, archive npm `https://registry.npmjs.org/@ffmpeg/core/-/core-0.12.6.tgz`; intégrité npm `sha512-PrjWBTfGn2WVn9T7wGnzfFwChbqWeZc7tM9vvJZVRadYFUDakfzy7W0LpYC0cvvK0xT82qlBsk38lQhJ/Hps5A==` | MIT | `ffmpeg-core.js` — `a34873964b0f62aec516bac75e3aa9086ec3535d4d07f0269aa94ea748b6cb71`; `ffmpeg-core.wasm` — `2390efa7fb66e7e42dbae15427571a5ffc96b829480904c30f471f0a78967f61` |
+
+Les textes MIT issus du dépôt amont sont inclus dans `assets/vendor/ffmpeg/FFMPEG-WASM-MIT.txt` et `FFMPEG-CORE-LICENSE.md`. Les deux versions sont les versions single-thread présentes dans la release officielle [`v0.12.10`](https://github.com/ffmpegwasm/ffmpeg.wasm/tree/v0.12.10); l'archive npm du wrapper et celle du core indiquent le commit source `e0d4c62a229ba58ea0c6e6b881e289f2fefe97c4` (`gitHead`). Le dépôt contient le [Dockerfile](https://github.com/ffmpegwasm/ffmpeg.wasm/blob/v0.12.10/Dockerfile), les [scripts Make](https://github.com/ffmpegwasm/ffmpeg.wasm/blob/v0.12.10/Makefile) et les répertoires `build/` utilisés pour construire le core. Le worker fourni référence une URL unpkg par défaut vers `@ffmpeg/core@0.12.6`; cette référence a été remplacée par `./ffmpeg-core.js`, et l'application passe explicitement les URLs locales `coreURL` et `wasmURL`. Les empreintes SHA-256 décrivent les assets distribués, y compris cette modification locale.
+
+Le téléchargement du noyau, son exécution FFmpeg dans un navigateur et la compatibilité de la CSP Peergos avec les workers n'ont pas été vérifiés en runtime. Le navigateur doit autoriser WebAssembly et les workers same-origin.

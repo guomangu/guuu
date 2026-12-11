@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Peergos_Agenda",
+  "version": "1.0.0-initial",
+  "description": "Agenda locale avec vues calendrier et import-export iCalendar.",
+  "author": "guuu",
+  "launchable": true,
+  "folderAction": true,
+  "libraryFolders": true,
+  "fileExtensions": ["ics"],
+  "mimeTypes": ["text/calendar"],
+  "permissions": ["STORE_APP_DATA", "READ_CHOSEN_FOLDER"]
+}
