@@ -36,12 +36,12 @@ services:
     environment:
       JAVA_OPTS: ${JAVA_OPTS:--Xms512m -Xmx1536m}
     volumes:
-      - ./peergos-data:/opt/peergos/data
+      - ${PEERGOS_DATA_DIR:-./peergos-data}:/opt/peergos/data
     expose:
       - "8000"
     ports:
-      - "4001:4001/tcp"
-      - "4001:4001/udp"
+      - "${PUBLIC_BIND_HOST:-0.0.0.0}:${PEERGOS_P2P_PUBLISHED_PORT:-4001}:4001/tcp"
+      - "${PUBLIC_BIND_HOST:-0.0.0.0}:${PEERGOS_P2P_PUBLISHED_PORT:-4001}:4001/udp"
 
   caddy:
     # The standard Caddy build handles apex TLS, but needs a custom DNS module for wildcard TLS.
@@ -50,11 +50,11 @@ services:
     depends_on:
       - peergos
     ports:
-      - "80:80/tcp"
-      - "443:443/tcp"
+      - "${PUBLIC_BIND_HOST:-0.0.0.0}:${CADDY_HTTP_PUBLISHED_PORT:-80}:80/tcp"
+      - "${PUBLIC_BIND_HOST:-0.0.0.0}:${CADDY_HTTPS_PUBLISHED_PORT:-443}:443/tcp"
     environment:
       PEERGOS_DOMAIN: ${PEERGOS_DOMAIN:?Set PEERGOS_DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./caddy-data:/data
-      - ./caddy-config:/config
+      - ${CADDY_DATA_DIR:-./caddy-data}:/data
+      - ${CADDY_CONFIG_DIR:-./caddy-config}:/config

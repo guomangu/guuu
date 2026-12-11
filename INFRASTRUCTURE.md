@@ -34,9 +34,67 @@ serveur réel.
 Copier `.env.example` vers `.env`, puis remplir les valeurs après vérification
 des paramètres ci-dessus. `PEERGOS_IMAGE` et `CADDY_IMAGE` doivent contenir
 chacune une référence complète `image:tag` ou `image@sha256:digest`; aucune
-valeur par défaut n’est fournie. Ne pas démarrer le service tant que les
+valeur par défaut n’est fournie. Les accès S3 et le domaine Peergos sont aussi
+à renseigner avant le démarrage. Ne pas démarrer le service tant que ces
 valeurs obligatoires sont vides ou que les options Peergos n’ont pas été
 confirmées pour l’image sélectionnée.
+
+Compose lit par défaut le `.env` à la racine du projet quand les commandes sont
+lancées depuis ce dossier. Le fichier fournit une seule source pour les valeurs
+d’interpolation utilisées par la stack et par les serveurs preview. Il est
+possible de préciser explicitement le fichier avec `--env-file .env`; les
+variables du processus shell ont priorité sur les valeurs du fichier. Les
+serveurs preview appliquent la même priorité, puis leurs options CLI prévalent
+sur le processus et `.env`. Cette organisation reprend le concept de source
+de configuration et d’overrides documenté par [Docker Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/);
+aucun code ni extrait de cette documentation n’est repris.
+
+Valider la configuration sans démarrer de conteneur :
+
+```sh
+docker compose --env-file .env config
+```
+
+Après validation indépendante des images, du domaine, du bucket et des options
+Peergos, les commandes d’exploitation sont :
+
+```sh
+docker compose --env-file .env up -d
+docker compose --env-file .env down
+```
+
+Les variables `PUBLIC_BIND_HOST`, `CADDY_HTTP_PUBLISHED_PORT`,
+`CADDY_HTTPS_PUBLISHED_PORT` et `PEERGOS_P2P_PUBLISHED_PORT` déterminent les
+interfaces et ports côté hôte. Les ports dans les conteneurs restent fixes
+(`80`, `443`, `4001`); le port HTTP Peergos interne `8000`, son interface
+`0.0.0.0` et la cible Caddy `peergos:8000` sont conservés comme contrats de
+service. Les chemins `PEERGOS_DATA_DIR`, `CADDY_DATA_DIR` et
+`CADDY_CONFIG_DIR` sont des chemins hôte relatifs à la racine Compose par
+défaut; les points de montage dans les conteneurs restent fixes.
+
+Les serveurs preview sont des processus indépendants de Compose et lisent les
+valeurs preview du même `.env` sans exécuter son contenu. Depuis la racine :
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B tools/preview_server.py
+PYTHONDONTWRITEBYTECODE=1 python3 -B tools/preview_api.py
+```
+
+Par exemple, une variable de processus peut remplacer l’interface et une option
+CLI peut remplacer le port :
+
+```sh
+PREVIEW_STATIC_HOST=127.0.0.1 python3 -B tools/preview_server.py --port 8889
+PREVIEW_API_HOST=127.0.0.1 python3 -B tools/preview_api.py --port 3334
+```
+
+Les origines UI/API, le préfixe API et le dossier d’état du preview sont
+centralisés dans les clés `PREVIEW_UI_ORIGIN`, `PREVIEW_API_ORIGIN`,
+`PREVIEW_API_BASE_PATH` et `PREVIEW_API_STATE_DIR`. La base API, la CSP et
+l’origine CORS sont dérivées de ces valeurs par les scripts. Les valeurs de
+preview prêtes à l’emploi de `.env.example` ne remplacent pas la configuration
+de production Peergos; l’état API par défaut reste hors du dépôt sous
+`/tmp/guuu-preview-api`.
 
 Le Compose transmet les identifiants S3 à Peergos sous forme d’arguments de
 commande. Des administrateurs ayant accès au moteur Docker peuvent donc les
