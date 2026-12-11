@@ -34,7 +34,7 @@ services:
       - -default-quota
       - ${PEERGOS_DEFAULT_QUOTA:-2199023255552}
     environment:
-      JAVA_OPTS: ${JAVA_OPTS:--Xms512m -Xmx1536m}
+      JAVA_OPTS: ${JAVA_OPTS:?Set JAVA_OPTS in .env}
     volumes:
       - ${PEERGOS_DATA_DIR:-./peergos-data}:/opt/peergos/data
     expose:
