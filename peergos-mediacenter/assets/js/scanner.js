@@ -28,8 +28,23 @@
     return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : null;
   }
 
+  function emptyMetadata() {
+    return {
+      type: "",
+      title: "",
+      year: null,
+      overview: "",
+      genres: [],
+      rating: null,
+      durationMinutes: null,
+      cast: [],
+      videoFile: "",
+      subtitles: [],
+    };
+  }
+
   function normalizedMetadata(raw) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyMetadata();
     const type = ["movie", "series", "episode", "music"].includes(raw.type) ? raw.type : "";
     return {
       type,
@@ -97,12 +112,12 @@
   }
 
   async function readMetadata(client, grantId, path, files) {
-    if (!files.includes("metadata.json")) return {};
+    if (!files.includes("metadata.json")) return emptyMetadata();
     try {
       return normalizedMetadata(JSON.parse(await client.readFile(grantId, joinPath(path, "metadata.json"))));
     } catch (error) {
       // Bad or unavailable metadata should not make otherwise readable media disappear.
-      return {};
+      return emptyMetadata();
     }
   }
 
