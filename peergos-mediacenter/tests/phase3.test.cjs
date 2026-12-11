@@ -87,7 +87,7 @@ test('client requests and validates a persistent grant through the documented fo
   const calls = [];
   const window = loadBrowserScript('assets/js/peergos-client.js', async (url, options = {}) => {
     calls.push({ url: String(url), options });
-    return jsonResponse([{ grantId: 'grant-1', persist: true, write: false, granted: 1, stale: false }]);
+    return jsonResponse([{ grantId: 'grant-1', path: '/Media', persist: true, write: false, granted: 1, stale: false }]);
   });
 
   const grant = await window.PeergosClient.requestGrant({ persist: true });
@@ -105,11 +105,42 @@ test('client handles picker cancellation and does not accept malformed grants', 
   });
   await t.test('an item without a valid grant id is ignored', async () => {
     const window = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse([{ path: '/Media' }]));
-    assert.equal(await window.PeergosClient.requestGrant({ persist: true }), null);
+    await assert.rejects(window.PeergosClient.requestGrant({ persist: true }));
   });
   await t.test('a response with the wrong top-level shape is rejected', async () => {
     const window = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse({ grantId: 'grant-1' }));
     await assert.rejects(window.PeergosClient.requestGrant({ persist: true }));
+  });
+  await t.test('grant selection requires an explicit persistent request and persistent response', async () => {
+    const response = [{ grantId: 'grant-1', path: '/Media', persist: false, write: false, granted: 1, stale: false }];
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse(response));
+    await assert.rejects(window.PeergosClient.requestGrant());
+    await assert.rejects(window.PeergosClient.requestGrant({ persist: false }));
+    await assert.rejects(window.PeergosClient.requestGrant({ persist: true }));
+
+    const missingPersist = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse([
+      { grantId: 'grant-1', path: '/Media', write: false, granted: 1, stale: false },
+    ]));
+    await assert.rejects(missingPersist.PeergosClient.requestGrant({ persist: true }));
+
+    const stale = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse([
+      { grantId: 'grant-1', path: '/Media', persist: true, write: false, granted: 1, stale: true },
+    ]));
+    await assert.rejects(stale.PeergosClient.requestGrant({ persist: true }));
+
+    for (const malformed of [
+      { grantId: 'grant-1', persist: true, stale: false, granted: 1 },
+      { grantId: 'grant-1', persist: true, write: false, stale: false },
+      { grantId: 'grant-1', persist: true, write: false, granted: 1, stale: false },
+    ]) {
+      const invalid = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse([malformed]));
+      await assert.rejects(invalid.PeergosClient.requestGrant({ persist: true }));
+    }
+
+    const persistent = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse([
+      { grantId: 'grant-1', path: '/Media', persist: true, write: false, granted: 1, stale: false },
+    ]));
+    assert.equal((await persistent.PeergosClient.requestGrant({ persist: true })).persist, true);
   });
 });
 
@@ -119,6 +150,9 @@ test('client constructs file URLs only from a grant id and a safe relative path'
   assert.equal(url, '/peergos-api/v0/folder/grant-1/Films/A%20Film/video.mp4');
   assert.throws(() => window.PeergosClient.fileUrl('grant-1', '../secret.txt'));
   assert.throws(() => window.PeergosClient.fileUrl('grant-1', '/absolute/file.mp4'));
+  for (const grantId of ['.', '..', 'grant/../other', 'grant\\..\\other', 'grant\nother']) {
+    assert.throws(() => window.PeergosClient.fileUrl(grantId, 'Films/video.mp4'), undefined, `unsafe grant id: ${JSON.stringify(grantId)}`);
+  }
 });
 
 test('scanner recurses only through approved grants and returns normalized media', async () => {
@@ -128,7 +162,7 @@ test('scanner recurses only through approved grants and returns normalized media
     ['/peergos-api/v0/folder/grant-1/Films/metadata.json', { type: 'movie', title: 'Example', year: 2020, subtitles: [{ lang: 'fr', file: 'sub_fr.vtt' }] }],
   ]);
   const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
-    const value = responses.get(String(url));
+    const value = responses.get(decodeURIComponent(String(url)));
     if (!value) return jsonResponse({}, 404);
     return jsonResponse(value);
   });
@@ -142,4 +176,119 @@ test('scanner recurses only through approved grants and returns normalized media
   assert.equal(records[0].grantId, 'grant-1');
   assert.equal(records[0].relativePath, 'Films/Example (2020).mp4');
   assert.deepEqual(Array.from(records[0].subtitles, (track) => track.lang), ['fr']);
+});
+
+test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', async () => {
+  const responses = new Map([
+    ['/peergos-api/v0/folder/grant-1/', { files: [], subFolders: ['Films'] }],
+    ['/peergos-api/v0/folder/grant-1/Films', { files: ['Outliers.mp4', 'metadata.json'], subFolders: [] }],
+    ['/peergos-api/v0/folder/grant-1/Films/metadata.json', {
+      type: 'movie', title: 'Outliers', year: 2301, rating: 10.1, durationMinutes: -1,
+    }],
+  ]);
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const value = responses.get(decodeURIComponent(String(url)));
+    return value ? jsonResponse(value) : jsonResponse({}, 404);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-1', stale: false, path: '/Media' }]);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].year, null);
+  assert.equal(records[0].rating, null);
+  assert.equal(records[0].durationMinutes, null);
+
+  responses.set('/peergos-api/v0/folder/grant-1/Films/metadata.json', {
+    type: 'movie', title: 'Outliers', year: '2024', rating: '8.5', durationMinutes: '90',
+  });
+  const stringNumbers = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-1', stale: false, path: '/Media' }]);
+  assert.equal(stringNumbers[0].year, null);
+  assert.equal(stringNumbers[0].rating, null);
+  assert.equal(stringNumbers[0].durationMinutes, null);
+});
+
+test('scanner indexes pipeline movie, series, episode and music sidecars without inventing audiobook/comic views', async () => {
+  const root = '/peergos-api/v0/folder/grant-1';
+  const responses = new Map([
+    [`${root}/`, { files: [], subFolders: ['Media'] }],
+    [`${root}/Media`, { files: [], subFolders: ['Films', 'Series', 'Musique', 'Podcasts', 'BD'] }],
+    [`${root}/Media/Films`, { files: ['Inception (2010).mp4', 'poster.png', 'backdrop.jpg', 'metadata.json'], subFolders: [] }],
+    [`${root}/Media/Films/metadata.json`, {
+      schemaVersion: 1, type: 'movie', title: 'Inception', year: 2010,
+      videoFile: 'Inception (2010).mp4', posterFile: 'poster.png', backdropFile: 'backdrop.jpg',
+    }],
+    [`${root}/Media/Series`, { files: ['poster.jpg', 'metadata.json'], subFolders: ['Saison 01'] }],
+    [`${root}/Media/Series/metadata.json`, {
+      schemaVersion: 1, type: 'series', title: 'Example Series', year: 2024, posterFile: 'poster.jpg',
+    }],
+    [`${root}/Media/Series/Saison 01`, { files: [], subFolders: ['S01E01 - Pilot'] }],
+    [`${root}/Media/Series/Saison 01/S01E01 - Pilot`, { files: ['S01E01 - Pilot.mp4', 'metadata.json'], subFolders: [] }],
+    [`${root}/Media/Series/Saison 01/S01E01 - Pilot/metadata.json`, {
+      schemaVersion: 1, type: 'episode', title: 'Pilot', seriesTitle: 'Example Series',
+      seasonNumber: 1, episodeNumber: 1, videoFile: 'S01E01 - Pilot.mp4',
+    }],
+    [`${root}/Media/Musique`, { files: ['01 - Track.flac', 'metadata.json'], subFolders: [] }],
+    [`${root}/Media/Musique/metadata.json`, {
+      schemaVersion: 1, type: 'music', title: 'Track', audioFile: '01 - Track.flac',
+    }],
+    [`${root}/Media/Podcasts`, { files: ['Book.m4b', 'metadata.json'], subFolders: [] }],
+    [`${root}/Media/Podcasts/metadata.json`, {
+      schemaVersion: 1, type: 'audiobook', title: 'Book', audioFile: 'Book.m4b',
+    }],
+    [`${root}/Media/BD`, { files: ['Issue.cbz', 'metadata.json'], subFolders: [] }],
+    [`${root}/Media/BD/metadata.json`, {
+      schemaVersion: 1, type: 'comic', title: 'Issue', comicFile: 'Issue.cbz',
+    }],
+  ]);
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const value = responses.get(decodeURIComponent(String(url)));
+    if (!value) return jsonResponse({}, 404);
+    return jsonResponse(value);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-1', stale: false, persist: true, path: '/Media' }]);
+  const byType = new Map(records.map((record) => [record.title, record]));
+  assert.equal(byType.get('Inception').type, 'movie');
+  assert.equal(byType.get('Inception').posterPath, 'Media/Films/poster.png');
+  assert.equal(byType.get('Inception').backdropPath, 'Media/Films/backdrop.jpg');
+  const series = byType.get('Example Series');
+  assert.equal(series.type, 'series');
+  assert.equal(series.children.length, 1);
+  assert.equal(series.children[0].title, 'Pilot');
+  assert.equal(series.children[0].type, 'episode');
+  assert.equal(series.children[0].videoFile, 'S01E01 - Pilot.mp4');
+  assert.equal(byType.get('Track').type, 'music');
+  assert.equal(byType.get('Book').type, 'music', 'audiobook remains a generic audio record in the current catalogue');
+  assert.equal(byType.has('Issue'), false, 'CBZ is not indexed as a comic view');
+  assert.equal(records.some((record) => record.type === 'audiobook' || record.type === 'comic'), false);
+});
+
+test('scanner bounds untrusted sidecar text and subtitle collections', async () => {
+  const responses = new Map([
+    ['/peergos-api/v0/folder/grant-1/', {
+      files: ['Long.mp4', 'metadata.json', `${'S'.repeat(251)}.vtt`, ...Array.from({ length: 31 }, (_, i) => `sub_${i}.vtt`)],
+      subFolders: [],
+    }],
+    ['/peergos-api/v0/folder/grant-1/metadata.json', {
+      type: 'movie', title: 'T'.repeat(500), overview: 'O'.repeat(25000),
+      genres: ['G'.repeat(150), 'Drama'], cast: ['C'.repeat(300)],
+      subtitles: Array.from({ length: 40 }, (_, index) => ({
+        file: index === 0 ? `${'S'.repeat(251)}.vtt${'X'.repeat(50)}` : `sub_${index - 1}.vtt`,
+        lang: 'fr-CA-LONG-LANGUAGE', label: 'L'.repeat(150),
+      })),
+    }],
+  ]);
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const value = responses.get(decodeURIComponent(String(url)));
+    return value ? jsonResponse(value) : jsonResponse({}, 404);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-1', stale: false, persist: true, path: '/Media' }]);
+  assert.equal(records.length, 1);
+  const [record] = records;
+  assert.ok(record.title.length <= 300);
+  assert.ok(record.overview.length <= 20000);
+  assert.ok(record.genres.every((genre) => genre.length <= 100));
+  assert.ok(record.cast.every((person) => person.length <= 200));
+  assert.ok(record.subtitles.length <= 32);
+  assert.ok(record.subtitles.every((subtitle) => subtitle.file.length <= 255 && subtitle.label.length <= 100 && subtitle.lang.length <= 8));
 });
