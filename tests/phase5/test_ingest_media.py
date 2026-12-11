@@ -109,6 +109,70 @@ class TmdbTests(unittest.TestCase):
         self.assertNotIn(api_key, str(raised.exception))
         self.assertNotIn(seen["url"], str(raised.exception))
 
+    def test_cross_host_redirect_is_blocked_before_second_request_and_redacted(self):
+        api_key = "private-cross-origin-key"
+        calls = []
+
+        class SimulatedOpener:
+            def __init__(self, handler_type):
+                self.redirect_handler = handler_type()
+
+            def open(self, request, timeout):
+                calls.append(request.full_url)
+                redirected = self.redirect_handler.redirect_request(
+                    request, None, 302, "Found", {}, "https://evil.example/steal"
+                )
+                if redirected is None:
+                    raise ingest_media.urllib.error.HTTPError(request.full_url, 302, "Redirect blocked", {}, None)
+                calls.append(redirected.full_url)
+                return Response(b"{}")
+
+        def build_opener(handler_type):
+            return SimulatedOpener(handler_type)
+
+        with mock.patch.object(ingest_media.urllib.request, "build_opener", side_effect=build_opener):
+            with self.assertRaises(ingest_media.IngestError) as raised:
+                ingest_media.tmdb_request("movie/1", api_key)
+
+        self.assertEqual(1, len(calls), "the cross-host redirect must not trigger a second request")
+        self.assertIn("api_key=private-cross-origin-key", calls[0])
+        self.assertNotIn(api_key, str(raised.exception))
+        self.assertNotIn(calls[0], str(raised.exception))
+
+    def test_tmdb_rejects_a_response_whose_final_url_is_cross_host(self):
+        class CrossHostResponse(Response):
+            def geturl(self):
+                return "https://evil.example/redirected"
+
+        api_key = "private-final-url-key"
+        request_url = []
+
+        def opener(request, timeout):
+            request_url.append(request.full_url)
+            return CrossHostResponse(b"{}")
+
+        with self.assertRaises(ingest_media.IngestError) as raised:
+            ingest_media.tmdb_request("movie/1", api_key, opener=opener)
+        self.assertEqual(1, len(request_url))
+        self.assertNotIn(api_key, str(raised.exception))
+        self.assertNotIn(request_url[0], str(raised.exception))
+
+    def test_tmdb_image_rejects_a_response_whose_final_url_is_cross_host(self):
+        class CrossHostResponse(Response):
+            def geturl(self):
+                return "https://evil.example/redirected-image"
+
+        request_url = []
+
+        def opener(request, timeout):
+            request_url.append(request.full_url)
+            return CrossHostResponse(b"image-bytes")
+
+        with self.assertRaises(ingest_media.IngestError) as raised:
+            ingest_media.tmdb_image("https://image.tmdb.org/t/p/w500/poster.jpg", opener=opener)
+        self.assertEqual(1, len(request_url))
+        self.assertNotIn(request_url[0], str(raised.exception))
+
     def test_metadata_search_detail_images_and_attribution_are_mapped(self):
         calls = []
         payloads = [

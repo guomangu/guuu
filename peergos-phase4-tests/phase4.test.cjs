@@ -264,15 +264,61 @@ test('Calendar serializes all-day events as date-only and timed events as UTC iC
   const expandStart = source.indexOf('  function expandRecurring(', serializeStart);
   assert.ok([escapeStart, localStart, dateStart, parseICSStart, serializeStart, expandStart].every((index) => index >= 0));
   const functions = source.slice(escapeStart, localStart) + source.slice(dateStart, parseICSStart) + source.slice(serializeStart, expandStart);
-  const { serializeICS } = vm.runInNewContext(`(() => { ${functions}; return { serializeICS }; })()`, { Date });
+  const { serializeICS, safeRRule } = vm.runInNewContext(`(() => { ${functions}; return { serializeICS, safeRRule }; })()`, { Date });
   const text = serializeICS([
     { id: 'day', title: 'Date', start: '2026-06-01', end: '2026-06-02', allDay: true },
     { id: 'timed', title: 'Heure', start: '2026-06-01T10:30:00.000Z', end: '2026-06-01T11:30:00.000Z', allDay: false },
+    { id: 'recurring', title: 'Weekly', start: '2026-06-01T10:30:00.000Z', end: '2026-06-01T11:30:00.000Z', allDay: false, rrule: 'FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE' },
   ]);
   assert.match(text, /DTSTART;VALUE=DATE:20260601\r\n/);
   assert.match(text, /DTEND;VALUE=DATE:20260602\r\n/);
   assert.match(text, /DTSTART:20260601T103000Z\r\n/);
   assert.match(text, /DTEND:20260601T113000Z\r\n/);
+  assert.match(text, /RRULE:FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE\r\n/);
+  assert.equal(safeRRule('FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE'), 'FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE');
+});
+
+test('Calendar escapes all untrusted text fields and rejects injected or invalid RRULE properties', () => {
+  const source = read('peergos-calendar-view/assets/js/app.js');
+  const escapeStart = source.indexOf('  function escapeICS(');
+  const localStart = source.indexOf('  function localInput(', escapeStart);
+  const dateStart = source.indexOf('  function parseDate(', localStart);
+  const parseICSStart = source.indexOf('  function parseICS(', dateStart);
+  const serializeStart = source.indexOf('  function serializeICS(', parseICSStart);
+  const expandStart = source.indexOf('  function expandRecurring(', serializeStart);
+  const functions = source.slice(escapeStart, localStart) + source.slice(dateStart, parseICSStart) + source.slice(serializeStart, expandStart);
+  const { serializeICS } = vm.runInNewContext(`(() => { ${functions}; return { serializeICS }; })()`, { Date });
+  const injected = serializeICS([{
+    id: 'uid\r\nX-INJECTED:uid',
+    title: 'title\r\nX-INJECTED:title',
+    start: '2026-06-01T10:30:00.000Z',
+    end: '2026-06-01T11:30:00.000Z',
+    allDay: false,
+    location: 'location\rX-INJECTED:location',
+    description: 'description\nX-INJECTED:description\u0001',
+  }]);
+  assert.doesNotMatch(injected, /\r\nX-INJECTED:/);
+  assert.equal(injected.includes('\u0001'), false);
+  assert.equal(injected.split('\r\n').filter((line) => line.startsWith('X-INJECTED:')).length, 0);
+  assert.match(injected, /UID:uid\\nX-INJECTED:uid\r\n/);
+  assert.match(injected, /SUMMARY:title\\nX-INJECTED:title\r\n/);
+  assert.match(injected, /LOCATION:location\\nX-INJECTED:location\r\n/);
+  assert.match(injected, /DESCRIPTION:description\\nX-INJECTED:description/);
+
+  for (const rule of [
+    'FREQ=WEEKLY\r\nX-INJECTED:1',
+    'FREQ=WEEKLY\nX-INJECTED:1',
+    'FREQ=WEEKLY\rX-INJECTED:1',
+    'FREQ=WEEKLY;X-ATTACK=1',
+    'FREQ=MONTHLY;BYMONTHDAY=0',
+    'FREQ=WEEKLY;FREQ=DAILY',
+    'FREQ=WEEKLY\u0001',
+  ]) {
+    assert.throws(() => serializeICS([{
+      id: 'valid-id', title: 'Valid title', start: '2026-06-01T10:30:00.000Z',
+      end: '2026-06-01T11:30:00.000Z', allDay: false, rrule: rule,
+    }]), undefined, `unsafe RRULE was accepted: ${JSON.stringify(rule)}`);
+  }
 });
 
 test('Clip Studio pins the local single-thread FFmpeg assets, provenance, licenses and processing contract', () => {
