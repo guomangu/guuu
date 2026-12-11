@@ -35,12 +35,19 @@ def load_api_module() -> ModuleType:
     return module
 
 
-def start_server(module: ModuleType, state_dir: Path):
+def start_server(
+    module: ModuleType,
+    state_dir: Path,
+    *,
+    allowed_origin: str | None = ALLOWED_ORIGIN,
+    api_base_path: str | None = None,
+):
     server = module.make_api_server(
         host="127.0.0.1",
         port=0,
         state_dir=state_dir,
-        allowed_origin=ALLOWED_ORIGIN,
+        allowed_origin=allowed_origin,
+        api_base_path=api_base_path,
     )
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
@@ -92,7 +99,7 @@ class PreviewApiTests(unittest.TestCase):
         parameters = inspect.signature(self.api.make_api_server).parameters
         self.assertEqual("127.0.0.1", parameters["host"].default)
         self.assertEqual(3333, parameters["port"].default)
-        self.assertEqual("https://guuu.fr", parameters["allowed_origin"].default)
+        self.assertIsNone(parameters["allowed_origin"].default)
 
         # Deployment defaults bind the VPN interface; tests request loopback/port 0.
         self.assertEqual("127.0.0.1", self.server.server_address[0])
@@ -122,6 +129,72 @@ class PreviewApiTests(unittest.TestCase):
             self.assertEqual("127.0.0.1", overridden.host)
             self.assertEqual(0, overridden.port)
             self.assertEqual(str(self.root / "cli-state"), overridden.state_dir)
+
+    def test_custom_source_origins_drive_api_prefix_and_cors(self):
+        custom_origin = "https://ui.media.example.test:8443"
+        custom_path = "/private/v7/peergos"
+        with tempfile.TemporaryDirectory(prefix="guuu-preview-api-custom-") as temporary:
+            env_file = Path(temporary) / ".env.synthetic"
+            env_file.write_text(
+                f"PREVIEW_UI_ORIGIN={custom_origin}\n"
+                "PREVIEW_API_ORIGIN=https://api.media.example.test:9443\n"
+                f"PREVIEW_API_BASE_PATH={custom_path}\n",
+                encoding="utf-8",
+            )
+            settings = self.api.config_from_env([], env_file=env_file, environ={})
+            self.assertEqual(custom_origin, settings.allowed_origin)
+            self.assertEqual(custom_path, settings.api_base_path)
+
+            custom_server, custom_thread = start_server(
+                self.api,
+                self.root / "custom-state",
+                allowed_origin=settings.allowed_origin,
+                api_base_path=settings.api_base_path,
+            )
+            try:
+                status, headers, payload = request(
+                    custom_server,
+                    "GET",
+                    f"{custom_path}/grants/",
+                    headers={"Origin": custom_origin, "Accept": "application/json"},
+                )
+                self.assertEqual(200, status)
+                self.assertEqual(custom_origin, headers.get("access-control-allow-origin"))
+                self.assertEqual("preview-readonly", json.loads(payload)[0]["grantId"])
+
+                status, _headers, _payload = request(
+                    custom_server,
+                    "GET",
+                    f"{custom_path}/grants/",
+                    headers={"Origin": ALLOWED_ORIGIN, "Accept": "application/json"},
+                )
+                self.assertEqual(403, status)
+
+                status, _headers, _payload = request(
+                    custom_server,
+                    "GET",
+                    f"{API_PREFIX}/grants/",
+                    headers={"Origin": custom_origin, "Accept": "application/json"},
+                )
+                self.assertEqual(404, status)
+
+                status, headers, _payload = request(
+                    custom_server,
+                    "OPTIONS",
+                    f"{custom_path}/data/calendar.json",
+                    headers={
+                        "Origin": custom_origin,
+                        "Access-Control-Request-Method": "PUT",
+                        "Access-Control-Request-Headers": "content-type",
+                    },
+                )
+                self.assertEqual(204, status)
+                self.assertEqual(custom_origin, headers.get("access-control-allow-origin"))
+                self.assertIn("PUT", headers.get("access-control-allow-methods", ""))
+            finally:
+                custom_server.shutdown()
+                custom_server.server_close()
+                custom_thread.join(timeout=3)
 
     def test_grants_and_folder_picker_have_deterministic_read_only_shapes(self):
         status, headers, grants = self.json_request("GET", f"{API_PREFIX}/grants/")
