@@ -43,3 +43,25 @@ Sans paramètre de thème, le Media Center sélectionne le thème clair. Son tok
 | Fixer la couleur du titre et fournir un panneau de contraste constant pour le texte et le compteur du Hero, avec calcul sur une image blanche | 8 | 10 | 1 | 80 | Retenue |
 
 La solution définit une petite palette de texte pour le Hero et une surface sombre à opacité fixe de 82 % derrière le contenu et le compteur. Elle garde le visuel média hors de ces surfaces, y compris au breakpoint mobile. Le calcul automatisé utilise les couleurs définies par la CSS, compose la surface sur du blanc, puis vérifie les seuils WCAG. Aucun code Jellyfin n’a été repris.
+
+## Cycle 4 — Contraste des contrôles et messages en thème clair
+
+### Audit interne
+
+L’audit mobile avait relevé des contrastes trop faibles dans la palette claire : navigation inactive 2,38:1, bouton Scanner 1,38:1, lien d’action 2,02:1, texte vide 3,12:1, eyebrow 1,92:1, texte secondaire 2,45:1 et bannière d’erreur 1,43:1. Les libellés de navigation et contrôles paraissaient également délavés. Le cycle conserve les couleurs du thème sombre et remplace les couleurs claires faibles par des tokens de texte, de contrôle et d’état.
+
+### Comparaison et sources
+
+| Source | Licence / conditions examinées | Idée retenue |
+|---|---|---|
+| [Jellyfin Web, palette du thème](https://github.com/jellyfin/jellyfin-web/blob/master/src/themes/_base/_theme.scss) | GPL-2.0; comparaison de l’organisation des tokens uniquement; aucun code ni style repris. | Garder les couleurs de texte et de contrôle dans une palette séparée des surfaces et des images média. Cette séparation rend les contrastes testables même quand le contenu varie. |
+| [WCAG 2.2, SC 1.4.3 Contraste minimum](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum) | Recommandation normative W3C; aucune implémentation reprise. | Viser 4,5:1 pour les textes normaux des contrôles, liens, textes secondaires et messages d’état. |
+| [WCAG 2.2, SC 1.4.11 Contraste non textuel](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast) | Recommandation normative W3C; aucune implémentation reprise. | Viser 3:1 pour les bordures, indicateurs, icônes et détails visuels nécessaires à la perception des contrôles. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Corriger les contrastes des contrôles, textes secondaires et états en thème clair, avec une régression calculée depuis les tokens CSS | 8 | 10 | 3 | 26,7 | Retenue |
+
+La régression extrait les couleurs et les règles appliquées depuis la CSS, résout les tokens, calcule les rapports WCAG et confirme que les règles restent limitées au thème clair. Les modifications de palette n’affectent pas les tokens du thème sombre. Le rapport de validation et ses limites figurent dans [QA_CYCLE4.md](QA_CYCLE4.md).
