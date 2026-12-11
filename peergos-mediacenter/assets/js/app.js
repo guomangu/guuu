@@ -135,6 +135,24 @@
     return { kind: 'unknown', showFallback: false, message: 'Une erreur inconnue a interrompu la lecture du média.' };
   }
 
+  function resolveTrustedFileUrl(value, pageHref, configuredApiBase) {
+    try {
+      const pageUrl = new URL(pageHref);
+      const allowedOrigins = new Set([pageUrl.origin]);
+      if (typeof configuredApiBase === 'string' && configuredApiBase.trim()) {
+        const apiUrl = new URL(configuredApiBase.trim(), pageUrl.href);
+        if (['http:', 'https:'].includes(apiUrl.protocol) && !apiUrl.username && !apiUrl.password) {
+          allowedOrigins.add(apiUrl.origin);
+        }
+      }
+      const mediaUrl = new URL(value, pageUrl.href);
+      if (!['http:', 'https:'].includes(mediaUrl.protocol) || mediaUrl.username || mediaUrl.password || !allowedOrigins.has(mediaUrl.origin)) return '';
+      return mediaUrl.href;
+    } catch (error) {
+      return '';
+    }
+  }
+
   window.MediaCenterFuse = Object.freeze({
     storageKey: FUSE_MOUNT_STORAGE_KEY,
     normalizeMountRoot,
@@ -144,7 +162,7 @@
     loadMountRoot,
     saveMountRoot
   });
-  window.MediaCenterPlayback = Object.freeze({ errorDetails: playbackErrorDetails });
+  window.MediaCenterPlayback = Object.freeze({ errorDetails: playbackErrorDetails, resolveTrustedFileUrl });
 
   function showStatus(message, kind = 'info') {
     const banner = $('#status-banner');
@@ -189,9 +207,7 @@
     if (!item || !item.grantId || !relativePath || !state.client || typeof state.client.fileUrl !== 'function') return '';
     try {
       const value = state.client.fileUrl(item.grantId, relativePath);
-      const url = new URL(value, window.location.href);
-      if (url.origin !== window.location.origin) return '';
-      return url.href;
+      return window.MediaCenterPlayback.resolveTrustedFileUrl(value, window.location.href, window.PEERGOS_API_BASE);
     } catch (error) { console.warn('URL de fichier indisponible', error); return ''; }
   }
 
