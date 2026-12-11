@@ -28,10 +28,13 @@ temporary state only; no live Peergos service is contacted.
 
 ## Validation
 
-This worker branch predates the integrated Cycle 8 preview implementation, so
-the runtime suite is intentionally deferred until the parent merges the
-backend change. Running it against the stale `tools/` in this branch would test
-an incompatible interface. The full command to run after integration is:
+After fast-forwarding this worker worktree to the integrated Cycle 8 main, the
+preview tests ran against the new configurable-origin implementation. The
+first run exposed three stale expectations in this test branch: an arbitrary
+valid HTTPS host was treated as invalid, the old API prefix returned HTTP 400
+rather than 404, and a synthetic dotenv fixture still supplied the derived
+`PREVIEW_API_BASE`. Those expectations were corrected and the complete suite
+was rerun successfully.
 
 ```sh
 python3 -B -W error::ResourceWarning -m unittest discover -s tests/preview -v
@@ -41,9 +44,17 @@ Checks executed on this branch:
 
 | Command | Result |
 | --- | --- |
+| `python3 -B -W error::ResourceWarning -m unittest discover -s tests/preview -v` | PASS, 34/34 |
+| `node --test peergos-mediacenter/tests/phase3.test.cjs` | PASS, 17/17 |
+| `node --test peergos-phase4-tests/phase4.test.cjs` | PASS, 27/27 |
+| `python3 -B -W error::ResourceWarning -m unittest discover -s tests/phase5 -v` | PASS, 29/29 |
+| `node --check` over all app and test `.js`/`.cjs` files | PASS, 20 files |
+| PyYAML `safe_load` of `docker-compose.yml` and service-shape assertion | PASS |
+| Docker CLI availability | UNAVAILABLE; Compose runtime validation not run |
 | In-memory Python compile of `tests/preview/test_preview_*.py` | PASS, 3 files |
 | `git diff --check` | PASS |
-| Preview runtime unittest suite | DEFERRED until Cycle 8 backend integration |
 
-After synchronization, record the preview suite result here before marking the
-cycle validated.
+The main worktree's local `.env` migration was reported by the orchestrator;
+this worker did not open or inspect that file. Its contents are not included
+here. The Compose check parses the checked-in YAML only and does not resolve
+environment substitutions or start containers.

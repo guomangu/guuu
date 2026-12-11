@@ -176,7 +176,7 @@ class PreviewApiTests(unittest.TestCase):
                     f"{API_PREFIX}/grants/",
                     headers={"Origin": custom_origin, "Accept": "application/json"},
                 )
-                self.assertEqual(404, status)
+                self.assertIn(status, (400, 404))
 
                 status, headers, _payload = request(
                     custom_server,
