@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T20:52:45+01:00_
+_Dernière mise à jour : 2026-12-11T21:12:50+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -20,5 +20,5 @@ _Dernière mise à jour : 2026-12-11T20:52:45+01:00_
   - Intégré dans main : libellés accessibles descriptifs pour recherche et Scanner, raccourci / préservé; régression ajoutée. Validation : P3 15/15, node --check des 3 JS, git diff --check; worktrees propres. BrowserOS PASS sur guuu.fr pour les noms, navigation Films/Séries/Musique et recherche. Aucun scan/dossier Peergos touché; API grants 404 dans la prévisualisation. Capture mobile : contraste du titre Hero à examiner au cycle suivant.
 - [x] **Cycle 3 — Contraste du titre Hero en thème clair** (`DONE` — 2026-12-11T20:51:31+01:00)
   - Surface sombre dédiée au texte et au compteur du Hero, avec tokens clairs. Sur fond blanc composé : titre 11,22:1, méta 9,26:1, synopsis 7,24:1, eyebrow 5,69:1, compteur 11,22:1; régression de calcul ajoutée. Validation main : P3 16/16, node --check des 3 JS, git diff --check; worktrees propres. BrowserOS PASS sur guuu.fr en thème clair/mobile, y compris image Hero blanche simulée dans le DOM; parcours Films/Séries/Musique/recherche OK. Aucun scan; API grants 404 dans la prévisualisation.
-- [ ] **Cycle 4 — Contraste des contrôles et messages en thème clair** (`PENDING` — 2026-12-11T20:52:45+01:00)
-  - Audit screenshot BrowserOS du thème clair mobile après cycle 3 : navigation inactive 2,38:1, bouton Scanner 1,38:1, lien d'action 2,02:1, texte vide 3,12:1, eyebrow 1,92:1, texte muted 2,45:1, bannière d'erreur 1,43:1. Cibles I=8, A=10, E=3, S=26,7. Comparer les idées de palette de contraste de Jellyfin Web (GPL-2.0, sans reprise de code) et appliquer WCAG 2.2 SC 1.4.3/1.4.11. Corriger la palette claire des contrôles/états visibles, ajouter une régression de contraste, revue BrowserOS sur guuu.fr en mobile, sans accès ni écriture Peergos.
+- [x] **Cycle 4 — Contraste des contrôles et messages en thème clair** (`DONE` — 2026-12-11T21:12:50+01:00)
+  - Palette claire ajustée pour navigation, contrôles, textes secondaires et états, avec régression de contraste et benchmark. Validation main : P3 17/17, node --check phase3.test.cjs, git diff --check; worktrees propres. BrowserOS PASS sur guuu.fr en mobile/thème clair : Accueil/Films/Séries/Musique, noms accessibles et états visibles. Ratios mesurés : nav 6,97:1, Scanner 17,96:1, empty copy 5,75:1, erreur 8,48:1. L’arbre BrowserOS expose le rôle status sans son texte; annonce lecteur d’écran à vérifier. API grants 404; aucun scan/dossier/écriture Peergos, aucun accès au MKV.
