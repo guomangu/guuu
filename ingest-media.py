@@ -146,7 +146,9 @@ def tmdb_request(path: str, api_key: str, params: dict[str, str] | None = None,
                 raise IngestError("TMDb response used an unexpected host.")
             payload = response.read(8 * 1024 * 1024 + 1)
     except urllib.error.HTTPError as exc:
-        raise IngestError(f"TMDb returned HTTP {exc.code} for the requested resource.") from None
+        status = exc.code
+        exc.close()
+        raise IngestError(f"TMDb returned HTTP {status} for the requested resource.") from None
     except urllib.error.URLError:
         raise IngestError("TMDb could not be reached. Check the connection and try again.") from None
     except TimeoutError:
@@ -181,7 +183,9 @@ def tmdb_image(url: str, *, opener: Callable[..., Any] | None = None) -> bytes:
                 raise IngestError("TMDb image response used an unexpected host.")
             data = response.read(20 * 1024 * 1024 + 1)
     except urllib.error.HTTPError as exc:
-        raise IngestError(f"TMDb image request returned HTTP {exc.code}.") from None
+        status = exc.code
+        exc.close()
+        raise IngestError(f"TMDb image request returned HTTP {status}.") from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise IngestError("TMDb image download failed.") from None
     except IngestError:
