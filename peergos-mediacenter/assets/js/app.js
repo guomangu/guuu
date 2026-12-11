@@ -12,6 +12,8 @@
     activeCategory: 'movie',
     selected: null,
     activeMedia: null,
+    fuseMountRoot: '',
+    fuseStorageNotice: '',
     sort: 'recent',
     progressTimer: null
   };
@@ -20,6 +22,129 @@
     audio: new Set(['mp3', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'wav', 'm4b']),
     video: new Set(['mp4', 'webm', 'mkv', 'mov', 'avi', 'm4v'])
   };
+
+  const FUSE_MOUNT_STORAGE_KEY = 'guuu.media-center.fuse-mount-root.v1';
+  const pathControls = /[\u0000-\u001f\u007f]/;
+  const windowsDriveRoot = /^([a-z]):[\\/]/i;
+
+  function normalizeMountRoot(value) {
+    if (typeof value !== 'string' || value.length > 4096 || pathControls.test(value)) return null;
+    const raw = value.trim();
+    if (!raw || pathControls.test(raw)) return null;
+
+    const drive = raw.match(windowsDriveRoot);
+    if (drive) {
+      const remainder = raw.slice(3).replace(/[\\/]+/g, '/');
+      const segments = remainder ? remainder.replace(/\/$/, '').split('/') : [];
+      if (segments.some((segment) => !segment || segment === '.' || segment === '..' || /[<>:"|?*]/.test(segment) || /[ .]$/.test(segment))) return null;
+      return `${drive[1].toUpperCase()}:\\${segments.join('\\')}`;
+    }
+
+    if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return null;
+    const withoutTrailingSlash = raw === '/' ? raw : raw.replace(/\/+$/, '');
+    if (withoutTrailingSlash !== '/') {
+      const segments = withoutTrailingSlash.slice(1).split('/');
+      if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null;
+    }
+    return withoutTrailingSlash;
+  }
+
+  function normalizeRelativePath(value) {
+    if (typeof value !== 'string' || !value || value.length > 4096 || pathControls.test(value)) return null;
+    if (value.startsWith('/') || value.startsWith('\\') || /^[a-z]:/i.test(value) || value.includes('\\')) return null;
+    const segments = value.split('/');
+    if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null;
+    return value;
+  }
+
+  function normalizeGrantPath(value) {
+    if (typeof value !== 'string' || value.length > 4096 || pathControls.test(value) || value.startsWith('//') || value.startsWith('\\') || value.includes('\\')) return null;
+    const relative = value.startsWith('/') ? value.slice(1) : value;
+    const withoutTrailingSlashes = relative.replace(/\/+$/, '');
+    if (!withoutTrailingSlashes) return '';
+    return normalizeRelativePath(withoutTrailingSlashes);
+  }
+
+  function buildLocalPath(root, relativePath, grantPath = '') {
+    const mountRoot = normalizeMountRoot(root);
+    const safeRelativePath = normalizeRelativePath(relativePath);
+    const safeGrantPath = normalizeGrantPath(grantPath);
+    if (!mountRoot || !safeRelativePath || safeGrantPath === null) return null;
+    const combinedRelativePath = [safeGrantPath, safeRelativePath].filter(Boolean).join('/');
+    if (combinedRelativePath.length > 8192) return null;
+    const safeCombinedPath = normalizeRelativePath(combinedRelativePath);
+    if (!safeCombinedPath) return null;
+    const windows = /^[A-Z]:\\/i.test(mountRoot);
+    const segments = safeCombinedPath.split('/');
+    if (windows && segments.some((segment) => /[<>:"|?*]/.test(segment) || /[ .]$/.test(segment))) return null;
+    const relative = windows ? segments.join('\\') : safeCombinedPath;
+    if (windows) return `${mountRoot.endsWith('\\') ? mountRoot : `${mountRoot}\\`}${relative}`;
+    return mountRoot === '/' ? `/${relative}` : `${mountRoot}/${relative}`;
+  }
+
+  function loadMountRoot(storage) {
+    if (!storage || typeof storage.getItem !== 'function') return { mountRoot: '', available: false, invalidStored: false };
+    try {
+      const saved = storage.getItem(FUSE_MOUNT_STORAGE_KEY);
+      const mountRoot = normalizeMountRoot(saved);
+      return { mountRoot: mountRoot || '', available: true, invalidStored: Boolean(saved && !mountRoot) };
+    } catch (error) {
+      return { mountRoot: '', available: false, invalidStored: false };
+    }
+  }
+
+  function saveMountRoot(value, storage) {
+    const mountRoot = normalizeMountRoot(value);
+    if (!mountRoot) return { ok: false, mountRoot: null, persisted: false };
+    if (!storage || typeof storage.setItem !== 'function') return { ok: true, mountRoot, persisted: false };
+    try {
+      storage.setItem(FUSE_MOUNT_STORAGE_KEY, mountRoot);
+      return { ok: true, mountRoot, persisted: true };
+    } catch (error) {
+      return { ok: true, mountRoot, persisted: false };
+    }
+  }
+
+  function playbackErrorDetails(code) {
+    const errorCodes = window.HTMLMediaElement || {};
+    const numericCode = Number(code);
+    if (numericCode === (errorCodes.MEDIA_ERR_SRC_NOT_SUPPORTED || 4)) {
+      return {
+        kind: 'unsupported',
+        showFallback: true,
+        message: 'Ce conteneur ou codec n’est pas pris en charge par le navigateur (MEDIA_ERR_SRC_NOT_SUPPORTED). Essayez un fichier dans un format compatible HTML5.'
+      };
+    }
+    if (numericCode === (errorCodes.MEDIA_ERR_NETWORK || 2)) {
+      return {
+        kind: 'network',
+        showFallback: false,
+        message: 'Le fichier n’a pas pu être chargé depuis Peergos. Vérifiez la connexion réseau et l’accès au dossier, puis réessayez.'
+      };
+    }
+    if (numericCode === (errorCodes.MEDIA_ERR_DECODE || 3)) {
+      return {
+        kind: 'decode',
+        showFallback: false,
+        message: 'Le fichier a été chargé, mais son contenu n’a pas pu être décodé. Il peut être endommagé ou contenir des données illisibles.'
+      };
+    }
+    if (numericCode === (errorCodes.MEDIA_ERR_ABORTED || 1)) {
+      return { kind: 'aborted', showFallback: false, message: 'Le chargement du média a été interrompu.' };
+    }
+    return { kind: 'unknown', showFallback: false, message: 'Une erreur inconnue a interrompu la lecture du média.' };
+  }
+
+  window.MediaCenterFuse = Object.freeze({
+    storageKey: FUSE_MOUNT_STORAGE_KEY,
+    normalizeMountRoot,
+    normalizeRelativePath,
+    normalizeGrantPath,
+    buildLocalPath,
+    loadMountRoot,
+    saveMountRoot
+  });
+  window.MediaCenterPlayback = Object.freeze({ errorDetails: playbackErrorDetails });
 
   function showStatus(message, kind = 'info') {
     const banner = $('#status-banner');
@@ -326,6 +451,136 @@
     const element = $('#player-message'); element.textContent = message; element.hidden = false;
   }
 
+  function localStorageForFuse() {
+    try { return window.localStorage; } catch (error) { return null; }
+  }
+
+  function setFuseFeedback(message, kind = 'info') {
+    const element = $('#fuse-mount-status');
+    element.textContent = message;
+    element.dataset.kind = kind;
+  }
+
+  function grantPathForItem(item) {
+    const grant = state.grants.find((entry) => entry && entry.grantId === item?.grantId);
+    return typeof grant?.path === 'string' ? grant.path : '';
+  }
+
+  function updateFusePath() {
+    const output = $('#fuse-path-output');
+    const copyButton = $('#copy-fuse-path');
+    const path = state.activeMedia
+      ? window.MediaCenterFuse.buildLocalPath(state.fuseMountRoot, mediaPath(state.activeMedia), grantPathForItem(state.activeMedia))
+      : null;
+    output.value = path || '';
+    copyButton.disabled = !path;
+    return path;
+  }
+
+  function showCodecFallback() {
+    $('#codec-fallback').hidden = false;
+    $('#fuse-path-output').hidden = true;
+    $('#fuse-path-output-label').hidden = true;
+    const mountInput = $('#fuse-mount-root');
+    mountInput.value = state.fuseMountRoot;
+    if (!state.fuseMountRoot) {
+      $('#copy-fuse-path').disabled = true;
+      setFuseFeedback(state.fuseStorageNotice || 'Saisissez le chemin absolu du montage Peergos/FUSE, puis enregistrez-le sur cet appareil.', 'info');
+      return;
+    }
+    if (updateFusePath()) {
+      setFuseFeedback('Le chemin local du média est prêt à être copié.', 'success');
+    } else {
+      setFuseFeedback('Le chemin du montage ou le chemin relatif du média n’est pas valide; la copie reste désactivée.', 'error');
+    }
+  }
+
+  function handleFuseMountInput() {
+    const mountInput = $('#fuse-mount-root');
+    const candidate = normalizeMountRoot(mountInput.value);
+    const copyButton = $('#copy-fuse-path');
+    const output = $('#fuse-path-output');
+    output.value = '';
+    if (!candidate) {
+      copyButton.disabled = true;
+      setFuseFeedback('Saisissez un chemin absolu sans segments « . » ou « .. » ni caractères de contrôle.', 'error');
+      return;
+    }
+    if (candidate !== state.fuseMountRoot) {
+      copyButton.disabled = true;
+      setFuseFeedback('Enregistrez ce chemin sur cet appareil pour activer la copie.', 'info');
+      return;
+    }
+    if (updateFusePath()) setFuseFeedback('Le chemin local du média est prêt à être copié.', 'success');
+    else setFuseFeedback('Le chemin relatif du média n’est pas valide; la copie reste désactivée.', 'error');
+  }
+
+  function saveFuseMountRoot(event) {
+    event.preventDefault();
+    const result = window.MediaCenterFuse.saveMountRoot($('#fuse-mount-root').value, localStorageForFuse());
+    if (!result.ok) {
+      $('#copy-fuse-path').disabled = true;
+      $('#fuse-path-output').value = '';
+      setFuseFeedback('Chemin invalide. Saisissez un chemin absolu de montage sans segments « . » ou « .. ».', 'error');
+      return;
+    }
+    state.fuseMountRoot = result.mountRoot;
+    $('#fuse-mount-root').value = result.mountRoot;
+    const path = updateFusePath();
+    if (result.persisted) {
+      setFuseFeedback(path ? 'Chemin enregistré uniquement dans le stockage local de ce navigateur. Le chemin du média est prêt à être copié.' : 'Chemin enregistré localement, mais le chemin relatif du média n’est pas valide.', path ? 'success' : 'error');
+    } else {
+      setFuseFeedback(path ? 'Stockage local indisponible; le chemin reste utilisé pour cette session seulement.' : 'Stockage local indisponible et chemin relatif du média invalide.', path ? 'info' : 'error');
+    }
+  }
+
+  async function copyFusePath() {
+    const path = updateFusePath();
+    if (!path) {
+      setFuseFeedback('Enregistrez un point de montage valide pour calculer le chemin local.', 'error');
+      return;
+    }
+    const output = $('#fuse-path-output');
+    const outputLabel = $('#fuse-path-output-label');
+    let clipboard = null;
+    try { clipboard = window.navigator && window.navigator.clipboard; } catch (error) { clipboard = null; }
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      try {
+        await clipboard.writeText(path);
+        output.hidden = true;
+        outputLabel.hidden = true;
+        setFuseFeedback('Chemin copié. Ouvrez-le manuellement dans VLC ou MPV sur le même appareil.', 'success');
+        return;
+      } catch (error) {
+        // Continue with the selectable text field when browser clipboard access is unavailable.
+      }
+    }
+    output.value = path;
+    output.hidden = false;
+    outputLabel.hidden = false;
+    output.focus();
+    output.select();
+    try { output.setSelectionRange(0, output.value.length); } catch (error) { /* selection is still best-effort */ }
+    setFuseFeedback('La copie automatique est indisponible. Le chemin est sélectionné; copiez-le manuellement, puis ouvrez-le dans VLC ou MPV.', 'info');
+  }
+
+  function hideCodecFallback() {
+    $('#codec-fallback').hidden = true;
+    $('#fuse-path-output').hidden = true;
+    $('#fuse-path-output-label').hidden = true;
+    $('#fuse-path-output').value = '';
+    $('#copy-fuse-path').disabled = true;
+    setFuseFeedback('');
+  }
+
+  function initializeFuseMountRoot() {
+    const result = window.MediaCenterFuse.loadMountRoot(localStorageForFuse());
+    state.fuseMountRoot = result.mountRoot;
+    $('#fuse-mount-root').value = result.mountRoot;
+    if (!result.available) state.fuseStorageNotice = 'Le stockage local est indisponible; le chemin ne pourra être conservé que pendant cette session.';
+    else if (result.invalidStored) state.fuseStorageNotice = 'Le chemin local enregistré était invalide et n’a pas été chargé.';
+  }
+
   function openPlayer(item) {
     if (!item) return;
     const path = mediaPath(item);
@@ -348,7 +603,7 @@
     other.hidden = true;
     other.load();
     player.hidden = false;
-    player.src = url;
+    hideCodecFallback();
     if (!isAudio) {
       (item.subtitles || []).forEach((subtitle, index) => {
         const subtitlePath = typeof subtitle === 'string' ? subtitle : subtitle.path || subtitle.file;
@@ -369,6 +624,7 @@
       const saved = state.progress.items && state.progress.items[key];
       if (saved && saved.positionSeconds > 0 && saved.durationSeconds && saved.positionSeconds < saved.durationSeconds - 5) player.currentTime = saved.positionSeconds;
       $('#player-message').hidden = true;
+      hideCodecFallback();
       try {
         const playResult = player.play();
         if (playResult && typeof playResult.catch === 'function') playResult.catch(() => {});
@@ -376,8 +632,14 @@
         console.info('Le navigateur attend une action de lecture explicite.', error);
       }
     };
-    player.onerror = () => showPlayerMessage('Ce navigateur ne peut pas lire ce format. Essayez un fichier MP4/H.264/AAC compatible ou l’application Peergos native.');
-    player.onplay = () => { $('#player-message').hidden = true; };
+    player.onerror = () => {
+      const errorCode = player.error ? player.error.code : null;
+      const details = window.MediaCenterPlayback.errorDetails(errorCode);
+      showPlayerMessage(details.message);
+      if (details.showFallback) showCodecFallback();
+      else hideCodecFallback();
+    };
+    player.onplay = () => { $('#player-message').hidden = true; hideCodecFallback(); };
     player.onpause = () => persistProgress(item, player);
     player.onended = () => persistProgress(item, player, true);
     player.ontimeupdate = () => {
@@ -389,6 +651,7 @@
     clearInterval(state.progressTimer);
     state.progressTimer = window.setInterval(() => persistProgress(item, player), 15000);
     setView('player');
+    player.src = url;
   }
 
   async function persistProgress(item, player, completed = false) {
@@ -500,6 +763,9 @@
     $('#detail-close').addEventListener('click', () => setView('home'));
     $('#detail-back').addEventListener('click', () => setView('home'));
     $('#player-back').addEventListener('click', () => state.selected ? setView('details') : setView('home'));
+    $('#fuse-mount-form').addEventListener('submit', saveFuseMountRoot);
+    $('#fuse-mount-root').addEventListener('input', handleFuseMountInput);
+    $('#copy-fuse-path').addEventListener('click', copyFusePath);
     $('#search-input').addEventListener('input', (event) => {
       if (state.activeView !== 'home') setView('home');
       openSearch(event.target.value);
@@ -523,6 +789,7 @@
   async function initialize() {
     setThemeAndLanguage();
     bindEvents();
+    initializeFuseMountRoot();
     const clientApi = window.PeergosClient;
     if (!clientApi || typeof clientApi.init !== 'function') {
       showStatus('API Peergos indisponible. Rechargez l’application ou vérifiez ses fichiers locaux.', 'error');
