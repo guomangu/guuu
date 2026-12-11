@@ -1,9 +1,9 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T17:31:56+01:00_
+_Dernière mise à jour : 2026-12-11T17:43:19+01:00_
 
-- [ ] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`PENDING` — 2026-12-11T17:31:56+01:00)
-  - Cartographier la spécification, confirmer les contrats Peergos utiles et produire une base de déploiement sûre et documentée. Ne pas lancer d’opérations DNS/S3 ou de déploiement externe sans domaine et identifiants provisionnés.
+- [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
+  - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
 - [ ] **Phase 2 — Inventaire et préparation des modules Peergos officiels** (`PENDING` — 2026-12-11T17:31:56+01:00)
   - Vérifier le dépôt officiel, les licences et la disponibilité des modules demandés; préparer seulement des modules compatibles et leurs instructions d’installation.
 - [ ] **Phase 3 — Peergos Media Center** (`PENDING` — 2026-12-11T17:31:56+01:00)
