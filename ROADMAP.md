@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T21:35:34+01:00_
+_Dernière mise à jour : 2026-12-11T21:37:19+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -24,3 +24,5 @@ _Dernière mise à jour : 2026-12-11T21:35:34+01:00_
   - Palette claire ajustée pour navigation, contrôles, textes secondaires et états, avec régression de contraste et benchmark. Validation main : P3 17/17, node --check phase3.test.cjs, git diff --check; worktrees propres. BrowserOS PASS sur guuu.fr en mobile/thème clair : Accueil/Films/Séries/Musique, noms accessibles et états visibles. Ratios mesurés : nav 6,97:1, Scanner 17,96:1, empty copy 5,75:1, erreur 8,48:1. L’arbre BrowserOS expose le rôle status sans son texte; annonce lecteur d’écran à vérifier. API grants 404; aucun scan/dossier/écriture Peergos, aucun accès au MKV.
 - [x] **Cycle 5 — Matrice fonctionnelle des huit apps** (`DONE` — 2026-12-11T21:35:34+01:00)
   - Matrice FUNCTIONAL_STATUS.md intégrée (8 apps, environ 57 boutons statiques, contrôles dynamiques, handlers/routes/stockages/tests et gaps). Priorités I/A/E enregistrées. Réexécution des suites courantes : P3 17/17, P4 25/25, P5 29/29; node --check et git diff --check OK. Audit confirmé : fallback codec Media Center absent, PDF EDIT_CHOSEN_FILE et signature clavier manquants, Agenda couleurs/catalogue optionnel absents, AAC Clip absent; autres contrôles documentés avec état runtime. Les QA_PHASE historiques ont des comptes obsolètes. Pas de parcours Peergos réel (preview grants 404), aucun test navigateur hors Media Center, MKV intact/non consulté.
+- [ ] **Cycle 6 — Prévisualisation multi-app et API de test isolée** (`PENDING` — 2026-12-11T21:37:19+01:00)
+  - La matrice montre que les sept apps complémentaires n'ont pas de route UI sur guuu.fr et que l'API Peergos renvoie 404. Pour tester tous les boutons sans données réelles, créer un preview server allowlisté avec chemin par app, mocks des routes Peergos documentées et état de test isolé hors dépôt. Évaluer I=10, A=10, E=4, S=25. BrowserOS utilisera uniquement guuu.fr et le même onglet. Aucun endpoint ni accès au MKV avant l'acceptation finale.
