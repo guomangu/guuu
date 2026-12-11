@@ -40,7 +40,8 @@ class SafePathTests(unittest.TestCase):
     def test_safe_name_removes_path_components_and_control_chars(self):
         name = ingest_media.safe_name("../Film/../Saison\n01")
         self.assertNotIn("/", name)
-        self.assertNotIn("..", name)
+        self.assertEqual(1, len(Path(name).parts))
+        self.assertNotIn(name, {".", ".."})
         self.assertNotIn("\n", name)
 
     def test_ensure_destination_keeps_result_under_explicit_root(self):
@@ -165,10 +166,11 @@ class FfmpegTests(unittest.TestCase):
                 ingest_media, "run_program", side_effect=run
             ):
                 strategy = ingest_media.transcode_video(Path("input.mkv"), output, ffmpeg="ffmpeg", ffprobe="ffprobe")
-            return strategy, calls, output
+            output_bytes = output.read_bytes()
+            return strategy, calls, output_bytes
 
     def test_h264_aac_remuxes_with_copy_and_faststart(self):
-        strategy, calls, output = self._run_transcode([
+        strategy, calls, output_bytes = self._run_transcode([
             {"codec_type": "video", "codec_name": "h264"},
             {"codec_type": "audio", "codec_name": "aac"},
         ])
@@ -177,7 +179,7 @@ class FfmpegTests(unittest.TestCase):
         self.assertIn("-c:v", argv)
         self.assertEqual(["-c:v", "copy", "-c:a", "copy"], argv[argv.index("-c:v"):argv.index("-movflags")])
         self.assertIn("+faststart", argv)
-        self.assertTrue(output.exists())
+        self.assertEqual(b"mock ffmpeg output", output_bytes)
 
     def test_h264_ac3_copies_video_and_converts_audio_to_aac_stereo(self):
         strategy, calls, _output = self._run_transcode([
