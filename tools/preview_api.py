@@ -55,6 +55,10 @@ DATA_DEFAULTS: dict[str, dict[str, Any]] = {
 PICKER_EXTENSIONS = {"pdf", "mp4", "mkv", "avi", "mov", "webm", "ics", "cbz", "zip"}
 PDF_FIXTURE_NAME = "preview-sample.pdf"
 PDF_FIXTURE_PATH = f"/folder/preview-readonly/{PDF_FIXTURE_NAME}"
+UNSUPPORTED_MEDIA_FIXTURE_NAME = "synthetic-unsupported-codec.mkv"
+UNSUPPORTED_MEDIA_FIXTURE = (
+    b"Guuu synthetic codec-error fixture. This is deliberately not media data.\n"
+)
 PREVIEW_GRANT = {
     "grantId": "preview-readonly",
     "path": "/Preview",
@@ -189,13 +193,18 @@ class PreviewState:
             return None
         if relative_path in {"", "/"}:
             return "application/json; charset=utf-8", json.dumps(
-                {"files": ["README.md", PDF_FIXTURE_NAME], "subFolders": []},
+                {
+                    "files": ["README.md", PDF_FIXTURE_NAME, UNSUPPORTED_MEDIA_FIXTURE_NAME],
+                    "subFolders": [],
+                },
                 ensure_ascii=False,
             ).encode("utf-8")
         if relative_path == "README.md":
             return "text/markdown; charset=utf-8", b"# Preview\n\nSynthetic read-only fixture.\n"
         if relative_path == PDF_FIXTURE_NAME:
             return "application/pdf", PDF_FIXTURE
+        if relative_path == UNSUPPORTED_MEDIA_FIXTURE_NAME:
+            return "application/octet-stream", UNSUPPORTED_MEDIA_FIXTURE
         return None
 
     def cleanup(self) -> None:
