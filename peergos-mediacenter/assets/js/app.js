@@ -633,6 +633,10 @@
       }
     };
     player.onerror = () => {
+      if (state.progressTimer !== null) {
+        window.clearInterval(state.progressTimer);
+        state.progressTimer = null;
+      }
       const errorCode = player.error ? player.error.code : null;
       const details = window.MediaCenterPlayback.errorDetails(errorCode);
       showPlayerMessage(details.message);
