@@ -1,7 +1,8 @@
 (function (root) {
   "use strict";
 
-  const API_ROOT = "/peergos-api/v0";
+  const configuredApiBase = typeof root.PEERGOS_API_BASE === "string" ? root.PEERGOS_API_BASE.trim() : "";
+  const API_ROOT = (configuredApiBase.replace(/\/+$/, "") || "/peergos-api/v0");
   const DATA_FILES = new Set(["catalog.json", "watch-progress.json"]);
 
   class PeergosApiError extends Error {

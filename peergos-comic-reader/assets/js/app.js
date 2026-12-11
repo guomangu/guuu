@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  const API = '/peergos-api/v0';
+  const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
+  const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const MAX_COMPRESSED = 150 * 1024 * 1024;
   const MAX_UNCOMPRESSED = 500 * 1024 * 1024;
   const MAX_PAGES = 2000;

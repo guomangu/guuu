@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   const $ = (selector) => document.querySelector(selector);
+  const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
+  const API_BASE = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const state = { files: [], activeIndex: -1, busy: false };
   const status = (message, kind = 'info') => {
     const node = $('#status'); node.textContent = message; node.dataset.kind = kind;
@@ -13,7 +15,7 @@
     return segments.map(encodeURIComponent).join('/');
   };
   async function pickPdf() {
-    const response = await fetch('/peergos-api/v0/file-picker?extension=pdf', { method: 'GET', headers: { Accept: 'application/json' } });
+    const response = await fetch(`${API_BASE}/file-picker?extension=pdf`, { method: 'GET', headers: { Accept: 'application/json' } });
     if (!response.ok) throw apiError(response);
     const selected = await response.json();
     if (!Array.isArray(selected)) throw new Error('Réponse inattendue du sélecteur Peergos.');
@@ -21,7 +23,7 @@
   }
   async function readPdf(path) {
     const safePath = safePickerPath(path);
-    const response = await fetch(`/peergos-api/v0/${safePath}`, { method: 'GET' });
+    const response = await fetch(`${API_BASE}/${safePath}`, { method: 'GET' });
     if (!response.ok) throw apiError(response);
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (!bytes.length || bytes.length > 200 * 1024 * 1024) throw new Error('Ce PDF est vide ou dépasse la limite de 200 Mio pour le traitement en mémoire.');
@@ -34,7 +36,7 @@
     return name.slice(0, 120);
   }
   async function exportPdf(bytes, filename = safeName()) {
-    const response = await fetch(`/peergos-api/v0/save/${encodeURIComponent(filename)}`, {
+    const response = await fetch(`${API_BASE}/save/${encodeURIComponent(filename)}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: bytes
     });
     if (!response.ok) throw apiError(response);
