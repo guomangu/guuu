@@ -27,7 +27,7 @@ ni de lancer ou tester une application desktop.
 
 ## Tests automatisés
 
-Commandes exécutées dans le worktree tests après synchronisation à `8e9caa4` :
+Commandes exécutées sur main `b4d6600` :
 
 | Commande | Résultat |
 |---|---|
@@ -54,10 +54,10 @@ par `https://api.guuu.fr`.
 
 | Parcours | Résultat observé |
 |---|---|
-| Scan de lecture seule au chargement | Le grant preview ne présentait qu'un média vidéo synthétique non pris en charge. Aucun dossier réel ni scan Peergos n'a été utilisé. |
+| Scan en lecture seule | Après un clic explicite sur Scanner, le grant preview a exposé un seul média vidéo synthétique non pris en charge. Aucun dossier réel ni scan Peergos n'a été utilisé. |
 | Lecture et erreur codec | Cliquer Lire a affiché le contrôle vidéo natif en échec, le titre « Ce format n’est pas pris en charge par le navigateur » et le panneau FUSE associé au code 4. |
-| Racine FUSE et chemin | `/mnt/guuu-cycle9` a été accepté et enregistré localement. Le chemin composé affiché était `/mnt/guuu-cycle9/Preview/synthetic-unsupported-codec.mkv`. |
-| Copie | L'interface a annoncé : « Chemin copié. Ouvrez-le manuellement dans VLC ou MPV sur le même appareil. » Le contenu du presse-papiers n'a pas été relu. |
+| Racine FUSE et chemin | `/mnt/guuu-cycle9` a été accepté et enregistré localement. Le chemin composé attendu était `/mnt/guuu-cycle9/Preview/synthetic-unsupported-codec.mkv`; le champ de sortie est resté masqué après la copie. |
+| Copie | Seul le message a été observé : « Chemin copié. Ouvrez-le manuellement dans VLC ou MPV sur le même appareil. » Le contenu du presse-papiers n'a pas été relu. |
 | Chemin invalide | `/mnt/../etc` a produit l'erreur de validation et désactivé Copier. |
 | Console | `BrowserOS read(format="console")` : 0 erreur, 0 avertissement. |
 
@@ -66,15 +66,16 @@ n'a donc pas été déclenché dans BrowserOS, mais P3 le couvre par inspection 
 régression ciblée. Les codes réseau 2 et décodage 3 sont couverts par les tests
 du helper, sans fixture ni injection UI distincte.
 
-Le scan initial a créé uniquement `catalog.json` dans l'état temporaire. Après
+Le clic Scanner a créé uniquement `catalog.json` dans l'état temporaire. Après
 la revue, la clé localStorage de test a été supprimée, `/tmp/guuu-preview-api`
 a été recréé et l'API redémarrée; un GET `catalog.json` a rendu `items: []` et
 l'état final contenait zéro fichier. Les listeners laissés actifs étaient
 8888 PID `711709` et 3333 PID `851825`.
 
-Le seul clic effectué était Lire sur le média synthétique. Aucun dossier n'a
-été choisi et aucune écriture n'a été faite dans Peergos réel. Le fichier MKV
-utilisateur n'a pas été ouvert, lu, copié, transféré ni routé.
+Le parcours a couvert le scan, les détails/la lecture, l'enregistrement de la
+racine, la copie et le chemin invalide. Aucun picker n'a été ouvert et aucune
+écriture n'a été faite dans Peergos réel. Le fichier MKV utilisateur n'a pas
+été ouvert, lu, copié, transféré ni routé.
 
 ## Limites et validation finale reportée
 
