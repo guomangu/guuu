@@ -22,8 +22,10 @@ verify custom route prefixing, CORS origin derivation, rejection of the old
 prefix, and route-specific preflight behavior.
 
 All configuration tests use temporary synthetic dotenv files or the checked-in
-`.env.example`. The workspace `.env` was not opened, read, displayed, or
-committed. No MKV or other user media was accessed. Tests use loopback and
+`.env.example`. The orchestrator read the local `.env` only in a script to
+validate the eight non-secret preview settings and key uniqueness; it did not
+print any values. Workers did not inspect the file, which remains ignored and
+untracked. No MKV or other user media was accessed. Tests use loopback and
 temporary state only; no live Peergos service is contacted.
 
 ## Validation
@@ -54,9 +56,7 @@ Checks executed on this branch:
 | In-memory Python compile of `tests/preview/test_preview_*.py` | PASS, 3 files |
 | `git diff --check` | PASS |
 
-The main worktree's local `.env` migration was reported by the orchestrator;
-this worker did not open or inspect that file. Its contents are not included
-here. The Compose check parses the checked-in YAML only and does not resolve
+The Compose check parses the checked-in YAML only and does not resolve
 environment substitutions or start containers.
 
 ## BrowserOS Neo review
