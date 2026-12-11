@@ -28,8 +28,11 @@
 
   function grantRecord(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const requiredFields = ["grantId", "write", "persist", "granted", "stale"];
+    if (!requiredFields.every((field) => Object.prototype.hasOwnProperty.call(value, field))) return null;
     if (typeof value.grantId !== "string" || !value.grantId.trim() || value.grantId === "." || value.grantId === "..") return null;
-    if (typeof value.stale !== "boolean") return null;
+    if (typeof value.write !== "boolean" || typeof value.persist !== "boolean" || typeof value.stale !== "boolean") return null;
+    if (typeof value.granted !== "number" || !Number.isFinite(value.granted) || value.granted < 0) return null;
     return {
       grantId: value.grantId,
       path: typeof value.path === "string" ? value.path : "",
