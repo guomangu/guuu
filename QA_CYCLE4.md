@@ -37,9 +37,11 @@ La régression confirme aussi que le bouton Scanner porte la classe contrôlée,
 ## Exécutions
 
 - `node --test peergos-mediacenter/tests/phase3.test.cjs` — réussi : 17 tests, 0 échec. La sortie inclut les rapports ci-dessus.
-- `git diff --check` — réussi, aucune erreur d’espacement.
+- `node --check peergos-mediacenter/tests/phase3.test.cjs` — réussi.
+- `git diff --check 8679d2b..HEAD` — réussi, aucune erreur d’espacement.
 
 ## Revue exploratoire et limites
 
-- BrowserOS sur `https://guuu.fr` : **EN ATTENTE** du mini-orchestrateur QA; aucun résultat visuel n’est revendiqué ici.
-- L’API Peergos `/peergos-api/v0/grants/` renvoie 404 dans la prévisualisation. Aucun accès Peergos réel, choix de dossier, scan ni écriture n’a été effectué.
+- BrowserOS sur l’onglet existant `https://guuu.fr` : **PASSÉE** sur une vue compacte de 632 × 871 px en thème clair. Les captures montrent la navigation, la recherche, les contrôles du bandeau, les liens d’action, les textes vides et la bannière d’erreur. Le parcours Accueil → Films → Séries → Musique → Accueil a réussi; l’arbre expose les noms Accueil, Films, Séries, Musique, « Rechercher un média », « Scanner la bibliothèque média », « Choisir un dossier média » et « Voir les films/séries/la musique ». Les textes vides et le message d’erreur sont visibles dans la capture et l’extraction de page. Les couleurs calculées depuis la page en thème clair confirment notamment 6,99:1 pour la navigation inactive, 17,96:1 pour le libellé Scanner, 5,75:1 pour le texte vide et 8,48:1 pour l’erreur.
+- Le bandeau d’erreur est visible, expose `role="status"` et `aria-live="polite"`; l’arbre BrowserOS affiche toutefois un nœud `status` sans son texte, alors que la capture et l’extraction de page montrent le message. L’annonce réelle par un lecteur d’écran reste à vérifier.
+- L’API Peergos `/peergos-api/v0/grants/` renvoie 404 dans la prévisualisation. Cette erreur empêche de déclencher en situation réelle les états de succès et de chargement; leurs styles sont couverts par la régression statique. Aucun bouton Scanner ou Choisir un dossier n’a été activé; aucun scan, accès Peergos réel ni écriture n’a été effectué.
