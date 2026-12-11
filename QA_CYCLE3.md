@@ -23,12 +23,15 @@ La priorisation du cycle est I=8, A=10, E=1, score S=80. L’effort est estimé 
 ## Vérifications automatisées
 
 - node --test peergos-mediacenter/tests/phase3.test.cjs : 16/16 tests réussis, y compris le calcul du contraste à partir des tokens CSS sur fond blanc.
-- git diff --check : réussi dans le worktree worker_tests.
+- node --check peergos-mediacenter/assets/js/*.js : réussi sur main.
+- git diff --check c38895a..HEAD : réussi sur main.
 - Aucun build ou linter CSS n’est déclaré par le projet.
 
 ## Revue BrowserOS
 
-**EN ATTENTE** — le mini-orchestrateur doit recharger et vérifier la page mobile existante sur https://guuu.fr, dans le thème clair, après l’intégration sur main.
+**PASSÉE** — revue réalisée après intégration dans la page existante `https://guuu.fr` (aucun onglet supplémentaire ni accès par IP). Le thème calculé est `light` par défaut, au viewport mobile 569×871. La capture confirme le titre clair sur le panneau sombre. Un fond Hero blanc a ensuite été appliqué temporairement dans le DOM : le titre, les petites métadonnées et le synopsis restent lisibles; le compteur reste sur son chip sombre. Capture visuelle conservée dans la session BrowserOS. Après ce contrôle, la page a été rechargée et le test visuel temporaire retiré.
+
+Les parcours « Films », « Séries », « Musique » et une recherche locale ont été vérifiés dans la même page. Aucun bouton Scanner ou Choisir un dossier n’a été activé.
 
 ## Limites d’exécution
 
