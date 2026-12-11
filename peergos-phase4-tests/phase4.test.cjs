@@ -157,16 +157,39 @@ test('PDF Studio pins its local UMD bundle and records the matching registry int
 
 test('Peergos integrations use the documented picker, selected-path, app-data, and save routes', () => {
   const pdf = read('peergos-pdf-studio/assets/js/app.js');
-  assert.match(pdf, /\/peergos-api\/v0\/file-picker\?extension=pdf/);
-  assert.match(pdf, /\/peergos-api\/v0\/\$\{safePath\}/);
-  assert.match(pdf, /\/peergos-api\/v0\/save\//);
+  assert.match(pdf, /\$\{API_BASE\}\/file-picker\?extension=pdf/);
+  assert.match(pdf, /\$\{API_BASE\}\/\$\{safePath\}/);
+  assert.match(pdf, /\$\{API_BASE\}\/save\//);
   assert.match(pdf, /200 \* 1024 \* 1024/, 'PDF memory limit is surfaced in code');
 
   const kanban = read('peergos-kanban/assets/js/app.js');
-  assert.match(kanban, /\/peergos-api\/v0\/data\/boards\.json/);
-  assert.match(kanban, /\/peergos-api\/v0\/save\//);
-  assert.match(kanban, /\/peergos-api\/v0\/\' \+ segments/);
+  assert.match(kanban, /\$\{API_BASE\}\/data\/boards\.json/);
+  assert.match(kanban, /\$\{API_BASE\}\/save\//);
+  assert.match(kanban, /API_BASE \+ '\/' \+ segments/);
   assert.match(kanban, /part==='\.\.'|part === '\.\.'/);
+});
+
+test('all eight app clients normalize the injected API base and preserve same-origin fallback routes', () => {
+  const clients = {
+    'peergos-mediacenter': ['assets/js/peergos-client.js', 'API_ROOT', 'API_ROOT + "/grants/"'],
+    'peergos-pdf-studio': ['assets/js/app.js', 'API_BASE', '${API_BASE}/file-picker?extension=pdf'],
+    'peergos-kanban': ['assets/js/app.js', 'API_BASE', '${API_BASE}/data/boards.json'],
+    'peergos-clip-studio': ['assets/js/app.js', 'API_BASE', '${API_BASE}/file-picker?extension=mp4,mkv,avi,mov,webm'],
+    'peergos-calendar-view': ['assets/js/app.js', 'API_BASE', '${API_BASE}/data/calendar.json'],
+    'peergos-podcaster': ['assets/js/app.js', 'API', '${API}/data/audiobooks-state.json'],
+    'peergos-comic-reader': ['assets/js/app.js', 'API', '${API}/data/comics-progress.json'],
+    'peergos-wiki': ['assets/js/app.js', 'API', '${API}/grants/'],
+  };
+
+  for (const [app, [relativePath, apiVariable, route]] of Object.entries(clients)) {
+    const source = read(`${app}/${relativePath}`);
+    assert.match(source, /PEERGOS_API_BASE/, `${app} reads the injected setting`);
+    assert.match(source, /\.trim\(\)/, `${app} trims the configured base`);
+    assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\//, `${app} removes trailing slashes`);
+    assert.match(source, /\|\|\s*['"]\/peergos-api\/v0['"]/, `${app} keeps the same-origin fallback`);
+    assert.ok(source.includes(apiVariable), `${app} declares its API base variable`);
+    assert.ok(source.includes(route), `${app} constructs a documented route from the API base`);
+  }
 });
 
 test('Kanban new-file placeholder is empty and the app validates persisted board shapes', () => {
@@ -190,7 +213,7 @@ test('Podcaster exposes required audio controls and saves private progress/bookm
   assert.match(source, /currentTime\s*\+\s*30/);
   assert.match(source, /playbackRate\s*=\s*Number/);
   assert.match(source, /saved\.bookmarks\.push/);
-  assert.match(source, /const API = '\/peergos-api\/v0'/);
+  assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\/, ''\) \|\| '\/peergos-api\/v0'/);
   assert.match(source, /\$\{API\}\/grants\//);
   assert.match(source, /\$\{API\}\/folders\?persist=true/);
   assert.match(source, /\$\{API\}\/folder\//);
@@ -203,7 +226,7 @@ test('Wiki renders Markdown as text nodes and uses only documented file/grant/sa
   assert.match(source, /node\.textContent\s*=\s*heading\[2\]/);
   assert.match(source, /item\.textContent\s*=\s*bullet\[1\]/);
   assert.doesNotMatch(source, /\.innerHTML\s*=/);
-  assert.match(source, /const API = '\/peergos-api\/v0'/);
+  assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\/, ''\) \|\| '\/peergos-api\/v0'/);
   assert.match(source, /\$\{API\}\/grants\//);
   assert.match(source, /const query = write \? '\?persist=true&write=true' : '\?persist=true'/);
   assert.match(source, /\$\{API\}\/folders\$\{query\}/);
@@ -233,7 +256,7 @@ test('Comic Reader local JSZip is pinned, licensed and passes an archive roundtr
 
 test('Comic Reader supports safe picker/context paths, persistence, natural sorting and view modes', () => {
   const source = read('peergos-comic-reader/assets/js/app.js');
-  assert.match(source, /const API = '\/peergos-api\/v0'/);
+  assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\/, ''\) \|\| '\/peergos-api\/v0'/);
   assert.match(source, /\$\{API\}\/file-picker\?extension=cbz%2Czip/);
   assert.match(source, /\$\{API\}\/data\/comics-progress\.json/);
   assert.match(source, /localeCompare\(b\.name, undefined, \{ numeric: true/);
@@ -280,9 +303,9 @@ test('Calendar keeps vendor assets local, pins hashes and licenses, and uses no 
   assert.match(notices, /MIT/);
   assert.match(notices, /MPL-2\.0/);
   const source = read(`${app}/assets/js/app.js`);
-  assert.match(source, /\/peergos-api\/v0\/data\/calendar\.json/);
-  assert.match(source, /\/peergos-api\/v0\/file-picker\?extension=ics/);
-  assert.match(source, /\/peergos-api\/v0\/save\/calendar\.ics/);
+  assert.match(source, /\$\{API_BASE\}\/data\/calendar\.json/);
+  assert.match(source, /\$\{API_BASE\}\/file-picker\?extension=ics/);
+  assert.match(source, /\$\{API_BASE\}\/save\/calendar\.ics/);
   assert.doesNotMatch(source, /\/peergos-api\/v0\/[^'"`]*caldav/i);
   assert.match(source, /new window\.FullCalendar\.Calendar/);
   assert.match(source, /function parseICS\(text\)/);
@@ -587,6 +610,6 @@ test('Clip Studio pins the local single-thread FFmpeg assets, provenance, licens
   assert.match(source, /operation === 'audio-mp3'/);
   assert.match(source, /ffmpeg\.exec\(args\)/);
   assert.match(source, /ffmpeg\.readFile\(outputName\)/);
-  assert.match(source, /\/peergos-api\/v0\/save\//);
+  assert.match(source, /\$\{API_BASE\}\/save\//);
   assert.match(notices, /workers same-origin/);
 });
