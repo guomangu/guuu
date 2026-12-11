@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T22:24:48+01:00_
+_Dernière mise à jour : 2026-12-11T22:25:58+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -26,3 +26,5 @@ _Dernière mise à jour : 2026-12-11T22:24:48+01:00_
   - Matrice FUNCTIONAL_STATUS.md intégrée (8 apps, environ 57 boutons statiques, contrôles dynamiques, handlers/routes/stockages/tests et gaps). Priorités I/A/E enregistrées. Réexécution des suites courantes : P3 17/17, P4 25/25, P5 29/29; node --check et git diff --check OK. Audit confirmé : fallback codec Media Center absent, PDF EDIT_CHOSEN_FILE et signature clavier manquants, Agenda couleurs/catalogue optionnel absents, AAC Clip absent; autres contrôles documentés avec état runtime. Les QA_PHASE historiques ont des comptes obsolètes. Pas de parcours Peergos réel (preview grants 404), aucun test navigateur hors Media Center, MKV intact/non consulté.
 - [x] **Cycle 6 — Prévisualisation multi-app et API de test isolée** (`DONE` — 2026-12-11T22:24:48+01:00)
   - Intégrés les serveurs allowlistés UI (10.8.0.4:8888) et API simulée (10.8.0.4:3333), les huit clients configurables (même origine Peergos par défaut), la configuration preview centralisée dans .env.example et le .env local ignoré. Validation main : P3 17/17, P4 26/26, P5 29/29, preview 27/27, node --check 20 JS/CJS, syntaxe Python et git diff --check PASS; main et worktrees propres. BrowserOS via guuu.fr/api.guuu.fr : 8 routes 200, zéro console error, Agenda UI→PUT/GET API 200, données synthétiques réinitialisées. Les deux listeners restent actifs. Limites : mock only, pickers vides, parcours fichiers/médias et Peergos réel non validés; MKV intact et réservé à la validation finale.
+- [ ] **Cycle 7 — PDF Studio accessible et vérifiable de bout en bout** (`PENDING` — 2026-12-11T22:25:58+01:00)
+  - Écart prioritaire du cahier des charges : ajouter EDIT_CHOSEN_FILE au manifeste PDF et une alternative de signature utilisable au clavier sans retirer le dessin manuscrit. Étendre uniquement le mock preview avec une fixture PDF synthétique multi-pages et la lecture/sauvegarde isolée; valider dans BrowserOS les contrôles PDF (ajout, fusion, export, extraction, suppression, rotation, signature saisie/dessin, effacement) et les permissions, sans MKV ni stockage Peergos réel. I=9, A=10, E=3, S=30.
