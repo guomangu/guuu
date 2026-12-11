@@ -1,11 +1,11 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T17:44:48+01:00_
+_Dernière mise à jour : 2026-12-11T18:01:41+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
-- [ ] **Phase 2 — Inventaire et préparation des modules Peergos officiels** (`IN_PROGRESS` — 2026-12-11T17:44:48+01:00)
-  - Audit en cours du dépôt officiel Peergos/example-apps : présence réelle des 15 modules listés, contrats de manifests et licences; préparer un inventaire vérifiable et des instructions sans importer de code incompatible ou sans licence claire.
+- [x] **Phase 2 — Inventaire et préparation des modules Peergos officiels** (`DONE` — 2026-12-11T18:01:41+01:00)
+  - Inventaire documentaire vérifié contre le commit amont Peergos/example-apps 0fb0ac3a99b6ab96c78ecc55f5df5923d242c65a : 14 dossiers correspondants et jsdosbox absent comme app. Contrats Peergos, permissions, licences disponibles et manifests des 14 dossiers documentés. QA statique intégrée; git diff --check 2c3c9d3..HEAD passe. Aucun code copié ni module installé. Limites explicites : audit complet des bundles/dépendances et CSP/réseau non réalisé; essais runtime sur instance Peergos non exécutés.
 - [ ] **Phase 3 — Peergos Media Center** (`PENDING` — 2026-12-11T17:31:56+01:00)
   - Construire la Custom App principale : manifeste, accès aux dossiers accordés, index catalogue, recherche, vues média, lecture et reprise, sans appels CDN.
 - [ ] **Phase 4 — Applications complémentaires Workspace et média** (`PENDING` — 2026-12-11T17:31:56+01:00)
