@@ -1,0 +1,91 @@
+# Ingesting local media
+
+`ingest-media.py` prepares a local media library for the Peergos Media Center. It runs on the user's workstation, reads the source file, and writes a new organized copy under a destination directory that the user selects. It does not publish, deploy, or synchronize files to Peergos.
+
+## Requirements
+
+- Python 3 (the CLI is implemented with the Python standard library; there are no Python package dependencies).
+- `ffmpeg` and `ffprobe` installed locally and available on `PATH` for video conversion, stream inspection, and subtitle extraction. The script does not install these tools.
+- A TMDb API key only when retrieving film or TV metadata and artwork. Set `TMDB_API_KEY` in the current shell or in a private environment manager. Do not put a real key in this repository, a command line argument, a checked-in `.env` file, or logs. For metadata-only runs without TMDb, use `--no-tmdb`.
+
+Check that the local media tools are installed before starting:
+
+```sh
+python3 --version
+ffmpeg -version
+ffprobe -version
+```
+
+## Examples
+
+Choose an output path that is separate from the source library and that you own. The examples below use `/srv/media-staging`; replace it with a directory on your computer. The final CLI accepts an explicit `--output-dir` and refuses to replace existing destinations.
+
+Prepare a film with TMDb metadata and artwork:
+
+```sh
+# Load TMDB_API_KEY from a private environment manager before running this command.
+python3 ingest-media.py video \
+  --input '/path/to/source.mkv' \
+  --output-dir '/srv/media-staging' \
+  --kind movie \
+  --title 'Inception' \
+  --year 2010 \
+  --language fr-FR
+```
+
+Do not paste a real key into shell history. Use a private environment manager or prompt-based secret store to populate `TMDB_API_KEY` for the process.
+
+Prepare one TV episode:
+
+```sh
+python3 ingest-media.py video \
+  --input '/path/to/episode.mkv' \
+  --output-dir '/srv/media-staging' \
+  --kind tv \
+  --title 'Severance' \
+  --season 1 \
+  --episode 1 \
+  --language fr-FR
+```
+
+Stage an audiobook without querying TMDb:
+
+```sh
+python3 ingest-media.py stage \
+  --input '/path/to/book.m4b' \
+  --output-dir '/srv/media-staging' \
+  --category audiobooks \
+  --title 'Example audiobook' \
+  --artist 'Example author' \
+  --year 2024
+```
+
+Inspect the command's help output in the checked-out project before scripting it; it lists the accepted categories and flags for the installed revision.
+
+## Safe workflow
+
+1. Keep the original media in its existing library and make sure there is enough free space for a second copy and any temporary conversion output.
+2. Select an explicit output directory. Review the generated paths and metadata before using the files elsewhere.
+3. If a destination already exists, stop and choose another output directory or resolve it manually. The CLI must not overwrite an existing item or delete/alter the source.
+4. For Peergos, first confirm a local Peergos mount is available and that the destination is the intended directory. Run ingestion to a staging directory, review the result, then copy/synchronize the completed files yourself using your normal Peergos client. The CLI does not know Peergos mount paths, does not call Peergos APIs, and does not trigger a sync or publication.
+5. Keep `TMDB_API_KEY` private. The CLI sends it to the official TMDb API in an authorization header when TMDb lookup is enabled; it must not print or persist the key. Disable the lookup with `--no-tmdb` when no metadata service is needed.
+
+## Video handling
+
+The tool uses `ffprobe` to inspect stream codecs, then selects the supported ffmpeg operation: remux H.264/AAC without re-encoding, copy supported H.264 video while converting AC3/EAC3/DTS audio to AAC, or convert HEVC/AV1 video to H.264 with AAC audio. MP4 output uses `-movflags +faststart`; SRT subtitle streams can be exported as WebVTT. These operations need the relevant codecs to be present in the local ffmpeg build. Unsupported or malformed input should fail with an error and leave source files untouched.
+
+Audio, audiobooks, and comics are staged as local copies with metadata; they are not transcoded by this video workflow. The tool does not upload content or contact Peergos.
+
+## TMDb attribution and API use
+
+TMDb requires applications using its API or images to identify TMDb as the source, display the notice “This product uses the TMDB API but is not endorsed or certified by TMDB.” in an About/Credits section, and use an approved, unmodified TMDB logo. See the [official TMDb API FAQ](https://developer.themoviedb.org/docs/faq) and [image URL documentation](https://developer.themoviedb.org/docs/image-basics). This guide records the required notice; a production-facing Credits/About surface must also include an approved logo before distributing or presenting the tool as an application using TMDb.
+
+TMDb API access and image downloads require internet access and an accepted TMDb API key. Unit tests use mocked responses; they do not prove live API availability, image rights for a specific use, or a successful lookup. Review TMDb's current terms and your use case before redistributing generated artwork or metadata.
+
+## Runtime limitations
+
+The pipeline is a local preparation tool. Conversion time, supported codecs, file permissions, available disk space, and mount behavior depend on the workstation. Tests use synthetic inputs and mocked `ffmpeg`, `ffprobe`, and HTTP; no real media, live TMDb request, Peergos mount, or sync is part of the automated validation.
+
+## Credits
+
+This product uses the TMDB API but is not endorsed or certified by TMDB. TMDB attribution in an application must include an approved, unmodified TMDB logo as required by the [official FAQ](https://developer.themoviedb.org/docs/faq).
