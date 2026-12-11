@@ -6,6 +6,7 @@ import http.client
 import importlib.util
 import inspect
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -145,14 +146,20 @@ class PreviewApiTests(unittest.TestCase):
     def test_folder_listing_and_file_picker_are_synthetic_and_allowlisted(self):
         status, _headers, listing = self.json_request("GET", f"{API_PREFIX}/folder/preview-readonly/")
         self.assertEqual(200, status)
-        self.assertEqual({"files": ["README.md"], "subFolders": []}, listing)
+        self.assertEqual({"files": ["README.md", "preview-sample.pdf"], "subFolders": []}, listing)
         status, _headers, content = request(
             self.server, "GET", f"{API_PREFIX}/folder/preview-readonly/README.md"
         )
         self.assertEqual(200, status)
         self.assertIn(b"Synthetic read-only fixture", content)
 
-        for extension in ("pdf", "ics", "cbz%2Czip", "mp4,mkv,avi,mov,webm"):
+        status, _headers, selected_pdf = self.json_request(
+            "GET", f"{API_PREFIX}/file-picker?extension=pdf"
+        )
+        self.assertEqual(200, status)
+        self.assertEqual([f"{API_PREFIX}/folder/preview-readonly/preview-sample.pdf"], selected_pdf)
+
+        for extension in ("ics", "cbz%2Czip", "mp4,mkv,avi,mov,webm"):
             with self.subTest(extension=extension):
                 status, _headers, selected = self.json_request(
                     "GET", f"{API_PREFIX}/file-picker?extension={extension}"
@@ -162,6 +169,42 @@ class PreviewApiTests(unittest.TestCase):
 
         status, _headers, _listing = self.json_request("GET", f"{API_PREFIX}/folder/other-grant/")
         self.assertIn(status, (400, 403, 404))
+
+    def test_pdf_fixture_can_be_read_and_saved_only_inside_preview_scope(self):
+        selected = f"{API_PREFIX}/folder/preview-readonly/preview-sample.pdf"
+        status, response_headers, pdf_bytes = request(self.server, "GET", selected)
+        self.assertEqual(200, status)
+        self.assertEqual("application/pdf", response_headers.get("content-type", "").split(";")[0])
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1.4"))
+        self.assertTrue(pdf_bytes.rstrip().endswith(b"%%EOF"))
+        self.assertEqual(2, len(re.findall(rb"/Type /Page\b", pdf_bytes)))
+
+        for out_of_scope in (
+            f"{API_PREFIX}/folder/other-grant/preview-sample.pdf",
+            f"{API_PREFIX}/folder/preview-readonly/private.pdf",
+            f"{API_PREFIX}/folder/preview-readonly/%2e%2e/catalog.json",
+        ):
+            with self.subTest(path=out_of_scope):
+                status, _headers, _body = request(self.server, "GET", out_of_scope)
+                self.assertIn(status, (400, 404))
+
+        filename = "edited-preview-sample.pdf"
+        status, response_headers, body = request(
+            self.server,
+            "PUT",
+            f"{API_PREFIX}/save/{filename}",
+            body=pdf_bytes,
+            headers={
+                "Origin": ALLOWED_ORIGIN,
+                "Content-Type": "application/pdf",
+            },
+        )
+        self.assertEqual(200, status)
+        self.assertEqual("application/json", response_headers.get("content-type", "").split(";")[0])
+        self.assertEqual({"saved": True, "name": filename}, json.loads(body))
+        saved_path = self.state_dir / "saves" / filename
+        self.assertEqual(pdf_bytes, saved_path.read_bytes())
+        self.assertTrue(saved_path.resolve().is_relative_to(self.state_dir.resolve()))
 
     def test_all_six_private_data_routes_return_isolated_deterministic_json(self):
         fixtures = {
@@ -307,7 +350,7 @@ class PreviewApiTests(unittest.TestCase):
                     body=content,
                     headers={"Origin": ALLOWED_ORIGIN, "Content-Type": "application/octet-stream"},
                 )
-                self.assertEqual(201, status)
+                self.assertEqual(200, status)
                 self.assertEqual("application/json", response_headers.get("content-type", "").split(";")[0])
                 self.assertEqual({"saved": True, "name": filename}, json.loads(body))
                 self.assertEqual(content, (self.state_dir / "saves" / filename).read_bytes())

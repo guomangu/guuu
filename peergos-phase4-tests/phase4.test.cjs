@@ -20,6 +20,35 @@ function manifestFor(appName) {
   return JSON.parse(read(`${appName}/peergos-app.json`));
 }
 
+function htmlTagById(html, tagName, id) {
+  const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`<${tagName}\\b(?=[^>]*\\bid=["']${escapedId}["'])[^>]*>`, 'i').exec(html);
+  return match ? match[0] : null;
+}
+
+function htmlAttribute(tag, name) {
+  if (!tag) return null;
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`\\b${escapedName}=["']([^"']*)["']`, 'i').exec(tag);
+  return match ? match[1] : null;
+}
+
+function labelTextFor(html, id) {
+  const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`<label\\b(?=[^>]*\\bfor=["']${escapedId}["'])[^>]*>([\\s\\S]*?)<\\/label>`, 'i').exec(html);
+  return match ? match[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : null;
+}
+
+function buttonAccessibleName(html, id) {
+  const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`<button\\b(?=[^>]*\\bid=["']${escapedId}["'])[^>]*>([\\s\\S]*?)<\\/button>`, 'i').exec(html);
+  if (!match) return null;
+  const tag = match[0].slice(0, match[0].indexOf('>') + 1);
+  const ariaLabel = htmlAttribute(tag, 'aria-label');
+  const visibleText = match[1].replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
+  return { name: ariaLabel || visibleText, tag };
+}
+
 function calendarAppSource() {
   const agendaSourcePath = process.env.GUUU_CALENDAR_APP_SOURCE || path.join(repoRoot, 'peergos-calendar-view/assets/js/app.js');
   return fs.readFileSync(agendaSourcePath, 'utf8');
@@ -69,7 +98,7 @@ test('all integrated manifests satisfy Peergos field limits and scoped permissio
     assert.equal(manifest.launchable, true, `${appName}: launchable`);
   }
 
-  assert.deepEqual(manifestFor('peergos-pdf-studio').permissions, ['READ_CHOSEN_FOLDER']);
+  assert.deepEqual([...manifestFor('peergos-pdf-studio').permissions].sort(), ['EDIT_CHOSEN_FILE', 'READ_CHOSEN_FOLDER']);
   const kanban = manifestFor('peergos-kanban');
   assert.deepEqual([...kanban.permissions].sort(), ['EDIT_CHOSEN_FILE', 'STORE_APP_DATA']);
   assert.deepEqual(kanban.newFileExtensions, [{ extension: 'kanban', name: 'Tableau Kanban' }]);
@@ -143,16 +172,97 @@ test('PDF Studio pins its local UMD bundle and records the matching registry int
   input.addPage([400, 500]);
   const inputBytes = await input.save();
   const source = await pdfLib.PDFDocument.load(inputBytes);
+  const extracted = await pdfLib.PDFDocument.create();
+  const selectedPage = await extracted.copyPages(source, [1]);
+  selectedPage.forEach((page) => extracted.addPage(page));
+  assert.equal(extracted.getPageCount(), 1, 'a page range can be copied into an extract document');
+
   const merged = await pdfLib.PDFDocument.create();
   const copied = await merged.copyPages(source, [0, 1]);
   copied.forEach((page) => merged.addPage(page));
   assert.equal(merged.getPageCount(), 2);
   merged.removePage(0);
   merged.getPage(0).setRotation(pdfLib.degrees(90));
+  const font = await merged.embedFont(pdfLib.StandardFonts.Helvetica);
+  merged.getPage(0).drawText('Synthetic text signature', {
+    x: 24, y: 24, size: 12, font, color: pdfLib.rgb(0.1, 0.1, 0.1),
+  });
   const saved = await merged.save();
   const reloaded = await pdfLib.PDFDocument.load(saved);
   assert.equal(reloaded.getPageCount(), 1);
   assert.equal(reloaded.getPage(0).getRotation().angle, 90);
+});
+
+test('PDF Studio edit permission, controls, text signature and PDF operations are accessible and wired', () => {
+  const manifest = manifestFor('peergos-pdf-studio');
+  assert.deepEqual([...manifest.permissions].sort(), ['EDIT_CHOSEN_FILE', 'READ_CHOSEN_FOLDER']);
+
+  const html = read('peergos-pdf-studio/assets/index.html');
+  const namedButtons = {
+    'add-pdf': 'Ajouter un PDF',
+    merge: 'Fusionner les PDF',
+    'save-active': 'Exporter le PDF actif',
+    extract: 'Extraire la plage',
+    'delete-page': 'Supprimer la page de',
+    'rotate-page': 'Appliquer à la page',
+    'clear-signature': 'Effacer',
+    'apply-signature': 'Insérer la signature',
+    'apply-text-signature': 'Insérer la signature textuelle',
+  };
+  for (const [id, expectedName] of Object.entries(namedButtons)) {
+    const control = buttonAccessibleName(html, id);
+    assert.ok(control, `missing button #${id}`);
+    assert.equal(htmlAttribute(control.tag, 'type'), 'button', `${id} is a button`);
+    assert.ok(control.name.includes(expectedName), `${id} has accessible name '${control.name}'`);
+  }
+
+  for (const [id, expectedLabel] of Object.entries({
+    'output-name': 'Nom du fichier exporté',
+    'from-page': 'De la page',
+    'to-page': 'À la page',
+    'rotation-angle': 'Rotation',
+    'signature-page': 'Page',
+    'signature-text': 'Signature textuelle',
+  })) {
+    const tagName = id === 'rotation-angle' ? 'select' : 'input';
+    assert.ok(htmlTagById(html, tagName, id), `missing #${id}`);
+    assert.ok(labelTextFor(html, id)?.includes(expectedLabel), `#${id} must have associated label '${expectedLabel}'`);
+  }
+
+  const signatureText = htmlTagById(html, 'input', 'signature-text');
+  assert.equal(htmlAttribute(signatureText, 'maxlength'), '120', 'text signature input is bounded');
+  const describedBy = (htmlAttribute(signatureText, 'aria-describedby') || '').split(/\s+/).filter(Boolean);
+  assert.ok(describedBy.includes('signature-text-error'), 'text input references its live validation message');
+  for (const descriptionId of describedBy) {
+    assert.ok(htmlTagById(html, '[a-z][a-z0-9-]*', descriptionId) || new RegExp(`\\bid=["']${descriptionId}["']`, 'i').test(html),
+      `aria-describedby target #${descriptionId} exists`);
+  }
+  assert.ok(/id=["']signature-text-error["'][^>]*(?:role=["']alert["']|aria-live=)/i.test(html),
+    'text signature validation remains announced to assistive technology');
+  const canvas = htmlTagById(html, 'canvas', 'signature');
+  assert.equal(htmlAttribute(canvas, 'aria-label'), 'Zone de signature manuscrite');
+
+  const source = read('peergos-pdf-studio/assets/js/app.js');
+  for (const operation of [
+    /async function mergePdfs\(/,
+    /copyPages\(/,
+    /pdf\.removePage\(/,
+    /page\.setRotation\(/,
+    /pdf\.embedPng\(/,
+    /page\.drawImage\(/,
+    /function insertTextSignature\(pdf,\s*pageNumber,\s*text\)/,
+    /pdf\.embedFont\(PDFLib\.StandardFonts\.Helvetica\)/,
+    /page\.drawText\(text,/,
+  ]) assert.match(source, operation);
+  assert.match(source, /editActive\('extract'\)/);
+  assert.match(source, /editActive\('delete'\)/);
+  assert.match(source, /editActive\('rotate'\)/);
+  assert.match(source, /editActive\('sign'\)/);
+  assert.match(source, /editActive\('sign-text'\)/);
+  assert.match(source, /clear-signature[\s\S]*?clearRect/);
+  assert.match(source, /select\.textContent = file\.name/);
+  assert.match(source, /select\.title = 'Définir comme PDF actif'/);
+  assert.match(source, /remove\.setAttribute\('aria-label', `Retirer \$\{file\.name\}`\)/);
 });
 
 test('Peergos integrations use the documented picker, selected-path, app-data, and save routes', () => {
