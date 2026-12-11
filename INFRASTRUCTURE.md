@@ -38,6 +38,15 @@ valeur par défaut n’est fournie. Ne pas démarrer le service tant que les
 valeurs obligatoires sont vides ou que les options Peergos n’ont pas été
 confirmées pour l’image sélectionnée.
 
+Le Compose transmet les identifiants S3 à Peergos sous forme d’arguments de
+commande. Des administrateurs ayant accès au moteur Docker peuvent donc les
+voir dans les métadonnées du conteneur (`docker inspect`) ou dans les arguments
+du processus. `.env` empêche leur inclusion accidentelle dans Git, mais ne les
+masque pas à ces utilisateurs. Restreindre l’accès à l’hôte et au socket/runtime
+Docker, ainsi que l’accès aux journaux et outils d’inspection. Une méthode de
+transmission moins exposée ne doit être adoptée qu’après vérification de sa
+prise en charge par la version Peergos retenue.
+
 Le fichier `.gitignore` exclut `.env` ainsi que les répertoires d’état. Vérifier
 `git status --ignored` avant chaque commit et ne jamais ajouter un fichier
 d’environnement réel, un secret, ni les données persistantes au dépôt.
