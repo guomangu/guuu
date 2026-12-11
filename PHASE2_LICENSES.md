@@ -1,14 +1,20 @@
 # Phase 2 — Audit des licences des modules Peergos
 
+## Périmètre et date de consultation
+
+Revue documentaire effectuée le **11 décembre 2026**. L’inventaire des noms et des liens d’applications Peergos s’appuie sur le README de `Peergos/example-apps` épinglé au commit [`0fb0ac3a99b6ab96c78ecc55f5df5923d242c65a`](https://github.com/Peergos/example-apps/blob/0fb0ac3a99b6ab96c78ecc55f5df5923d242c65a/README.md), identifié aussi dans `PHASE2_MANIFESTS.md`. Les dépôts amont cités dans le tableau sont consultés comme sources d’indications de licence; sauf lien explicitement épinglé à un commit, leurs pages de branche sont **mobiles** et ne constituent pas une photographie reproductible d’un commit précis.
+
+« Non établie » signifie que cette revue n’a pas identifié de licence applicable à l’artefact concerné dans les sources indiquées; ce n’est pas une affirmation juridique sur tous les fichiers ou tous les commits. Les statuts de bibliothèques amont ne couvrent pas automatiquement l’adaptation Peergos ni les fichiers vendored.
+
 ## Conclusion
 
-La présence d'un dépôt public ou d'une entrée dans `Peergos/example-apps` ne donne pas, à elle seule, une autorisation de recopier son code. Au moment de cet audit, la page du dépôt officiel n'affiche pas de fichier `LICENSE` à sa racine; aucune licence générale ne peut donc être attribuée à tous les fichiers hébergés dans ce dépôt. Les licences d'un éventuel projet amont ne couvrent pas automatiquement l'adaptation Peergos maintenue dans `example-apps`.
+La présence d'un dépôt public ou d'une entrée dans `Peergos/example-apps` ne donne pas, à elle seule, une autorisation de recopier son code. Dans la version inspectée, aucune licence générale du code des applications Peergos n’est établie par le README/catalogue; aucune licence d’une bibliothèque amont ne peut donc être attribuée par défaut au wrapper ou à l’adaptation Peergos.
 
 En conséquence, aucun code n'est copié ou embarqué par cette phase. Pour préparer l'installation d'une application, partir de la version Peergos publiée dans son dépôt et examiner son manifeste, ses fichiers d'app, ses ressources tierces et notices au commit choisi. Pour réutiliser une bibliothèque upstream, épingler une version et conserver sa licence et ses notices avec le bundle. Les mentions « MIT » ci-dessous ne valent que pour le projet indiqué, sous réserve de ses dépendances et ressources embarquées.
 
 ## Inventaire des 15 entrées de la spécification
 
-| Module demandé | Source indiquée par `example-apps` / spécification | Licence vérifiable de la source | Décision prudente et réserves |
+| Module demandé | Source indiquée par le README Peergos épinglé ou par la spécification | Indication de licence de la source amont (pas du wrapper Peergos) | Décision et réserves |
 |---|---|---|---|
 | VLC.js | [Krowemoh/vlc.js](https://github.com/Krowemoh/vlc.js) | Licence du dépôt/app non établie dans les sources consultées. VideoLAN documente VLC sous GPL-2.0 et distingue les composants distribués; cela ne suffit pas à établir la licence de ce port WASM ni de tous ses binaires. | Ne pas embarquer avant identification du commit et audit des notices du port, libVLC et binaires WASM. Le support de formats/performance en navigateur reste également à vérifier. |
 | Audio Player | [liriliri/luna](https://github.com/liriliri/luna), composant `audio-player` | Le `package.json` du dépôt indique MIT; le README du composant décrit un lecteur UI et un exemple de chargement jsDelivr. | Réutilisation du package seulement après audit de ses dépendances et production d'un bundle local. Le manifeste/permission de l'application Peergos elle-même reste à vérifier. |
@@ -28,7 +34,8 @@ En conséquence, aucun code n'est copié ou embarqué par cette phase. Pour pré
 
 ## Références de validation
 
-- [Dépôt officiel Peergos/example-apps](https://github.com/Peergos/example-apps): catalogue, références upstream et instructions d'installation. Le dépôt recommande de vérifier permissions et associations de fichiers avant installation. La page consultée ne montre pas de `LICENSE` général à la racine.
+- [README de Peergos/example-apps au commit audité](https://github.com/Peergos/example-apps/blob/0fb0ac3a99b6ab96c78ecc55f5df5923d242c65a/README.md): catalogue, références amont, claims du projet et instructions d'installation. Il demande de vérifier les associations et permissions. Ce README ne constitue pas une licence générale des wrappers.
+- Les liens upstream du tableau identifient les projets auxquels le README attribue une app ou une dépendance; ils ne prouvent pas que le dossier Peergos embarque exactement ce code ou cette version. Les licences de tout contenu effectivement distribué restent à auditer à partir d’un commit/tag précis et de ses avis.
 - [Documentation officielle des Custom Apps Peergos](https://book.peergos.org/features/apps.html): manifeste obligatoire, permissions, API et rappel de confiance/isolation. Elle précise que la CSP ne bloque pas encore les connexions WebRTC dans les navigateurs cités; les apps doivent donc être examinées avant installation.
 - [VLC — informations de licence VideoLAN](https://www.videolan.org/legal.html): information générale sur les licences VLC, à distinguer du statut exact du port WASM référencé.
 - [tldraw v1](https://github.com/tldraw/tldraw-v1) et [licence actuelle du SDK tldraw](https://github.com/tldraw/tldraw/blob/main/apps/docs/content/community/license.mdx): deux régimes différents, ne pas les confondre.
@@ -37,4 +44,4 @@ En conséquence, aucun code n'est copié ou embarqué par cette phase. Pour pré
 
 ## Limites de cet audit
 
-Audit documentaire des déclarations disponibles sur les pages officielles consultées; aucun artefact n'a été téléchargé ou inspecté, et aucune analyse de dépendances/transitives, de notices distribuées, de binaires WASM, de brevets, de marques ou d'avis juridique n'a été menée. Les licences doivent être revalidées sur un commit/version précis avant toute copie ou diffusion. Pour les composants sans licence claire ou avec une divergence, demander une clarification au titulaire ou choisir une alternative dont le périmètre et les notices sont vérifiables.
+Audit documentaire des déclarations disponibles sur les pages officielles consultées; aucun dépôt upstream ni artefact n'a été téléchargé ou inspecté dans le cadre de ce document, et aucune analyse de dépendances/transitives, de notices distribuées, de binaires WASM, de brevets, de marques ou d'avis juridique n'a été menée. À l’exception du README Peergos épinglé ci-dessus, les pages upstream du tableau sont consultées sur des branches mobiles. Avant toute copie ou diffusion, consigner le commit/tag exact, examiner les fichiers réellement repris et recalculer la liste des composants et notices. Pour les composants sans licence claire ou avec une divergence, demander une clarification au titulaire ou choisir une alternative dont le périmètre et les notices sont vérifiables.
