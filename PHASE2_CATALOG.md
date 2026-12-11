@@ -28,6 +28,12 @@ Contrôle du README et de la liste des dossiers visibles à la racine de `Peergo
 
 La phrase « 15 modules existants » est trop affirmative. Quatorze noms ont un dossier correspondant dans l’index de la branche consultée; le quinzième, `jsdosbox`, n’apparaît que comme référence de jeu dans le README. Même pour les dossiers présents, la présence du répertoire ne démontre ni les permissions annoncées, ni la compatibilité des dépendances avec la CSP, ni les comportements fonctionnels avancés. Avant d’ajouter une app à `/Apps/`, inspecter son `peergos-app.json`, ses fichiers et ses dépendances, puis contrôler la licence de l’app et de chaque dépendance vendored. Ne pas traiter les affirmations de la table de la spécification comme un inventaire officiel validé.
 
+## Procédure d’installation officielle (non exécutée)
+
+Le README de `Peergos/example-apps` décrit cette procédure manuelle : prendre/télécharger le dossier de l’application depuis le dépôt, téléverser ce dossier dans le Drive Peergos, puis ouvrir le menu contextuel du fichier `peergos-app.json` et choisir **Install App**. Avant de confirmer dans l’interface, examiner les associations de fichiers et les permissions demandées par le manifeste. Cette procédure est une instruction d’installation pour un usage futur, pas une autorisation de copier ou redistribuer le code.
+
+Aucune application n’est retenue ni préparée pour installation à ce jalon : la licence du wrapper et de l’adaptation Peergos dans `example-apps` n’est pas établie par une licence générale visible du dépôt. Réévaluer chaque candidat après vérification de sa licence et revue de confiance de tous ses fichiers et dépendances. La documentation Peergos précise que sa CSP ne bloque pas encore les connexions WebRTC dans les navigateurs; auditer le code de l’app et n’installer que du code de confiance.
+
 ## Sources primaires
 
 - [Dépôt officiel Peergos/example-apps — branche main, dossiers racine et README](https://github.com/Peergos/example-apps)
