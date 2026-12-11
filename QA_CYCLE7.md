@@ -30,8 +30,8 @@ BrowserOS review: **PASS**, performed in the single existing tab at `https://guu
 | Add a PDF twice | Four GETs total (two picker and two fixture reads), all HTTP 200 through `api.guuu.fr` |
 | Merge, export active, extract, delete page, rotate, add text signature, add drawn signature | Seven PUT saves, all HTTP 200; `pdfinfo` confirmed output counts: merged 4 pages, active export 2, extraction 2, deletion 1, rotation 1, text signature 1, drawn signature 1 |
 | Draw then insert and clear signature | Canvas stroke inserted; after clear, `dataset.drawn` was absent |
-| Reload after preview-state reset and add the fixture again | Picker and fixture GETs HTTP 200; no PUT and no saved output in the fresh canonical `/tmp/guuu-preview-api` state |
-| Visual/console review | Screenshot captured; no browser console errors reported |
+| Reload after preview-state reset and add the fixture again | After purging the state and restarting the API with `PREVIEW_API_STATE_DIR=/tmp/guuu-preview-api`, picker and fixture GETs returned HTTP 200; no PUT or saved file appeared |
+| Visual/console review | Screenshot captured; `BrowserOS read(format="console")` showed 0 errors and 0 warnings |
 
 The delete action completed and its independent verification showed one remaining page plus a successful HTTP 200 PUT. The intermediate automation wrapper reported an error after the click; the page count and save response confirm deletion succeeded.
 
