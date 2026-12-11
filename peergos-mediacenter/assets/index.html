@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <meta name="description" content="Bibliothèque multimédia personnelle dans Peergos">
+    <title>Media Center — Peergos</title>
+    <link rel="stylesheet" href="css/app.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Aller au contenu</a>
+    <header class="topbar">
+      <a class="brand" href="#home" aria-label="Media Center, accueil">
+        <span class="brand-mark" aria-hidden="true">P</span>
+        <span>MEDIA<span class="brand-light">CENTER</span></span>
+      </a>
+      <nav class="primary-nav" aria-label="Bibliothèque">
+        <button class="nav-link is-active" type="button" data-view="home">Accueil</button>
+        <button class="nav-link" type="button" data-view="movie">Films</button>
+        <button class="nav-link" type="button" data-view="series">Séries</button>
+        <button class="nav-link" type="button" data-view="music">Musique</button>
+      </nav>
+      <div class="top-actions">
+        <label class="search-box" for="search-input">
+          <span aria-hidden="true">⌕</span>
+          <input id="search-input" type="search" placeholder="Rechercher un titre…" autocomplete="off">
+          <kbd>/</kbd>
+        </label>
+        <button id="scan-button" class="button button-quiet" type="button">
+          <span aria-hidden="true">↻</span><span class="button-label">Scanner</span>
+        </button>
+        <button id="grant-button" class="avatar-button" type="button" aria-label="Choisir un dossier média" title="Choisir un dossier média">＋</button>
+      </div>
+    </header>
+
+    <main id="main" class="page-shell">
+      <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+      <section id="home-view" class="view is-visible" aria-labelledby="page-title">
+        <h1 id="page-title" class="sr-only">Votre bibliothèque</h1>
+        <section id="hero" class="hero" aria-label="À découvrir">
+          <div class="hero-shade"></div>
+          <div class="hero-content">
+            <p class="eyebrow"><span class="eyebrow-dot"></span> À DÉCOUVRIR</p>
+            <h2 id="hero-title">Votre prochaine histoire commence ici.</h2>
+            <p id="hero-meta" class="hero-meta">Ajoutez un dossier pour parcourir vos médias.</p>
+            <p id="hero-overview" class="hero-overview">Votre bibliothèque reste privée dans Peergos. Choisissez un dossier pour commencer.</p>
+            <div class="hero-actions">
+              <button id="hero-play" class="button button-primary" type="button" disabled><span aria-hidden="true">▶</span> Lire</button>
+              <button id="hero-details" class="button button-glass" type="button" disabled>Plus d’infos</button>
+            </div>
+          </div>
+          <div class="hero-count"><span id="library-count">0</span> TITRES</div>
+        </section>
+
+        <section id="continue-section" class="content-section" aria-labelledby="continue-title" hidden>
+          <div class="section-heading"><div><p class="eyebrow">VOTRE HISTOIRE</p><h2 id="continue-title">Reprendre la lecture</h2></div><button class="text-button" type="button" data-view="home">Tout voir <span aria-hidden="true">→</span></button></div>
+          <div id="continue-row" class="media-row progress-row"></div>
+        </section>
+        <section class="content-section" aria-labelledby="recent-title">
+          <div class="section-heading"><div><p class="eyebrow">FRAÎCHEMENT AJOUTÉS</p><h2 id="recent-title">Derniers films</h2></div><button class="text-button" type="button" data-view="movie">Voir les films <span aria-hidden="true">→</span></button></div>
+          <div id="recent-row" class="media-row"></div>
+          <p id="recent-empty" class="empty-copy">Aucun film indexé. Choisissez un dossier média puis lancez un scan.</p>
+        </section>
+        <section class="content-section" aria-labelledby="series-title">
+          <div class="section-heading"><div><p class="eyebrow">À SUIVRE</p><h2 id="series-title">Séries</h2></div><button class="text-button" type="button" data-view="series">Voir les séries <span aria-hidden="true">→</span></button></div>
+          <div id="series-row" class="media-row"></div>
+          <p id="series-empty" class="empty-copy">Les séries apparaîtront ici après l’indexation.</p>
+        </section>
+        <section class="content-section" aria-labelledby="music-title">
+          <div class="section-heading"><div><p class="eyebrow">À ÉCOUTER</p><h2 id="music-title">Musique</h2></div><button class="text-button" type="button" data-view="music">Voir la musique <span aria-hidden="true">→</span></button></div>
+          <div id="music-row" class="media-row music-row"></div>
+          <p id="music-empty" class="empty-copy">Vos albums et morceaux apparaîtront ici.</p>
+        </section>
+        <section id="search-results-section" class="content-section" aria-labelledby="search-title" hidden>
+          <div class="section-heading"><div><p class="eyebrow">RÉSULTATS</p><h2 id="search-title">Recherche</h2></div></div>
+          <div id="search-results" class="media-grid"></div>
+          <p id="search-empty" class="empty-copy" hidden>Aucun résultat pour cette recherche.</p>
+        </section>
+      </section>
+
+      <section id="library-view" class="view" aria-labelledby="library-title" hidden>
+        <div class="library-heading"><div><p id="library-eyebrow" class="eyebrow">BIBLIOTHÈQUE</p><h1 id="library-title">Films</h1><p id="library-description" class="muted-copy">Parcourez les médias de vos dossiers accordés.</p></div><div class="filter-pills" role="group" aria-label="Trier les médias"><button class="filter-pill is-active" data-sort="recent" type="button">Récents</button><button class="filter-pill" data-sort="title" type="button">Titre</button></div></div>
+        <div id="library-grid" class="media-grid"></div>
+        <p id="library-empty" class="empty-copy">Aucun titre dans cette catégorie. Scannez un dossier média pour actualiser.</p>
+      </section>
+
+      <section id="details-view" class="view details-view" aria-labelledby="detail-title" hidden>
+        <button id="detail-back" class="back-button" type="button"><span aria-hidden="true">←</span> Retour à la bibliothèque</button>
+        <div id="detail-backdrop" class="detail-backdrop"></div>
+        <div class="detail-layout">
+          <div class="detail-poster-wrap"><img id="detail-poster" class="detail-poster" alt="" hidden><div id="detail-poster-fallback" class="poster-fallback large" aria-hidden="true">✦</div></div>
+          <div class="detail-copy">
+            <p id="detail-type" class="eyebrow">FILM</p><h1 id="detail-title">Titre</h1><p id="detail-meta" class="detail-meta"></p>
+            <div id="detail-tags" class="tag-list"></div><p id="detail-overview" class="detail-overview"></p>
+            <p id="detail-cast" class="detail-cast"></p>
+            <div class="detail-actions"><button id="detail-play" class="button button-primary" type="button">▶ Lire</button><button id="detail-close" class="button button-glass" type="button">Fermer</button></div>
+            <div id="episode-list" class="episode-list" hidden></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="player-view" class="view player-view" aria-labelledby="player-title" hidden>
+        <button id="player-back" class="back-button" type="button"><span aria-hidden="true">←</span> Retour aux détails</button>
+        <div class="player-heading"><div><p id="player-type" class="eyebrow">LECTURE EN COURS</p><h1 id="player-title">Titre</h1><p id="player-subtitle" class="muted-copy"></p></div><span class="privacy-label"><span class="privacy-dot"></span> Lecture depuis Peergos</span></div>
+        <div id="player-stage" class="player-stage">
+          <video id="video-player" controls playsinline preload="metadata" hidden></video>
+          <audio id="audio-player" controls preload="metadata" hidden></audio>
+          <div id="player-message" class="player-message" role="status">Préparation de la lecture…</div>
+        </div>
+        <p class="player-note">La lecture dépend du format accepté par ce navigateur. Les fichiers non pris en charge restent accessibles depuis votre client Peergos.</p>
+      </section>
+    </main>
+    <footer class="footer"><span>Vos médias restent dans votre espace Peergos.</span><span id="grant-summary">Aucun dossier accordé</span></footer>
+
+    <script src="js/peergos-client.js" defer></script>
+    <script src="js/scanner.js" defer></script>
+    <script src="js/app.js" defer></script>
+  </body>
+</html>
