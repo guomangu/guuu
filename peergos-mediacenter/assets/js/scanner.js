@@ -1,0 +1,199 @@
+(function (root) {
+  "use strict";
+
+  const VIDEO = new Set(["mp4", "webm", "mkv", "mov", "avi", "m4v"]);
+  const AUDIO = new Set(["mp3", "flac", "ogg", "m4a", "aac", "wav", "opus", "m4b"]);
+  const MAX_DEPTH = 12;
+  const MAX_DIRECTORIES = 5000;
+  const MAX_ITEMS = 10000;
+
+  function extension(filename) {
+    const dot = filename.lastIndexOf(".");
+    return dot < 0 ? "" : filename.slice(dot + 1).toLowerCase();
+  }
+
+  function joinPath(parent, child) {
+    return parent ? parent + "/" + child : child;
+  }
+
+  function titleFromFilename(filename) {
+    return filename.replace(/\.[^.]+$/, "").replace(/[._]+/g, " ").trim() || filename;
+  }
+
+  function cleanText(value, fallback) {
+    return typeof value === "string" && value.trim() ? value.trim() : (fallback || "");
+  }
+
+  function normalizedMetadata(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const type = ["movie", "series", "episode", "music"].includes(raw.type) ? raw.type : "";
+    return {
+      type,
+      title: cleanText(raw.title),
+      year: Number.isFinite(Number(raw.year)) && raw.year !== "" ? Number(raw.year) : null,
+      overview: cleanText(raw.overview),
+      genres: Array.isArray(raw.genres) ? raw.genres.filter((item) => typeof item === "string").slice(0, 30) : [],
+      rating: Number.isFinite(Number(raw.rating)) && raw.rating !== "" ? Number(raw.rating) : null,
+      durationMinutes: Number.isFinite(Number(raw.durationMinutes)) && raw.durationMinutes !== "" ? Number(raw.durationMinutes) : null,
+      cast: Array.isArray(raw.cast) ? raw.cast.filter((item) => typeof item === "string").slice(0, 50) : [],
+      videoFile: cleanText(raw.videoFile),
+      subtitles: Array.isArray(raw.subtitles) ? raw.subtitles.filter((item) => item && typeof item === "object" && typeof item.file === "string") : [],
+    };
+  }
+
+  function subtitleEntries(files, metadata, folderPath) {
+    const byName = new Map(files.filter((file) => extension(file) === "vtt").map((file) => [file.toLowerCase(), file]));
+    const declared = metadata.subtitles.map((entry) => {
+      const path = entry.file;
+      const name = path.split("/").pop();
+      const actual = byName.get(name.toLowerCase());
+      if (!actual) return null;
+      return {
+        lang: cleanText(entry.lang, "und"),
+        label: cleanText(entry.label, cleanText(entry.lang, "Sous-titres")),
+        path: joinPath(folderPath, actual),
+      };
+    }).filter(Boolean);
+    if (declared.length) return declared;
+    return files.filter((file) => extension(file) === "vtt").map((file) => ({
+      lang: file.match(/(?:^|[_-])([a-z]{2,3})(?:[_-]|\.)/i)?.[1]?.toLowerCase() || "und",
+      label: titleFromFilename(file),
+      path: joinPath(folderPath, file),
+    }));
+  }
+
+  function makeRecord(grantId, path, mediaFile, kind, meta, files) {
+    const mediaPath = joinPath(path, mediaFile);
+    const safeTitle = cleanText(meta.title, titleFromFilename(mediaFile));
+    const record = {
+      id: grantId + ":" + mediaPath,
+      title: safeTitle,
+      type: kind,
+      year: meta.year,
+      overview: meta.overview,
+      genres: meta.genres,
+      rating: meta.rating,
+      durationMinutes: meta.durationMinutes,
+      cast: meta.cast,
+      grantId,
+      relativePath: mediaPath,
+      folderPath: path,
+      mediaPath,
+      posterPath: files.find((file) => /^poster\.(jpg|jpeg|png|webp)$/i.test(file)) ? joinPath(path, files.find((file) => /^poster\.(jpg|jpeg|png|webp)$/i.test(file))) : "",
+      backdropPath: files.find((file) => /^backdrop\.(jpg|jpeg|png|webp)$/i.test(file)) ? joinPath(path, files.find((file) => /^backdrop\.(jpg|jpeg|png|webp)$/i.test(file))) : "",
+      videoFile: kind === "music" ? "" : mediaFile,
+      subtitles: kind === "music" ? [] : subtitleEntries(files, meta, path),
+      children: [],
+    };
+    return record;
+  }
+
+  async function readMetadata(client, grantId, path, files) {
+    if (!files.includes("metadata.json")) return {};
+    try {
+      return normalizedMetadata(JSON.parse(await client.readFile(grantId, joinPath(path, "metadata.json"))));
+    } catch (error) {
+      // Bad or unavailable metadata should not make otherwise readable media disappear.
+      return {};
+    }
+  }
+
+  async function scan(client, grants) {
+    if (!client || typeof client.listFolder !== "function" || typeof client.readFile !== "function") {
+      throw new TypeError("Scanner requires a Peergos client with folder and file reads");
+    }
+    if (!Array.isArray(grants)) throw new TypeError("Scanner grants must be an array");
+    const validGrants = grants.filter((grant) => grant && typeof grant.grantId === "string" && grant.grantId && grant.stale !== true);
+    if (!validGrants.length) return [];
+
+    let directoryCount = 0;
+    let itemCount = 0;
+    const records = [];
+    const visited = new Set();
+
+    async function walk(grant, folderPath, depth) {
+      if (depth > MAX_DEPTH || directoryCount >= MAX_DIRECTORIES || itemCount >= MAX_ITEMS) return [];
+      const key = grant.grantId + "\u0000" + folderPath;
+      if (visited.has(key)) return [];
+      visited.add(key);
+      directoryCount += 1;
+
+      let listing;
+      try {
+        listing = await client.listFolder(grant.grantId, folderPath);
+      } catch (error) {
+        // A stale/revoked grant or inaccessible folder is isolated to that branch.
+        return [];
+      }
+      const files = listing.files;
+      const metadata = await readMetadata(client, grant.grantId, folderPath, files);
+      const mediaFiles = files.filter((file) => VIDEO.has(extension(file)) || AUDIO.has(extension(file)));
+      const videoFiles = mediaFiles.filter((file) => VIDEO.has(extension(file)));
+      const audioFiles = mediaFiles.filter((file) => AUDIO.has(extension(file)));
+      const current = [];
+
+      if (metadata.type === "series") {
+        const series = {
+          id: grant.grantId + ":" + (folderPath || "root"),
+          title: cleanText(metadata.title, folderPath.split("/").pop() || "Séries"),
+          type: "series",
+          year: metadata.year,
+          overview: metadata.overview,
+          genres: metadata.genres,
+          rating: metadata.rating,
+          durationMinutes: metadata.durationMinutes,
+          cast: metadata.cast,
+          grantId: grant.grantId,
+          relativePath: folderPath,
+          folderPath,
+          mediaPath: "",
+          posterPath: files.some((f) => /^poster\.(jpg|jpeg|png|webp)$/i.test(f)) ? joinPath(folderPath, files.find((f) => /^poster\.(jpg|jpeg|png|webp)$/i.test(f))) : "",
+          backdropPath: files.some((f) => /^backdrop\.(jpg|jpeg|png|webp)$/i.test(f)) ? joinPath(folderPath, files.find((f) => /^backdrop\.(jpg|jpeg|png|webp)$/i.test(f))) : "",
+          videoFile: "",
+          subtitles: [],
+          children: [],
+        };
+        for (const subfolder of listing.subFolders) {
+          const descendants = await walk(grant, joinPath(folderPath, subfolder), depth + 1);
+          series.children.push(...descendants);
+        }
+        series.children = series.children.filter((item) => item.type === "episode" || item.type === "movie");
+        current.push(series);
+      } else {
+        let selectedVideo = "";
+        if (metadata.videoFile) selectedVideo = videoFiles.find((file) => file === metadata.videoFile) || "";
+        if (metadata.type === "movie" || metadata.type === "episode") {
+          selectedVideo = selectedVideo || videoFiles[0] || "";
+          if (selectedVideo) {
+            current.push(makeRecord(grant.grantId, folderPath, selectedVideo, metadata.type, metadata, files));
+            itemCount += 1;
+          }
+        } else {
+          for (const file of videoFiles) {
+            current.push(makeRecord(grant.grantId, folderPath, file, "movie", metadata, files));
+            itemCount += 1;
+            if (itemCount >= MAX_ITEMS) break;
+          }
+        }
+        for (const file of audioFiles) {
+          current.push(makeRecord(grant.grantId, folderPath, file, "music", metadata, files));
+          itemCount += 1;
+          if (itemCount >= MAX_ITEMS) break;
+        }
+        for (const subfolder of listing.subFolders) {
+          const descendants = await walk(grant, joinPath(folderPath, subfolder), depth + 1);
+          current.push(...descendants);
+        }
+      }
+      return current;
+    }
+
+    for (const grant of validGrants) {
+      records.push(...await walk(grant, "", 0));
+      if (itemCount >= MAX_ITEMS || directoryCount >= MAX_DIRECTORIES) break;
+    }
+    return records.slice(0, MAX_ITEMS);
+  }
+
+  root.MediaScanner = Object.freeze({ scan });
+})(window);
