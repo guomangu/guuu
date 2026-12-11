@@ -124,7 +124,7 @@ test('client constructs file URLs only from a grant id and a safe relative path'
 test('scanner recurses only through approved grants and returns normalized media', async () => {
   const responses = new Map([
     ['/peergos-api/v0/folder/grant-1/', { files: [], subFolders: ['Films'] }],
-    ['/peergos-api/v0/folder/grant-1/Films/', { files: ['Example (2020).mp4', 'metadata.json', 'sub_fr.vtt'], subFolders: [] }],
+    ['/peergos-api/v0/folder/grant-1/Films', { files: ['Example (2020).mp4', 'metadata.json', 'sub_fr.vtt'], subFolders: [] }],
     ['/peergos-api/v0/folder/grant-1/Films/metadata.json', { type: 'movie', title: 'Example', year: 2020, subtitles: [{ lang: 'fr', file: 'sub_fr.vtt' }] }],
   ]);
   const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
