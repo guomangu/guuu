@@ -23,6 +23,16 @@ The API tests bind to loopback with ephemeral ports and use temporary state. No 
 
 ## BrowserOS and limits
 
-The full BrowserOS flow is coordinated by the QA mini-orchestrator and is not claimed by this worker report. It should verify repeated PDF selection, merge/export, extract, delete, rotation, handwritten signature, text signature, clear, and HTTP 200 save responses in the browser.
+BrowserOS review: **PASS**, performed in the single existing tab at `https://guuu.fr/apps/pdf-studio/` (page 13). The API base was `https://api.guuu.fr/peergos-api/v0`.
 
-The API is a synthetic mock with one read-only fixture grant and an in-memory generated two-page PDF. Save tests write only into disposable temporary state; they do not prove Peergos permissions or external writes. PDF picker integration is limited to this fixture; other file pickers remain empty. No scan or media playback is exercised. The user MKV was not accessed or read.
+| Browser action | Evidence |
+| --- | --- |
+| Add a PDF twice | Four GETs total (two picker and two fixture reads), all HTTP 200 through `api.guuu.fr` |
+| Merge, export active, extract, delete page, rotate, add text signature, add drawn signature | Seven PUT saves, all HTTP 200; `pdfinfo` confirmed output counts: merged 4 pages, active export 2, extraction 2, deletion 1, rotation 1, text signature 1, drawn signature 1 |
+| Draw then insert and clear signature | Canvas stroke inserted; after clear, `dataset.drawn` was absent |
+| Reload after preview-state reset and add the fixture again | Picker and fixture GETs HTTP 200; no PUT and no saved output in the fresh canonical `/tmp/guuu-preview-api` state |
+| Visual/console review | Screenshot captured; no browser console errors reported |
+
+The delete action completed and its independent verification showed one remaining page plus a successful HTTP 200 PUT. The intermediate automation wrapper reported an error after the click; the page count and save response confirm deletion succeeded.
+
+The API is a synthetic mock with one read-only fixture grant and an in-memory generated two-page PDF. The observed save requests were PUT only; no GET save route was tested. Saves write only into disposable preview state and do not prove Peergos permissions or external writes. PDF picker integration is limited to this fixture; other file pickers remain empty. No scan or media playback is exercised. The user MKV was not accessed or read.
