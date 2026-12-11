@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Comics — Peergos</title>
+    <link rel="stylesheet" href="css/app.css">
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div><p class="eyebrow">PEERGOS · LECTURE PRIVÉE</p><h1>Comics &amp; Manga</h1></div>
+        <div class="actions"><button id="open-archive" class="button" type="button">Ouvrir une archive</button><button id="save-progress" class="button secondary" type="button" disabled>Enregistrer la page</button></div>
+      </header>
+      <p id="status" class="status" role="status" aria-live="polite">Choisissez un fichier CBZ ou ZIP contenant des images.</p>
+      <section class="reader card">
+        <div class="book-heading"><div><h2 id="book-title">Aucune archive ouverte</h2><p id="page-count" class="muted">—</p></div><div class="toolbar">
+          <label for="mode">Affichage</label><select id="mode" class="field"><option value="single">Page simple</option><option value="double">Double-page</option><option value="vertical">Défilement continu</option></select>
+          <label for="direction">Sens</label><select id="direction" class="field"><option value="ltr">Gauche à droite</option><option value="rtl">Droite à gauche</option></select>
+        </div></div>
+        <div class="navigation"><button id="previous" class="button secondary" type="button" disabled>← Précédent</button><span id="page-indicator" aria-live="polite">0 / 0</span><button id="next" class="button secondary" type="button" disabled>Suivant →</button></div>
+        <div id="reader-stage" class="reader-stage" aria-label="Planches de l’archive"></div>
+        <p class="hint">Les archives sont ouvertes et décompressées dans ce navigateur. Limite de sécurité : 150 Mio compressés, 500 Mio décompressés et 2&nbsp;000 planches.</p>
+      </section>
+    </main>
+    <script src="vendor/jszip.min.js" defer></script>
+    <script src="js/app.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Wiki — Peergos</title>
+    <link rel="stylesheet" href="css/app.css">
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <a class="brand" href="#home" aria-label="Wiki Peergos"><span class="brand-icon">W</span><span><strong>Peergos Wiki</strong><small>Notes Markdown dans votre Drive</small></span></a>
+        <div class="toolbar">
+          <button id="choose-folder" class="button secondary" type="button">Ouvrir un dossier</button>
+          <button id="write-folder" class="button secondary" type="button">Autoriser l’écriture…</button>
+          <button id="new-note" class="button secondary" type="button">Nouvelle note</button>
+          <button id="save-note" class="button" type="button" disabled>Enregistrer</button>
+        </div>
+      </header>
+      <p id="status" class="status" role="status" aria-live="polite">Ouvrez une note Markdown ou accordez un dossier en lecture.</p>
+      <div class="workspace">
+        <aside class="sidebar" aria-label="Navigation dans les notes">
+          <label for="search">Rechercher une note</label>
+          <input id="search" class="field" type="search" placeholder="Filtrer les fichiers…">
+          <div class="folder-tools"><button id="refresh" class="text-button" type="button">Actualiser</button><span id="file-count">0 note</span></div>
+          <ul id="file-list" class="file-list"><li class="empty">Aucun dossier ouvert.</li></ul>
+          <p class="sidebar-note">Les accès en lecture et les grants d’écriture sont approuvés dans les dialogues Peergos.</p>
+        </aside>
+        <section class="editor-area" aria-label="Éditeur Markdown">
+          <div class="doc-header"><div><p class="eyebrow">NOTE COURANTE</p><h1 id="doc-title">Sans titre</h1></div><div class="doc-actions"><button id="save-as" class="text-button" type="button">Enregistrer sous…</button><span id="save-mode" class="save-mode">Lecture seule</span></div></div>
+          <div class="editor-grid">
+            <section class="pane"><label for="markdown">Markdown</label><textarea id="markdown" class="editor" spellcheck="true" placeholder="# Votre note\n\nÉcrivez ici…" disabled></textarea></section>
+            <section class="pane preview-pane"><h2>Aperçu texte sécurisé</h2><div id="preview" class="preview" aria-live="polite"><p class="empty">Ouvrez une note pour afficher son aperçu.</p></div></section>
+          </div>
+        </section>
+      </div>
+      <footer>Cette app n’envoie pas vos notes vers un service externe. Les aperçus ignorent le HTML brut.</footer>
+    </main>
+    <script src="js/app.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Peergos_Comics",
+  "version": "1.0.0-initial",
+  "description": "Liseuse locale pour archives BD, comics et mangas CBZ.",
+  "author": "SelfHostedAdmin",
+  "launchable": true,
+  "folderAction": true,
+  "libraryFolders": true,
+  "fileExtensions": ["cbz", "zip"],
+  "permissions": ["READ_CHOSEN_FOLDER", "STORE_APP_DATA"]
+}

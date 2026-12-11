@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Podcaster — Peergos</title>
+    <link rel="stylesheet" href="css/app.css">
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div><p class="eyebrow">PEERGOS · AUDIO PERSONNEL</p><h1>Podcaster</h1></div>
+        <div class="actions">
+          <button id="choose-folder" class="button secondary" type="button">Choisir un dossier</button>
+          <button id="scan-folder" class="button" type="button">Scanner</button>
+        </div>
+      </header>
+      <p id="status" class="status" role="status" aria-live="polite">Choisissez un livre audio ou un dossier accordé.</p>
+      <div class="layout">
+        <section class="library card" aria-labelledby="library-title">
+          <div class="section-heading"><div><p class="eyebrow">VOTRE BIBLIOTHÈQUE</p><h2 id="library-title">Livres audio</h2></div><span id="track-count" class="count">0</span></div>
+          <label class="filter-label" for="filter">Filtrer la bibliothèque</label>
+          <input id="filter" class="field" type="search" placeholder="Titre ou fichier…">
+          <ul id="track-list" class="track-list"></ul>
+        </section>
+        <section class="player card" aria-labelledby="current-title">
+          <p class="eyebrow">EN ÉCOUTE</p>
+          <h2 id="current-title">Choisissez un livre audio</h2>
+          <p id="current-detail" class="muted">La progression est conservée dans les données privées de cette application Peergos.</p>
+          <audio id="audio" controls preload="metadata"></audio>
+          <div class="transport" role="group" aria-label="Commandes de lecture">
+            <button id="back-15" class="button secondary" type="button" disabled>−15 s</button>
+            <button id="forward-30" class="button secondary" type="button" disabled>+30 s</button>
+            <label class="speed-label" for="speed">Vitesse</label>
+            <select id="speed" class="field compact">
+              <option value="1">1.0×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2.0×</option>
+            </select>
+          </div>
+          <div class="timer-row">
+            <label for="sleep-timer">Minuterie d’arrêt</label>
+            <select id="sleep-timer" class="field compact"><option value="0">Désactivée</option><option value="15">15 min</option><option value="30">30 min</option><option value="45">45 min</option><option value="60">60 min</option></select>
+            <span id="timer-status" class="muted" aria-live="polite"></span>
+          </div>
+          <div class="section-heading bookmarks-heading"><div><p class="eyebrow">REPÈRES PERSONNELS</p><h3>Signets</h3></div><button id="add-bookmark" class="button secondary" type="button" disabled>Ajouter un repère</button></div>
+          <ul id="bookmark-list" class="bookmark-list"><li class="empty">Aucun repère sur ce livre.</li></ul>
+          <section id="chapters-section" class="chapters" hidden><p class="eyebrow">CHAPITRES DU FICHIER</p><ul id="chapter-list" class="bookmark-list"></ul><p class="hint">Les chapitres sont affichés lorsqu’un fichier metadata.json voisin fournit la liste `chapters`.</p></section>
+        </section>
+      </div>
+      <footer>Lecture HTML5 locale à Peergos. Les formats acceptés dépendent du navigateur.</footer>
+    </main>
+    <script src="js/app.js" defer></script>
+  </body>
+</html>
