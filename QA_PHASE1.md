@@ -6,7 +6,7 @@ Cette checklist vérifie les fichiers et les prérequis locaux. Elle ne prouve n
 
 - [ ] L'exemple d'environnement ne contient aucun secret réel; `.env` et les données persistantes sont ignorés par Git.
 - [ ] Le Compose expose uniquement les ports nécessaires; l'API Peergos sur `8000` reste privée au réseau Compose.
-- [ ] Le fichier Compose utilise un tag d'image vérifiable/épinglé, ou documente explicitement son caractère provisoire et la procédure de mise à jour.
+- [ ] Les variables `PEERGOS_IMAGE` et `CADDY_IMAGE` présentes dans `.env.example` correspondent aux références utilisées par Compose et contiennent chacune un tag explicite ou un digest; aucun `PEERGOS_TAG` inutilisé ne laisse l'image implicite.
 - [ ] Les arguments Peergos, le chemin du volume de données, la configuration S3 et les paramètres mémoire sont documentés comme dépendants de la version choisie.
 - [ ] Caddy ne configure pas `tls { dns <provider> ... }` avec une image standard sans module DNS. Le wildcard est présenté comme conditionné à DNS-01, à un provider construit dans Caddy et à un domaine correctement configuré.
 - [ ] La documentation décrit ports, DNS, préparation des identifiants S3, protections des secrets et étapes manuelles avant tout démarrage.
@@ -21,6 +21,8 @@ docker compose config --quiet
 ```
 
 Cette commande valide la syntaxe et la résolution Compose sans démarrer les services. Elle nécessite Docker Compose et un environnement dont les variables sont définies; ne pas afficher ou publier un `.env` réel dans les logs.
+
+Compose doit refuser les images ou paramètres obligatoires absents plutôt que résoudre une image flottante par défaut. Les clés S3 passées en arguments de lancement peuvent être visibles via les métadonnées/inspection Docker et la liste des processus; protéger l'accès à l'hôte et au démon Docker, et ne pas traiter le seul `.gitignore` comme un coffre de secrets.
 
 Si Caddy est installé localement et que son binaire correspond aux modules référencés :
 
