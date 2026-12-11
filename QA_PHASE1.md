@@ -35,3 +35,6 @@ caddy validate --config Caddyfile --adapter caddyfile
 - Un `docker compose config` réussi ne confirme pas que l'image existe, que ses options CLI sont valides, ni que le backend S3 accepte les paramètres.
 - La validation TLS wildcard requiert un domaine, des enregistrements DNS, un provider DNS pris en charge dans le build Caddy et un accès ACME; elle reste hors de portée ici.
 - Le bon fonctionnement du réseau P2P et l'absence de métadonnées en clair côté stockage demandent une instance Peergos réelle et des tests dédiés ultérieurs.
+- Pour la phase applicative, vérifier que les Custom Apps ne chargent aucune ressource externe (CSP sans CDN); la CSP ne contrôle pas les échanges WebRTC, donc seules des apps de confiance doivent être installées.
+- Le stockage S3 devra autoriser le CORS requis par les clients Peergos, à définir suivant la configuration réelle et avec une origine minimale; aucune règle n'est appliquée à un bucket durant cette phase.
+- Les sous-domaines de Custom Apps dépendent d'un TLS wildcard fonctionnel. Sans certificat wildcard, leur parcours d'installation et de lancement reste à tester sur une instance réelle dans une phase ultérieure.
