@@ -589,3 +589,188 @@ test('scanner bounds untrusted sidecar text and subtitle collections', async () 
     return subtitle.label.length <= 100 && subtitle.lang.length <= 8;
   }));
 });
+
+function loadMediaCenterFallbackHelpers(fetchCalls = []) {
+  const window = {
+    fetch: async (...args) => { fetchCalls.push(args); return jsonResponse({}); },
+    localStorage: undefined,
+  };
+  const document = { addEventListener() {} };
+  const context = {
+    window,
+    document,
+    URL,
+    URLSearchParams,
+    navigator: { language: 'fr' },
+    console: { info() {}, warn() {}, error() {} },
+    setInterval() { return 1; },
+    clearInterval() {},
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8'), context, {
+    filename: 'assets/js/app.js',
+  });
+  return window;
+}
+
+test('FUSE mount-root helpers accept absolute paths and reject relative, traversal, and control paths', () => {
+  const window = loadMediaCenterFallbackHelpers();
+  const fuse = window.MediaCenterFuse;
+  assert.ok(fuse, 'app exposes the same FUSE path helpers used by the UI');
+  assert.equal(fuse.storageKey, 'guuu.media-center.fuse-mount-root.v1');
+  assert.equal(fuse.normalizeMountRoot('/mnt/peergos/Media/'), '/mnt/peergos/Media');
+  assert.equal(fuse.normalizeMountRoot('C:\\Users\\gamo\\Peergos\\'), 'C:\\Users\\gamo\\Peergos');
+  assert.equal(fuse.normalizeMountRoot('/'), '/');
+  assert.equal(fuse.normalizeGrantPath('/Preview/'), 'Preview');
+  assert.equal(fuse.normalizeGrantPath('/'), '');
+  for (const value of ['//Preview', '/Preview/..', '/Preview\\secret', `/Preview\u0001`]) {
+    assert.equal(fuse.normalizeGrantPath(value), null, `unsafe grant path was accepted: ${JSON.stringify(value)}`);
+  }
+  for (const value of ['relative/mount', 'C:relative', '/mnt/../etc', '/mnt/Media/..', `/mnt/Media\u0001`]) {
+    assert.equal(fuse.normalizeMountRoot(value), null, `unsafe mount root was accepted: ${JSON.stringify(value)}`);
+  }
+});
+
+test('FUSE relative media paths reject absolute paths, traversal, empty segments, controls, and backslashes', () => {
+  const fuse = loadMediaCenterFallbackHelpers().MediaCenterFuse;
+  assert.equal(fuse.normalizeRelativePath('Films/Feature Name.mkv'), 'Films/Feature Name.mkv');
+  for (const value of ['', '/etc/passwd', '../outside.mkv', 'Films/../../outside.mkv', 'Films//movie.mkv', 'Films\\movie.mkv', `Films/movie\u007f.mkv`]) {
+    assert.equal(fuse.normalizeRelativePath(value), null, `unsafe media path was accepted: ${JSON.stringify(value)}`);
+  }
+});
+
+test('FUSE final-path composition preserves relative segments and uses the mount-root separator', () => {
+  const fuse = loadMediaCenterFallbackHelpers().MediaCenterFuse;
+  assert.equal(fuse.buildLocalPath('/mnt/peergos', 'Films/Season 1/Movie.mkv'), '/mnt/peergos/Films/Season 1/Movie.mkv');
+  assert.equal(fuse.buildLocalPath('C:\\Peergos\\Drive', 'Films/Season 1/Movie.mkv'), 'C:\\Peergos\\Drive\\Films\\Season 1\\Movie.mkv');
+  assert.equal(fuse.buildLocalPath('/mnt/peergos', 'synthetic-unsupported-codec.mkv', '/Preview'), '/mnt/peergos/Preview/synthetic-unsupported-codec.mkv');
+  assert.equal(fuse.buildLocalPath('C:\\Peergos\\Drive', 'synthetic-unsupported-codec.mkv', '/Preview'), 'C:\\Peergos\\Drive\\Preview\\synthetic-unsupported-codec.mkv');
+  assert.equal(fuse.buildLocalPath('/mnt/peergos', '../outside.mkv'), null);
+  assert.equal(fuse.buildLocalPath('relative', 'Films/Movie.mkv'), null);
+  assert.equal(fuse.buildLocalPath('/mnt/peergos', 'movie.mkv', '/Preview/..'), null);
+});
+
+test('mount-root persistence uses only injected local storage and never the Peergos API', () => {
+  const calls = [];
+  const fuse = loadMediaCenterFallbackHelpers(calls).MediaCenterFuse;
+  const values = new Map();
+  const storage = {
+    getItem(key) { return values.has(key) ? values.get(key) : null; },
+    setItem(key, value) { values.set(key, String(value)); },
+    removeItem(key) { values.delete(key); },
+  };
+
+  const saved = fuse.saveMountRoot('/mnt/peergos/Media/', storage);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.mountRoot, '/mnt/peergos/Media');
+  assert.equal(saved.persisted, true);
+  assert.equal(values.get('guuu.media-center.fuse-mount-root.v1'), '/mnt/peergos/Media');
+  const loaded = fuse.loadMountRoot(storage);
+  assert.equal(loaded.mountRoot, '/mnt/peergos/Media');
+  assert.equal(loaded.invalidStored, false);
+
+  const rejected = fuse.saveMountRoot('/mnt/../etc', storage);
+  assert.equal(rejected.ok, false);
+  assert.equal(values.get('guuu.media-center.fuse-mount-root.v1'), '/mnt/peergos/Media');
+  values.set('guuu.media-center.fuse-mount-root.v1', '../outside');
+  assert.equal(fuse.loadMountRoot(storage).invalidStored, true);
+  assert.deepEqual(calls, [], 'saving/loading the mount root must not issue API requests');
+});
+
+test('media error details distinguish unsupported source, network, decode, abort, and unknown errors', () => {
+  const playback = loadMediaCenterFallbackHelpers().MediaCenterPlayback;
+  assert.ok(playback, 'app exposes the error details used by the player handler');
+  const unsupported = playback.errorDetails(4);
+  assert.equal(unsupported.kind, 'unsupported');
+  assert.equal(unsupported.showFallback, true);
+  assert.match(unsupported.message, /format|codec|navigateur/i);
+  const network = playback.errorDetails(2);
+  assert.equal(network.kind, 'network');
+  assert.equal(network.showFallback, false);
+  assert.match(network.message, /r[eé]seau|charg|connexion/i);
+  const decode = playback.errorDetails(3);
+  assert.equal(decode.kind, 'decode');
+  assert.equal(decode.showFallback, false);
+  assert.match(decode.message, /d[eé]cod|fichier|corromp/i);
+  assert.equal(playback.errorDetails(1).kind, 'aborted');
+  assert.equal(playback.errorDetails(0).kind, 'unknown');
+});
+
+test('player errors stop progress polling without overwriting the saved position', () => {
+  const app = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  const handler = app.match(/player\.onerror\s*=\s*\(\)\s*=>\s*\{([\s\S]*?)\n\s*\};/);
+  assert.ok(handler, 'player error handler must be present');
+
+  const savedProgress = { items: { 'preview-readonly/Film.mkv': { positionSeconds: 73, durationSeconds: 120, completed: false } } };
+  const state = { progress: savedProgress, progressTimer: 41 };
+  const player = { error: { code: 4 }, currentTime: 0 };
+  const clearedTimers = [];
+  let persistCalls = 0;
+  const context = {
+    state,
+    player,
+    window: {
+      clearInterval(timer) { clearedTimers.push(timer); },
+      MediaCenterPlayback: { errorDetails: () => ({ message: 'Codec non pris en charge.', showFallback: true }) },
+    },
+    showPlayerMessage() {},
+    showCodecFallback() {},
+    hideCodecFallback() {},
+    persistProgress() { persistCalls += 1; state.progress = { items: {} }; },
+  };
+
+  vm.runInNewContext(`(() => {${handler[1]}})()`, context);
+  assert.deepEqual(clearedTimers, [41], 'the periodic persistence interval must stop on playback error');
+  assert.equal(state.progressTimer, null, 'the stopped interval handle must be cleared');
+  assert.equal(state.progress.items['preview-readonly/Film.mkv'].positionSeconds, 73, 'an error at time zero must preserve the previous saved position');
+  assert.equal(persistCalls, 0, 'the error handler must not persist a reset position');
+});
+
+test('fallback controls are named, announced, manually copyable, and keep native HTML5 playback', () => {
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  const fallbackPanel = html.match(/<section\b(?=[^>]*\bid\s*=\s*(["'])codec-fallback\1)[^>]*>/i);
+  assert.ok(fallbackPanel, 'codec recovery must be grouped in a named section');
+  assert.match(fallbackPanel[0], /aria-labelledby\s*=\s*(["'])codec-fallback-title\1/i);
+  assert.match(html, /id\s*=\s*(["'])codec-fallback-title\1/i);
+  assert.match(fallbackPanel[0], /\bhidden\b/, 'codec recovery must remain hidden before an unsupported-source error');
+  const video = html.match(/<video\b(?=[^>]*\bid\s*=\s*(["'])video-player\1)[^>]*>/i);
+  assert.ok(video);
+  assert.match(video[0], /\bcontrols\b/);
+  assert.match(video[0], /\bplaysinline\b/);
+  assert.match(html, /id\s*=\s*(["'])fuse-mount-root\1/);
+  assert.match(html, /<label\b[^>]*\bfor\s*=\s*(["'])fuse-mount-root\1[^>]*>/i);
+  const copyButton = html.match(/<button\b(?=[^>]*\bid\s*=\s*(["'])copy-fuse-path\1)[^>]*>[\s\S]*?<\/button\s*>/i);
+  assert.ok(copyButton, 'an accessible local-path copy button must exist');
+  assert.match(copyButton[0].replace(/<[^>]*>/g, ' '), /copier.*chemin/i);
+  assert.match(html, /id\s*=\s*(["'])fuse-path-output\1[^>]*\breadonly\b/i);
+  assert.match(html, /aria-live\s*=\s*(["'])polite\1/i);
+  assert.match(html, /ne peut pas lancer une application de bureau/i);
+  assert.match(html, /VLC ou MPV/i);
+  assert.match(app, /window\.navigator\s*&&\s*window\.navigator\.clipboard/);
+  assert.match(app, /clipboard\.writeText\(path\)/);
+  assert.match(app, /\.select\(\)|\.setSelectionRange\(/);
+  assert.match(app, /mediaPath\(|relativePath/);
+  assert.match(app, /onpause\s*=|ontimeupdate\s*=/);
+  assert.match(app, /player\.append\(track\)/, 'subtitle tracks must continue to be attached to HTML5 media');
+  assert.match(app, /if\s*\(details\.showFallback\)\s*showCodecFallback\(\)/, 'the recovery panel is selected by the dedicated unsupported-source error result');
+  assert.match(app, /kind === ['"]unsupported['"]|MEDIA_ERR_SRC_NOT_SUPPORTED/);
+});
+
+test('scanner indexes only the named synthetic unsupported-codec fixture for playback error testing', async () => {
+  const fixture = 'synthetic-unsupported-codec.mkv';
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const request = decodeURIComponent(String(url));
+    if (request === '/peergos-api/v0/folder/preview-readonly/') {
+      return jsonResponse({ files: [fixture], subFolders: [] });
+    }
+    return jsonResponse({}, 404);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'preview-readonly', stale: false, path: '/Preview' }]);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].title, 'synthetic-unsupported-codec');
+  assert.equal(records[0].relativePath, 'synthetic-unsupported-codec.mkv', 'scanner paths are relative to the granted folder');
+  assert.equal(records[0].type, 'movie');
+  assert.deepEqual(records[0].subtitles, []);
+});
