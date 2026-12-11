@@ -58,3 +58,31 @@ The main worktree's local `.env` migration was reported by the orchestrator;
 this worker did not open or inspect that file. Its contents are not included
 here. The Compose check parses the checked-in YAML only and does not resolve
 environment substitutions or start containers.
+
+## BrowserOS Neo review
+
+Review status: **PARTIAL**. The review reused page 13 in BrowserOS group
+`161DB...`; it used only `https://guuu.fr` and `https://api.guuu.fr`. The static
+listener remained on `10.8.0.4:8888` and the API listener on
+`10.8.0.4:3333`.
+
+| Check | Evidence |
+| --- | --- |
+| Media Center root and seven app routes | All eight routes rendered a complete, titled, non-empty UI and received the injected API base `https://api.guuu.fr/peergos-api/v0` |
+| Media Center API reads | Browser requests to `api.guuu.fr` were observed; direct `GET /peergos-api/v0/grants/` returned HTTP 200 with the synthetic read-only preview grant |
+| Console review | `BrowserOS read(format="console")` reported zero errors and warnings on Wiki, Agenda, and Media Center. The loop intended to inspect every route exceeded 60 seconds, so console coverage is partial |
+| Kanban initialization | Loading the UI automatically saved an empty preview board; this behavior was observed without clicking a control |
+| Preview state reset | After review, temporary `boards.json` and `catalog.json` were purged and the API restarted from the canonical `.env` on `10.8.0.4:3333`. A direct post-restart GET returned HTTP 200. Returning BrowserOS to `/` then caused Media Center initialization to scan the single preview grant and recreate an empty `data/catalog.json`. The final purge/restart left only the empty `data/` and `saves/` directories in `/tmp/guuu-preview-api` (0 files); no browser navigation occurred after that purge |
+
+No picker, scanner button, or other user-action button was clicked. Media
+Center did perform its automatic initialization scan against the one synthetic
+preview grant. The preview API is a mock; this review did not use real Peergos
+grants, storage, or writes.
+
+## Final acceptance criterion after all app work
+
+After all application paths are implemented and reviewed, the user-approved
+final acceptance criterion is to upload
+`/home/gamo/ecotonomica/workspace/Ghost in the Shell (1995).mkv` to Peergos and
+validate streaming from the stored object. This criterion was **NOT TESTED** in
+Cycle 8; the MKV was not accessed or read.
