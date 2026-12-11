@@ -72,6 +72,10 @@ interfaces et ports côté hôte. Les ports dans les conteneurs restent fixes
 service. Les chemins `PEERGOS_DATA_DIR`, `CADDY_DATA_DIR` et
 `CADDY_CONFIG_DIR` sont des chemins hôte relatifs à la racine Compose par
 défaut; les points de montage dans les conteneurs restent fixes.
+`JAVA_OPTS` définit les options mémoire de la JVM; `.env.example` propose
+`-Xms512m -Xmx1536m`, à ajuster aux ressources de l’hôte et aux besoins de
+l’image retenue. La valeur de `.env` peut être remplacée temporairement par une
+variable d’environnement lors de l’appel à Compose.
 
 Les serveurs preview sont des processus indépendants de Compose et lisent les
 valeurs preview du même `.env` sans exécuter son contenu. Depuis la racine :
