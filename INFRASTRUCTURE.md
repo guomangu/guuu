@@ -49,10 +49,11 @@ sur le processus et `.env`. Cette organisation reprend le concept de source
 de configuration et d’overrides documenté par [Docker Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/);
 aucun code ni extrait de cette documentation n’est repris.
 
-Valider la configuration sans démarrer de conteneur :
+Valider la configuration sans démarrer de conteneur ni afficher le modèle
+résolu, qui peut contenir des valeurs sensibles :
 
 ```sh
-docker compose --env-file .env config
+docker compose --env-file .env config --quiet
 ```
 
 Après validation indépendante des images, du domaine, du bucket et des options
