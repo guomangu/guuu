@@ -286,7 +286,7 @@ test('Calendar keeps vendor assets local, pins hashes and licenses, and uses no 
   assert.doesNotMatch(source, /\/peergos-api\/v0\/[^'"`]*caldav/i);
   assert.match(source, /new window\.FullCalendar\.Calendar/);
   assert.match(source, /function parseICS\(text\)/);
-  assert.match(source, /function serializeICS\(items\)/);
+  assert.match(source, /function serializeICS\(items(?:,|\))/);
   assert.match(source, /DTSTART;VALUE=DATE/);
   assert.match(source, /DTEND;VALUE=DATE/);
   assert.match(source, /type = allDay \? 'date' : 'datetime-local'/);
