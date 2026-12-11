@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T21:12:50+01:00_
+_Dernière mise à jour : 2026-12-11T21:14:04+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -22,3 +22,5 @@ _Dernière mise à jour : 2026-12-11T21:12:50+01:00_
   - Surface sombre dédiée au texte et au compteur du Hero, avec tokens clairs. Sur fond blanc composé : titre 11,22:1, méta 9,26:1, synopsis 7,24:1, eyebrow 5,69:1, compteur 11,22:1; régression de calcul ajoutée. Validation main : P3 16/16, node --check des 3 JS, git diff --check; worktrees propres. BrowserOS PASS sur guuu.fr en thème clair/mobile, y compris image Hero blanche simulée dans le DOM; parcours Films/Séries/Musique/recherche OK. Aucun scan; API grants 404 dans la prévisualisation.
 - [x] **Cycle 4 — Contraste des contrôles et messages en thème clair** (`DONE` — 2026-12-11T21:12:50+01:00)
   - Palette claire ajustée pour navigation, contrôles, textes secondaires et états, avec régression de contraste et benchmark. Validation main : P3 17/17, node --check phase3.test.cjs, git diff --check; worktrees propres. BrowserOS PASS sur guuu.fr en mobile/thème clair : Accueil/Films/Séries/Musique, noms accessibles et états visibles. Ratios mesurés : nav 6,97:1, Scanner 17,96:1, empty copy 5,75:1, erreur 8,48:1. L’arbre BrowserOS expose le rôle status sans son texte; annonce lecteur d’écran à vérifier. API grants 404; aucun scan/dossier/écriture Peergos, aucun accès au MKV.
+- [ ] **Cycle 5 — Matrice fonctionnelle des huit apps** (`PENDING` — 2026-12-11T21:14:04+01:00)
+  - Nouvelle demande utilisateur : rendre tous les boutons et fonctionnalités des huit apps intégrés et opérationnels avant l'acceptation finale. L'inventaire statique compte 57 contrôles environ; des écarts candidats existent entre spécifications, UI et couverture tests (lecteur MKV, options Podcaster/Comics, parcours Peergos). Produire une matrice par contrôle/fonction : libellé, handler, route/API, état, test, blocage runtime; prioriser les écarts par I/A/E et définir la stratégie de tests. Ne pas traiter ni lire le MKV avant l'acceptation finale.
