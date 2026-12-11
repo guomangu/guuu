@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Peergos_Kanban",
+  "version": "1.0.0-initial",
+  "description": "Tableaux Kanban locaux et fichiers partageables .kanban.",
+  "author": "guuu",
+  "launchable": true,
+  "fileExtensions": ["kanban"],
+  "newFileExtensions": [{"extension": "kanban", "name": "Tableau Kanban"}],
+  "permissions": ["EDIT_CHOSEN_FILE", "STORE_APP_DATA"]
+}
