@@ -2,6 +2,8 @@
   'use strict';
 
   const MAX_INPUT_BYTES = 200 * 1024 * 1024;
+  const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
+  const API_BASE = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const byId = (id) => document.getElementById(id);
   const state = { file: null, name: '', bytes: null, ffmpeg: null, busy: false };
 
@@ -47,7 +49,7 @@
     const ext = extensionFrom(safePath);
     if (!['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) throw new Error('Ce type de fichier n’est pas pris en charge par Clip Studio.');
     status('Lecture du fichier sélectionné dans Peergos…', 'loading');
-    const response = await fetch(`/peergos-api/v0${safePath}`, { credentials: 'same-origin' });
+    const response = await fetch(`${API_BASE}${safePath}`, { credentials: 'same-origin' });
     if (!response.ok) throw new Error(`Peergos n’a pas pu lire ce fichier (HTTP ${response.status}).`);
     const blob = await response.blob();
     if (blob.size > MAX_INPUT_BYTES) throw new Error('Ce fichier dépasse la limite de 200 MiB de cette édition navigateur. Utilisez FFmpeg sur un poste local pour ce fichier.');
@@ -57,7 +59,7 @@
 
   async function pickFromPeergos() {
     try {
-      const response = await fetch('/peergos-api/v0/file-picker?extension=mp4,mkv,avi,mov,webm', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      const response = await fetch(`${API_BASE}/file-picker?extension=mp4,mkv,avi,mov,webm`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (!response.ok) throw new Error(`Le sélecteur Peergos a répondu HTTP ${response.status}.`);
       const paths = await response.json();
       if (!Array.isArray(paths)) throw new Error('Réponse inattendue du sélecteur Peergos.');
@@ -117,7 +119,7 @@
   }
 
   async function exportToPeergos(name, bytes) {
-    const url = `/peergos-api/v0/save/${encodeURIComponent(name)}`;
+    const url = `${API_BASE}/save/${encodeURIComponent(name)}`;
     const response = await fetch(url, {
       method: 'POST',
       credentials: 'same-origin',

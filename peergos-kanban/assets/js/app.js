@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   const $ = (selector) => document.querySelector(selector);
+  const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
+  const API_BASE = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const state = { board: null, boardPath: null, activeColumn: null, activeCard: null, busy: false, saveQueued: false };
   const status = (message, kind = 'info') => { const node=$('#status'); node.textContent=message; node.dataset.kind=kind; };
   const id = () => window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -22,7 +24,7 @@
     if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) throw new Error('Le chemin du tableau choisi est invalide.');
     const segments=path.split('/').slice(1);
     if (!segments.length || segments.some((part)=>!part||part==='.'||part==='..'||part.startsWith('.'))) throw new Error('Le chemin du tableau choisi est invalide.');
-    return '/peergos-api/v0/' + segments.map(encodeURIComponent).join('/');
+    return API_BASE + '/' + segments.map(encodeURIComponent).join('/');
   }
   async function loadBoard() {
     state.boardPath = new URLSearchParams(location.search).get('path');
@@ -32,7 +34,7 @@
         if (!response.ok) throw new Error(`Impossible de lire le fichier choisi (HTTP ${response.status}).`);
         state.board=validateBoard(await response.json()); $('#mode').textContent='Fichier .kanban choisi';
       } else {
-        const response=await fetch('/peergos-api/v0/data/boards.json', { headers:{Accept:'application/json'} });
+        const response=await fetch(`${API_BASE}/data/boards.json`, { headers:{Accept:'application/json'} });
         if (response.status===404) state.board=emptyBoard();
         else { if(!response.ok) throw new Error(`Impossible de lire les données privées (HTTP ${response.status}).`); const data=await response.json(); state.board=validateBoard(data.board || data); }
         $('#mode').textContent='Tableau privé';
@@ -50,7 +52,7 @@
     if (state.busy) { state.saveQueued=true; return; }
     state.busy=true;
     try {
-      const url=state.boardPath ? apiPath(state.boardPath) : '/peergos-api/v0/data/boards.json';
+      const url=state.boardPath ? apiPath(state.boardPath) : `${API_BASE}/data/boards.json`;
       const response=await fetch(url, { method:'PUT', headers:{'Content-Type':'application/json',Accept:'application/json'}, body:JSON.stringify({board:state.board,updatedAt:Date.now()}) });
       if(!response.ok) throw new Error(`La sauvegarde a échoué (HTTP ${response.status}).`);
       if(showMessage) status(state.boardPath ? 'Fichier Kanban enregistré dans Peergos.' : 'Tableau privé enregistré dans les données de l’application.', 'success');
@@ -121,7 +123,7 @@
   }
   async function exportBoard() {
     const name=(state.board.title.trim().replace(/[^\p{L}\p{N}._ -]/gu,'-').trim()||'tableau').replace(/\.kanban$/i,'')+'.kanban';
-    try {const response=await fetch(`/peergos-api/v0/save/${encodeURIComponent(name)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(state.board)});if(!response.ok)throw new Error(`Export impossible (HTTP ${response.status}).`);status(`Export demandé dans Peergos : ${name}`,'success');}
+    try {const response=await fetch(`${API_BASE}/save/${encodeURIComponent(name)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(state.board)});if(!response.ok)throw new Error(`Export impossible (HTTP ${response.status}).`);status(`Export demandé dans Peergos : ${name}`,'success');}
     catch(error){status(error.message,'error');}
   }
   function init() {

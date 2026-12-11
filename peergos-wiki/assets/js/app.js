@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  const API = '/peergos-api/v0';
+  const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
+  const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const $ = (selector) => document.querySelector(selector);
   const state = { grants: [], files: [], current: null, dirty: false, directFolder: null };
 

@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  const API = '/peergos-api/v0';
+  const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
+  const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const AUDIO_EXTENSIONS = new Set(['m4b', 'mp3', 'ogg', 'opus', 'm4a']);
   const $ = (selector) => document.querySelector(selector);
   const state = { grants: [], tracks: [], current: null, saved: { items: {} }, timer: null, ticker: null };

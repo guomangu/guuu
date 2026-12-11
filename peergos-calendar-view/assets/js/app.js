@@ -4,9 +4,11 @@ import ICAL from '../vendor/ical.min.js';
   'use strict';
 
   window.ICAL = ICAL;
-  const DATA_URL = '/peergos-api/v0/data/calendar.json';
-  const PICKER_URL = '/peergos-api/v0/file-picker?extension=ics';
-  const SAVE_URL = '/peergos-api/v0/save/calendar.ics';
+  const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
+  const API_BASE = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
+  const DATA_URL = `${API_BASE}/data/calendar.json`;
+  const PICKER_URL = `${API_BASE}/file-picker?extension=ics`;
+  const SAVE_URL = `${API_BASE}/save/calendar.ics`;
   const byId = (id) => document.getElementById(id);
   const dialog = byId('event-dialog');
   const MAX_IMPORT_CHARS = 10 * 1024 * 1024;
@@ -521,7 +523,7 @@ import ICAL from '../vendor/ical.min.js';
     catch { throw new Error('Le chemin retourné par Peergos contient un encodage invalide.'); }
     if (segments.some((part) => !part || part === '.' || part === '..' || part.startsWith('.') || part.includes('/') || part.includes('\\'))) throw new Error('Le chemin retourné par Peergos contient un segment interdit.');
     const encoded = '/' + segments.map((part) => encodeURIComponent(part)).join('/');
-    const fileResponse = await fetch(`/peergos-api/v0${encoded}`, { credentials: 'same-origin' });
+    const fileResponse = await fetch(`${API_BASE}${encoded}`, { credentials: 'same-origin' });
     if (!fileResponse.ok) throw new Error(`Lecture du fichier refusée (HTTP ${fileResponse.status}).`);
     return fileResponse.text();
   }
