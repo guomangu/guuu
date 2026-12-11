@@ -135,6 +135,42 @@ class PreviewStaticTests(unittest.TestCase):
         self.assertNotIn("content-security-policy", asset_headers)
         self.assertNotIn("window.PEERGOS_API_BASE", js.decode("utf-8"))
 
+    def test_custom_source_origins_and_api_path_drive_all_html_injection_and_csp(self):
+        with tempfile.TemporaryDirectory(prefix="guuu-preview-custom-source-") as temporary:
+            env_file = Path(temporary) / ".env.synthetic"
+            env_file.write_text(
+                "PREVIEW_UI_ORIGIN=https://ui.media.example.test:8443\n"
+                "PREVIEW_API_ORIGIN=https://api.media.example.test:9443\n"
+                "PREVIEW_API_BASE_PATH=/private/v7/peergos\n",
+                encoding="utf-8",
+            )
+            settings = self.static.config_from_env([], env_file=env_file, environ={})
+            expected_base = "https://api.media.example.test:9443/private/v7/peergos"
+            self.assertEqual(expected_base, settings.api_base)
+
+            server = self.static.make_preview_server(
+                project_root=self.root,
+                host="127.0.0.1",
+                port=0,
+                api_base=settings.api_base,
+            )
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            thread.start()
+            try:
+                for target in ["/", *[f"/apps/{slug}/" for slug in SLUGS]]:
+                    with self.subTest(target=target):
+                        status, headers, body = request(server, "GET", target)
+                        self.assertEqual(200, status)
+                        html = body.decode("utf-8")
+                        self.assertIn(expected_base, html)
+                        csp = headers.get("content-security-policy", "")
+                        self.assertIn("connect-src 'self' https://api.media.example.test:9443", csp)
+                        self.assertNotIn("https://api.guuu.fr", csp)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=3)
+
     def test_without_api_base_html_keeps_same_origin_csp_only(self):
         server, thread = start_server(self.static, self.root)
         try:
@@ -151,13 +187,22 @@ class PreviewStaticTests(unittest.TestCase):
             thread.join(timeout=3)
 
     def test_invalid_api_base_is_rejected(self):
-        with self.assertRaises(ValueError):
-            self.static.make_preview_server(
-                project_root=self.root,
-                host="127.0.0.1",
-                port=0,
-                api_base="https://attacker.invalid/peergos-api/v0",
-            )
+        invalid_bases = (
+            "https://attacker.invalid/peergos-api/v0",
+            "https://user@api.guuu.fr/peergos-api/v0",
+            "https://api.guuu.fr/peergos-api/v0?redirect=other",
+            "https://api.guuu.fr/peergos-api/v0#fragment",
+            "https://*.example.test/peergos-api/v0",
+            "http://api.example.test/peergos-api/v0",
+        )
+        for api_base in invalid_bases:
+            with self.subTest(api_base=api_base), self.assertRaises(ValueError):
+                self.static.make_preview_server(
+                    project_root=self.root,
+                    host="127.0.0.1",
+                    port=0,
+                    api_base=api_base,
+                )
 
     def test_static_cli_and_env_file_config_are_isolated_and_precedenced(self):
         with tempfile.TemporaryDirectory(prefix="guuu-preview-config-") as temporary:
@@ -200,7 +245,10 @@ class PreviewStaticTests(unittest.TestCase):
                 self.assertIn("PEERGOS_API_BASE", source)
                 self.assertIn(".trim()", source)
                 self.assertIn("replace(/\\/+$/, '')", source.replace('"', "'"))
-                self.assertIn("/peergos-api/v0", source)
+                self.assertRegex(
+                    source,
+                    r"configuredApiBase\.replace\([^;]*\|\|\s*['\"]?/peergos-api/v0['\"]?",
+                )
                 self.assertIn("fetch(", source)
 
         # Execute the shared Media Center client with Node's built-in VM to
@@ -225,6 +273,7 @@ async function check(base, expected) {
 }
 (async () => {
   await check('  https://api.guuu.fr/peergos-api/v0///  ', 'https://api.guuu.fr/peergos-api/v0/grants/');
+  await check(' https://api.media.example.test:9443/private/v7/peergos/// ', 'https://api.media.example.test:9443/private/v7/peergos/grants/');
   await check('', '/peergos-api/v0/grants/');
 })().catch((error) => { console.error(error.stack || error); process.exitCode = 1; });
 '''
