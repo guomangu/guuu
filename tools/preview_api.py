@@ -20,15 +20,15 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 try:  # Support both ``python tools/preview_api.py`` and ``import tools.preview_api``.
-    from .preview_config import resolve_preview_values
+    from .preview_config import DEFAULTS, resolve_preview_values, validate_api_base_path, validate_origin
 except ImportError:  # pragma: no cover - direct script execution path
-    from preview_config import resolve_preview_values
+    from preview_config import DEFAULTS, resolve_preview_values, validate_api_base_path, validate_origin
 
 
-API_PREFIX = "/peergos-api/v0"
-DEFAULT_ALLOWED_ORIGIN = "https://guuu.fr"
-DEFAULT_API_HOST = "127.0.0.1"
-DEFAULT_API_PORT = 3333
+API_PREFIX = DEFAULTS["PREVIEW_API_BASE_PATH"]
+DEFAULT_ALLOWED_ORIGIN = DEFAULTS["PREVIEW_UI_ORIGIN"]
+DEFAULT_API_HOST = DEFAULTS["PREVIEW_API_HOST"]
+DEFAULT_API_PORT = int(DEFAULTS["PREVIEW_API_PORT"])
 MAX_JSON_BYTES = 1 * 1024 * 1024
 MAX_SAVE_BYTES = 64 * 1024 * 1024
 
@@ -237,6 +237,10 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
     def allowed_origin(self) -> str:
         return self.server.allowed_origin  # type: ignore[attr-defined]
 
+    @property
+    def api_base_path(self) -> str:
+        return self.server.api_base_path  # type: ignore[attr-defined]
+
     def log_message(self, _format: str, *_args: Any) -> None:
         # Do not log request bodies, names, or other preview data.
         return
@@ -282,9 +286,10 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             return None
         if "\\" in path or "\x00" in path or any(ord(char) < 32 or ord(char) == 127 for char in path):
             return None
-        if path != API_PREFIX and not path.startswith(API_PREFIX + "/"):
+        prefix = self.api_base_path
+        if path != prefix and not path.startswith(prefix + "/"):
             return None
-        tail = "" if path == API_PREFIX else path[len(API_PREFIX) + 1:]
+        tail = "" if path == prefix else path[len(prefix) + 1:]
         segments = [] if not tail else tail.split("/")
         if len(segments) > 32 or any(len(segment.encode("utf-8")) > 255 for segment in segments):
             return None
@@ -526,10 +531,17 @@ class PreviewAPIServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address: tuple[str, int], state: PreviewState, allowed_origin: str) -> None:
+    def __init__(
+        self,
+        address: tuple[str, int],
+        state: PreviewState,
+        allowed_origin: str,
+        api_base_path: str,
+    ) -> None:
         super().__init__(address, PreviewAPIHandler)
         self.preview_state = state
         self.allowed_origin = allowed_origin
+        self.api_base_path = api_base_path
 
     def server_close(self) -> None:
         try:
@@ -542,18 +554,24 @@ def make_api_server(
     host: str = DEFAULT_API_HOST,
     port: int = DEFAULT_API_PORT,
     state_dir: str | os.PathLike[str] | None = None,
-    allowed_origin: str = DEFAULT_ALLOWED_ORIGIN,
+    allowed_origin: str | None = None,
+    api_base_path: str | None = None,
 ) -> PreviewAPIServer:
     """Build an API-only server; tests should pass an explicit temporary state dir."""
     if not isinstance(host, str) or not host.strip():
         raise ValueError("host must be a non-empty interface address")
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
-    if allowed_origin != DEFAULT_ALLOWED_ORIGIN:
-        raise ValueError("the preview API CORS origin is fixed to https://guuu.fr")
+    configured_origin = validate_origin(
+        DEFAULT_ALLOWED_ORIGIN if allowed_origin is None else allowed_origin,
+        "API UI origin",
+    )
+    configured_path = validate_api_base_path(
+        API_PREFIX if api_base_path is None else api_base_path
+    )
     state = PreviewState(state_dir)
     try:
-        return PreviewAPIServer((host, port), state, allowed_origin)
+        return PreviewAPIServer((host, port), state, configured_origin, configured_path)
     except Exception:
         state.cleanup()
         raise
@@ -570,6 +588,7 @@ def config_from_env(
     parser.add_argument("--port", type=int)
     parser.add_argument("--state-dir")
     parser.add_argument("--allowed-origin")
+    parser.add_argument("--base-path", dest="api_base_path")
     arguments = list(sys.argv[1:] if argv is None else argv)
     if "-h" in arguments or "--help" in arguments:
         return parser.parse_args(arguments)
@@ -578,16 +597,17 @@ def config_from_env(
         host=values["PREVIEW_API_HOST"],
         port=int(values["PREVIEW_API_PORT"]),
         state_dir=values["PREVIEW_API_STATE_DIR"] or None,
-        allowed_origin=values["PREVIEW_API_ALLOWED_ORIGIN"],
+        allowed_origin=values["PREVIEW_UI_ORIGIN"],
+        api_base_path=values["PREVIEW_API_BASE_PATH"],
     )
     return parser.parse_args(arguments)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = config_from_env(argv)
-    server = make_api_server(args.host, args.port, args.state_dir, args.allowed_origin)
+    server = make_api_server(args.host, args.port, args.state_dir, args.allowed_origin, args.api_base_path)
     state_dir = server.preview_state.root
-    print(f"Preview API listening on http://{args.host}:{server.server_port}{API_PREFIX} (isolated state: {state_dir})", flush=True)
+    print(f"Preview API listening on http://{args.host}:{server.server_port}{server.api_base_path} (isolated state: {state_dir})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

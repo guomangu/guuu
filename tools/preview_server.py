@@ -20,15 +20,14 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 try:  # Support both ``python tools/preview_server.py`` and ``import tools.preview_server``.
-    from .preview_config import resolve_preview_values
+    from .preview_config import DEFAULTS, parse_api_base, resolve_preview_values, validate_api_base as _validate_api_base
 except ImportError:  # pragma: no cover - direct script execution path
-    from preview_config import resolve_preview_values
+    from preview_config import DEFAULTS, parse_api_base, resolve_preview_values, validate_api_base as _validate_api_base
 
 
-DEFAULT_STATIC_HOST = "127.0.0.1"
-DEFAULT_STATIC_PORT = 8888
-DEFAULT_API_BASE = "https://api.guuu.fr/peergos-api/v0"
-API_CSP_ORIGIN = "https://api.guuu.fr"
+DEFAULT_STATIC_HOST = DEFAULTS["PREVIEW_STATIC_HOST"]
+DEFAULT_STATIC_PORT = int(DEFAULTS["PREVIEW_STATIC_PORT"])
+DEFAULT_API_BASE = DEFAULTS["PREVIEW_API_ORIGIN"] + DEFAULTS["PREVIEW_API_BASE_PATH"]
 
 APP_ASSETS = {
     "mediacenter": "peergos-mediacenter",
@@ -54,24 +53,10 @@ def _is_relative_to(path: Path, parent: Path) -> bool:
 
 
 def validate_api_base(value: str | None) -> str | None:
-    """Accept only the preview API origin and API prefix."""
+    """Accept an exact safe API base URL, including custom test origins."""
     if value is None or value == "":
         return None
-    if not isinstance(value, str):
-        raise ValueError("api_base must be a URL string")
-    parsed = urlsplit(value)
-    if (
-        parsed.scheme != "https"
-        or parsed.hostname != "api.guuu.fr"
-        or parsed.port is not None
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.path.rstrip("/") != "/peergos-api/v0"
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("api_base must be https://api.guuu.fr/peergos-api/v0")
-    return DEFAULT_API_BASE
+    return _validate_api_base(value)
 
 
 def _project_root(value: str | os.PathLike[str] | None) -> Path:
@@ -125,6 +110,10 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
     @property
     def api_base(self) -> str | None:
         return self.server.api_base  # type: ignore[attr-defined]
+
+    @property
+    def api_origin(self) -> str | None:
+        return self.server.api_origin  # type: ignore[attr-defined]
 
     def log_message(self, _format: str, *_args: Any) -> None:
         # Avoid logging query strings or user-provided request values.
@@ -234,7 +223,10 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
         if target.name.lower().endswith(".html"):
             content_type = "text/html; charset=utf-8"
             if self.api_base is not None:
-                extra_headers["Content-Security-Policy"] = "connect-src 'self' https://api.guuu.fr"
+                connect_sources = ["'self'"]
+                if self.api_origin is not None:
+                    connect_sources.append(self.api_origin)
+                extra_headers["Content-Security-Policy"] = "connect-src " + " ".join(connect_sources)
                 try:
                     content = self._inject_api_base(content, self.api_base)
                 except ValueError:
@@ -289,6 +281,7 @@ class PreviewStaticServer(ThreadingHTTPServer):
         self.project_root = root
         self.app_roots = apps
         self.api_base = api_base
+        self.api_origin = parse_api_base(api_base)[0] if api_base is not None else None
 
 
 def make_preview_server(
