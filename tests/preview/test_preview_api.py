@@ -219,12 +219,34 @@ class PreviewApiTests(unittest.TestCase):
     def test_folder_listing_and_file_picker_are_synthetic_and_allowlisted(self):
         status, _headers, listing = self.json_request("GET", f"{API_PREFIX}/folder/preview-readonly/")
         self.assertEqual(200, status)
-        self.assertEqual({"files": ["README.md", "preview-sample.pdf"], "subFolders": []}, listing)
+        self.assertEqual(
+            {
+                "files": [
+                    "README.md",
+                    "preview-sample.pdf",
+                    "synthetic-unsupported-codec.mkv",
+                ],
+                "subFolders": [],
+            },
+            listing,
+        )
         status, _headers, content = request(
             self.server, "GET", f"{API_PREFIX}/folder/preview-readonly/README.md"
         )
         self.assertEqual(200, status)
         self.assertIn(b"Synthetic read-only fixture", content)
+
+        status, response_headers, error_fixture = request(
+            self.server,
+            "GET",
+            f"{API_PREFIX}/folder/preview-readonly/{self.api.UNSUPPORTED_MEDIA_FIXTURE_NAME}",
+        )
+        self.assertEqual(200, status)
+        self.assertEqual("application/octet-stream", response_headers.get("content-type", "").split(";")[0])
+        self.assertEqual(self.api.UNSUPPORTED_MEDIA_FIXTURE, error_fixture)
+        self.assertIn(b"synthetic codec-error fixture", error_fixture)
+        self.assertNotIn(b"%PDF", error_fixture)
+        self.assertLessEqual(len(error_fixture), 128)
 
         status, _headers, selected_pdf = self.json_request(
             "GET", f"{API_PREFIX}/file-picker?extension=pdf"
