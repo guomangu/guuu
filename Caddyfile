@@ -1,0 +1,3 @@
+{$PEERGOS_DOMAIN} {
+	reverse_proxy peergos:8000
+}

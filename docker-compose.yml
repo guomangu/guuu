@@ -1,0 +1,58 @@
+services:
+  peergos:
+    image: ${PEERGOS_IMAGE:?Set PEERGOS_IMAGE to a reviewed tag or digest}
+    restart: unless-stopped
+    command:
+      - daemon
+      - -listen-host
+      - 0.0.0.0
+      - -port
+      - "8000"
+      - -public-domain
+      - ${PEERGOS_DOMAIN:?Set PEERGOS_DOMAIN}
+      - -public-server
+      - "true"
+      - -use-s3
+      - "true"
+      - -authed-s3-reads
+      - "true"
+      - -direct-s3-writes
+      - "true"
+      - -s3.bucket
+      - ${S3_BUCKET:?Set S3_BUCKET}
+      - -s3.region
+      - ${S3_REGION:?Set S3_REGION}
+      - -s3.region.endpoint
+      - ${S3_ENDPOINT:?Set S3_ENDPOINT}
+      - -s3.accessKey
+      - ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY}
+      - -s3.secretKey
+      - ${S3_SECRET_KEY:?Set S3_SECRET_KEY}
+      - -max-users
+      - ${PEERGOS_MAX_USERS:-5}
+      - -default-quota
+      - ${PEERGOS_DEFAULT_QUOTA:-2199023255552}
+    environment:
+      JAVA_OPTS: ${JAVA_OPTS:--Xms512m -Xmx1536m}
+    volumes:
+      - ./peergos-data:/opt/peergos/data
+    expose:
+      - "8000"
+    ports:
+      - "4001:4001/tcp"
+      - "4001:4001/udp"
+
+  caddy:
+    image: ${CADDY_IMAGE:?Set CADDY_IMAGE to a reviewed tag or digest}
+    restart: unless-stopped
+    depends_on:
+      - peergos
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+    environment:
+      PEERGOS_DOMAIN: ${PEERGOS_DOMAIN:?Set PEERGOS_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-data:/data
+      - ./caddy-config:/config
