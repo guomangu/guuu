@@ -53,6 +53,8 @@ DATA_DEFAULTS: dict[str, dict[str, Any]] = {
 }
 
 PICKER_EXTENSIONS = {"pdf", "mp4", "mkv", "avi", "mov", "webm", "ics", "cbz", "zip"}
+PDF_FIXTURE_NAME = "preview-sample.pdf"
+PDF_FIXTURE_PATH = f"/folder/preview-readonly/{PDF_FIXTURE_NAME}"
 PREVIEW_GRANT = {
     "grantId": "preview-readonly",
     "path": "/Preview",
@@ -61,6 +63,34 @@ PREVIEW_GRANT = {
     "granted": 1,
     "stale": False,
 }
+
+
+def _build_pdf_fixture() -> bytes:
+    """Build a small deterministic two-page PDF without external files."""
+    page_one = b"BT /F1 18 Tf 72 740 Td (Guuu synthetic PDF preview - page 1) Tj ET"
+    page_two = b"BT /F1 18 Tf 72 740 Td (Guuu synthetic PDF preview - page 2) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>",
+        b"<< /Length " + str(len(page_one)).encode("ascii") + b" >>\nstream\n" + page_one + b"\nendstream",
+        b"<< /Length " + str(len(page_two)).encode("ascii") + b" >>\nstream\n" + page_two + b"\nendstream",
+    ]
+    chunks = [b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"]
+    offsets = [0]
+    for object_number, body in enumerate(objects, start=1):
+        offsets.append(sum(map(len, chunks)))
+        chunks.extend((f"{object_number} 0 obj\n".encode("ascii"), body, b"\nendobj\n"))
+    xref_offset = sum(map(len, chunks))
+    xref = [f"xref\n0 {len(objects) + 1}\n".encode("ascii"), b"0000000000 65535 f \n"]
+    xref.extend(f"{offset:010d} 00000 n \n".encode("ascii") for offset in offsets[1:])
+    trailer = f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode("ascii")
+    return b"".join((*chunks, *xref, trailer))
+
+
+PDF_FIXTURE = _build_pdf_fixture()
 
 
 def _is_relative_to(path: Path, parent: Path) -> bool:
@@ -158,9 +188,14 @@ class PreviewState:
         if grant_id != PREVIEW_GRANT["grantId"]:
             return None
         if relative_path in {"", "/"}:
-            return "application/json; charset=utf-8", json.dumps({"files": ["README.md"], "subFolders": []}, ensure_ascii=False).encode("utf-8")
+            return "application/json; charset=utf-8", json.dumps(
+                {"files": ["README.md", PDF_FIXTURE_NAME], "subFolders": []},
+                ensure_ascii=False,
+            ).encode("utf-8")
         if relative_path == "README.md":
             return "text/markdown; charset=utf-8", b"# Preview\n\nSynthetic read-only fixture.\n"
+        if relative_path == PDF_FIXTURE_NAME:
+            return "application/pdf", PDF_FIXTURE
         return None
 
     def cleanup(self) -> None:
@@ -325,7 +360,7 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
                 self._error(400, "file-picker extension is not supported by this preview")
                 return
             # No real files are surfaced in this API simulator.
-            self._json(200, [])
+            self._json(200, [PDF_FIXTURE_PATH] if extensions == ["pdf"] else [])
             return
 
         if method == "GET" and len(segments) >= 2 and segments[0] == "folder":
@@ -390,7 +425,7 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             if not self.preview_state.save_file(name, raw):
                 self._error(400, "save was rejected by the isolated preview store")
                 return
-            self._json(201, {"saved": True, "name": name})
+            self._json(200, {"saved": True, "name": name})
             return
 
         route_methods = self._preflight_methods(segments)
