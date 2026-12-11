@@ -33,6 +33,26 @@
     return match ? match[1].toLowerCase() : 'mp4';
   }
 
+  function expectedOutputExtension(operation) {
+    if (operation === 'cut-mp4' || operation === 'remux-mp4') return 'mp4';
+    if (operation === 'audio-mp3') return 'mp3';
+    if (operation === 'audio-aac') return 'm4a';
+    throw new Error('Choisissez une opération de traitement valide.');
+  }
+
+  function buildFFmpegArgs(operation, inputName, outputName, start, end) {
+    const args = [];
+    if (operation === 'cut-mp4' && start > 0) args.push('-ss', String(start));
+    args.push('-i', inputName);
+    if (operation === 'cut-mp4' && end !== null) args.push('-t', String(end - start));
+    if (operation === 'audio-mp3') args.push('-vn', '-c:a', 'libmp3lame', '-b:a', '192k');
+    else if (operation === 'audio-aac') args.push('-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
+    else if (operation === 'cut-mp4' || operation === 'remux-mp4') args.push('-c', 'copy', '-movflags', '+faststart');
+    else throw new Error('Choisissez une opération de traitement valide.');
+    args.push(outputName);
+    return args;
+  }
+
   function showSource(name, file) {
     state.file = file || null;
     state.name = name;
@@ -115,16 +135,18 @@
     const operation = currentOperation();
     const input = byId('output-name').value;
     const base = input.replace(/\.[^.]*$/, '');
-    byId('output-name').value = `${base || 'extrait'}.${operation === 'audio-mp3' ? 'mp3' : 'mp4'}`;
+    byId('output-name').value = `${base || 'extrait'}.${expectedOutputExtension(operation)}`;
   }
 
   async function exportToPeergos(name, bytes) {
     const url = `${API_BASE}/save/${encodeURIComponent(name)}`;
+    const lowerName = name.toLowerCase();
+    const contentType = lowerName.endsWith('.mp3') ? 'audio/mpeg' : lowerName.endsWith('.m4a') ? 'audio/mp4' : 'video/mp4';
     const response = await fetch(url, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: new Blob([bytes], { type: name.endsWith('.mp3') ? 'audio/mpeg' : 'video/mp4' })
+      headers: { 'Content-Type': contentType },
+      body: new Blob([bytes], { type: contentType })
     });
     if (!response.ok) throw new Error(`Le dialogue de sauvegarde Peergos a répondu HTTP ${response.status}.`);
   }
@@ -133,24 +155,27 @@
     if (state.busy) return;
     state.busy = true;
     byId('process').disabled = true;
+    let ffmpeg = null;
+    let inputName = '';
+    let outputName = '';
     try {
       const operation = currentOperation();
-      const start = Math.max(0, Number(byId('start-time').value) || 0);
+      const outputExtension = expectedOutputExtension(operation);
+      const startRaw = byId('start-time').value.trim();
+      const start = startRaw ? Number(startRaw) : 0;
       const endRaw = byId('end-time').value.trim();
       const end = endRaw ? Number(endRaw) : null;
+      if (!Number.isFinite(start) || start < 0) throw new Error('Le début doit être un nombre positif ou nul.');
       if (end !== null && (!Number.isFinite(end) || end <= start)) throw new Error('La fin doit être un nombre supérieur au début.');
-      const outputName = safeName(byId('output-name').value);
-      const ffmpeg = await ensureFFmpeg();
+      outputName = safeName(byId('output-name').value);
+      if (extensionFrom(outputName) !== outputExtension) throw new Error(`Le nom de sortie doit se terminer par .${outputExtension}.`);
+      ffmpeg = await ensureFFmpeg();
       const sourceExt = extensionFrom(state.name);
-      const inputName = `source.${sourceExt}`;
+      inputName = `source.${sourceExt}`;
+      if (outputName.toLowerCase() === inputName.toLowerCase()) throw new Error('Choisissez un nom différent de celui du fichier de travail.');
       await ffmpeg.writeFile(inputName, await getBytes());
-      const args = [];
-      if (operation === 'cut-mp4' && start > 0) args.push('-ss', String(start));
-      args.push('-i', inputName);
-      if (operation === 'cut-mp4' && end !== null) args.push('-t', String(end - start));
-      if (operation === 'audio-mp3') args.push('-vn', '-c:a', 'libmp3lame', '-b:a', '192k');
-      else args.push('-c', 'copy', '-movflags', '+faststart');
-      args.push(outputName);
+      state.bytes = null;
+      const args = buildFFmpegArgs(operation, inputName, outputName, start, end);
       status('FFmpeg traite le média dans ce navigateur…', 'loading');
       byId('progress-bar').style.width = '0%';
       const exitCode = await ffmpeg.exec(args);
@@ -160,12 +185,13 @@
       byId('progress-bar').style.width = '100%';
       byId('progress-text').textContent = 'Terminé';
       status('Export terminé. Enregistrez le fichier dans le dialogue Peergos.');
-      await ffmpeg.deleteFile(inputName).catch(() => {});
-      await ffmpeg.deleteFile(outputName).catch(() => {});
     } catch (error) {
       status(`Traitement impossible : ${error.message}`, 'error');
       byId('progress-text').textContent = 'Échec';
     } finally {
+      if (ffmpeg && inputName) await ffmpeg.deleteFile(inputName).catch(() => {});
+      if (ffmpeg && outputName) await ffmpeg.deleteFile(outputName).catch(() => {});
+      state.bytes = null;
       state.busy = false;
       byId('process').disabled = !state.file;
     }
