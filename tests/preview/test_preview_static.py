@@ -188,7 +188,7 @@ class PreviewStaticTests(unittest.TestCase):
 
     def test_invalid_api_base_is_rejected(self):
         invalid_bases = (
-            "https://attacker.invalid/peergos-api/v0",
+            "ftp://api.guuu.fr/peergos-api/v0",
             "https://user@api.guuu.fr/peergos-api/v0",
             "https://api.guuu.fr/peergos-api/v0?redirect=other",
             "https://api.guuu.fr/peergos-api/v0#fragment",
@@ -211,7 +211,9 @@ class PreviewStaticTests(unittest.TestCase):
                 "PREVIEW_STATIC_HOST=10.8.0.4\n"
                 "PREVIEW_STATIC_PORT=8888\n"
                 f"PREVIEW_STATIC_ROOT={self.root}\n"
-                f"PREVIEW_API_BASE={API_BASE}\n",
+                "PREVIEW_UI_ORIGIN=https://guuu.fr\n"
+                "PREVIEW_API_ORIGIN=https://api.guuu.fr\n"
+                "PREVIEW_API_BASE_PATH=/peergos-api/v0\n",
                 encoding="utf-8",
             )
             settings = self.static.config_from_env([], env_file=env_file, environ={})
