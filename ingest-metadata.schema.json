@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ecotonomica.local/schemas/ingest-metadata.schema.json",
+  "title": "GuUU media ingestion metadata",
+  "description": "Sidecar metadata written as metadata.json by the local media ingestion pipeline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "type", "title"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "type": { "enum": ["movie", "series", "episode", "music", "audiobook", "comic"] },
+    "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "originalTitle": { "type": "string", "maxLength": 300 },
+    "year": { "type": ["integer", "null"], "minimum": 1800, "maximum": 2200 },
+    "overview": { "type": "string", "maxLength": 20000 },
+    "genres": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 100 }, "uniqueItems": true, "maxItems": 30 },
+    "rating": { "type": ["number", "null"], "minimum": 0, "maximum": 10 },
+    "durationMinutes": { "type": ["number", "null"], "minimum": 0 },
+    "cast": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 50 },
+    "videoFile": { "$ref": "#/$defs/relativeFile" },
+    "audioFile": { "$ref": "#/$defs/relativeFile" },
+    "coverFile": { "$ref": "#/$defs/relativeFile" },
+    "posterFile": { "$ref": "#/$defs/relativeFile" },
+    "backdropFile": { "$ref": "#/$defs/relativeFile" },
+    "subtitles": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "lang", "label"],
+        "properties": {
+          "file": { "$ref": "#/$defs/relativeFile" },
+          "lang": { "type": "string", "pattern": "^[a-z]{2,3}([_-][A-Z]{2})?$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 100 }
+        }
+      }
+    },
+    "seasonNumber": { "type": "integer", "minimum": 0, "maximum": 999 },
+    "episodeNumber": { "type": "integer", "minimum": 0, "maximum": 9999 },
+    "seriesTitle": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "artist": { "type": "string", "maxLength": 300 },
+    "album": { "type": "string", "maxLength": 300 },
+    "trackNumber": { "type": "integer", "minimum": 1, "maximum": 9999 },
+    "discNumber": { "type": "integer", "minimum": 1, "maximum": 999 },
+    "author": { "type": "string", "maxLength": 300 },
+    "narrator": { "type": "string", "maxLength": 300 },
+    "isbn": { "type": "string", "pattern": "^(?:[0-9Xx-]{10,17})$" },
+    "volumeNumber": { "type": "integer", "minimum": 0, "maximum": 9999 },
+    "pageCount": { "type": "integer", "minimum": 1, "maximum": 100000 },
+    "language": { "type": "string", "maxLength": 35 },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider"],
+      "properties": {
+        "provider": { "enum": ["TMDb", "manual", "other"] },
+        "id": { "type": ["integer", "string"], "minLength": 1 },
+        "mediaType": { "enum": ["movie", "tv"] },
+        "url": { "type": "string", "format": "uri", "maxLength": 2048 },
+        "retrievedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "credits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": { "type": "string", "maxLength": 500 },
+        "url": { "type": "string", "format": "uri", "maxLength": 2048 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "enum": ["movie", "episode"] } }, "required": ["type"] },
+      "then": { "required": ["videoFile"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "series" } }, "required": ["type"] },
+      "then": { "properties": { "videoFile": false, "audioFile": false } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "music" } }, "required": ["type"] },
+      "then": { "required": ["audioFile"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "audiobook" } }, "required": ["type"] },
+      "then": { "required": ["audioFile"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "comic" } }, "required": ["type"] },
+      "then": { "required": ["coverFile"] }
+    }
+  ],
+  "$defs": {
+    "relativeFile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*[\\\\\\u0000-\\u001f])[^/]+(?:/[^/]+)*$"
+    }
+  }
+}
