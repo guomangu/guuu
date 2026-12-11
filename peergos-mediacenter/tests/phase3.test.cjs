@@ -127,6 +127,14 @@ test('client handles picker cancellation and does not accept malformed grants', 
       { grantId: 'grant-1', path: '/Media', persist: true, write: false, granted: 1, stale: true },
     ]));
     await assert.rejects(stale.PeergosClient.requestGrant({ persist: true }));
+    const staleWithoutPath = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse([
+      { grantId: 'grant-1', persist: true, write: false, granted: 1, stale: true },
+    ]));
+    const staleGrants = await staleWithoutPath.PeergosClient.listGrants();
+    assert.equal(staleGrants.length, 1);
+    assert.equal(staleGrants[0].stale, true);
+    assert.equal(staleGrants[0].path, '');
+    await assert.rejects(staleWithoutPath.PeergosClient.requestGrant({ persist: true }));
 
     for (const malformed of [
       { grantId: 'grant-1', persist: true, stale: false, granted: 1 },
@@ -290,5 +298,12 @@ test('scanner bounds untrusted sidecar text and subtitle collections', async () 
   assert.ok(record.genres.every((genre) => genre.length <= 100));
   assert.ok(record.cast.every((person) => person.length <= 200));
   assert.ok(record.subtitles.length <= 32);
-  assert.ok(record.subtitles.every((subtitle) => subtitle.file.length <= 255 && subtitle.label.length <= 100 && subtitle.lang.length <= 8));
+  const listedVttFiles = new Set(responses.get('/peergos-api/v0/folder/grant-1/').files.filter((file) => file.endsWith('.vtt')));
+  assert.ok(record.subtitles.every((subtitle) => {
+    assert.equal(typeof subtitle.path, 'string');
+    assert.ok(subtitle.path.length <= 255);
+    assert.ok(!subtitle.path.startsWith('/') && !subtitle.path.split('/').includes('..'));
+    assert.ok(listedVttFiles.has(subtitle.path), 'subtitle path resolves to a VTT in the granted folder');
+    return subtitle.label.length <= 100 && subtitle.lang.length <= 8;
+  }));
 });
