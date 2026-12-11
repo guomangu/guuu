@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Peergos_Wiki",
+  "version": "1.0.0-initial",
+  "description": "Espace local pour parcourir et modifier vos notes Markdown.",
+  "author": "SelfHostedAdmin",
+  "launchable": true,
+  "folderAction": true,
+  "libraryFolders": true,
+  "fileExtensions": ["md", "markdown"],
+  "fileTypes": ["text"],
+  "permissions": ["READ_CHOSEN_FOLDER", "EDIT_CHOSEN_FILE"]
+}

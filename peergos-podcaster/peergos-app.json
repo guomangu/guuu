@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Peergos_Podcaster",
+  "version": "1.0.0-initial",
+  "description": "Lecteur audio privé avec reprise, signets et minuterie.",
+  "author": "SelfHostedAdmin",
+  "launchable": true,
+  "folderAction": true,
+  "libraryFolders": true,
+  "fileExtensions": ["m4b", "mp3", "ogg", "opus", "m4a"],
+  "fileTypes": ["audio"],
+  "permissions": ["READ_CHOSEN_FOLDER", "STORE_APP_DATA"]
+}
