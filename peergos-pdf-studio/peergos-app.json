@@ -7,5 +7,5 @@
   "launchable": true,
   "fileExtensions": ["pdf"],
   "mimeTypes": ["application/pdf"],
-  "permissions": ["READ_CHOSEN_FOLDER"]
+  "permissions": ["READ_CHOSEN_FOLDER", "EDIT_CHOSEN_FILE"]
 }
