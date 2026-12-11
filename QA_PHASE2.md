@@ -18,9 +18,13 @@ résultats réellement observés sont consignés dans
 - [x] La documentation officielle des Custom Apps est utilisée comme source du
   contrat de manifeste, des permissions, des routes documentées et de la CSP.
   Voir [`PHASE2_COMPATIBILITY.md`](PHASE2_COMPATIBILITY.md).
-- [ ] Audit des manifests pour les 15 candidats : **partiel**. Le rapport
-  [`PHASE2_MANIFESTS.md`](PHASE2_MANIFESTS.md) inspecte sept candidats à un
-  commit épinglé; les autres manifests ne sont pas déclarés vérifiés.
+- [x] Inventaire statique des manifests pour les 15 entrées : 14 dossiers
+  présents et leurs manifests inspectés, plus le chemin `jsdosbox/` vérifié
+  comme absent au commit épinglé. Le contrôle retranscrit extensions/types,
+  `launchable` / `folderAction` / `libraryFolders`, permissions et références
+  visibles dans `assets/index.html`. Voir
+  [`PHASE2_MANIFESTS.md`](PHASE2_MANIFESTS.md). Ce contrôle ne couvre pas les
+  bundles ou dépendances appelés par les entry points.
 - [x] Les permissions et le consentement runtime aux dossiers sont distingués;
   les réponses, routes ou capacités non établies sont signalées comme restant
   à tester.
