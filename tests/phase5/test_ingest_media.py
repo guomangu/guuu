@@ -1,0 +1,452 @@
+"""Mock-only unit coverage for the local media ingestion CLI."""
+
+from __future__ import annotations
+
+import importlib.util
+import contextlib
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CLI_PATH = PROJECT_ROOT / "ingest-media.py"
+SPEC = importlib.util.spec_from_file_location("ingest_media", CLI_PATH)
+if SPEC is None or SPEC.loader is None:
+    raise RuntimeError(f"Could not load CLI module at {CLI_PATH}")
+ingest_media = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(ingest_media)
+
+
+class Response:
+    def __init__(self, payload: bytes):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self, _limit=-1):
+        return self.payload
+
+
+class SafePathTests(unittest.TestCase):
+    def test_safe_name_removes_path_components_and_control_chars(self):
+        name = ingest_media.safe_name("../Film/../Saison\n01")
+        self.assertNotIn("/", name)
+        self.assertNotIn("..", name)
+        self.assertNotIn("\n", name)
+
+    def test_ensure_destination_keeps_result_under_explicit_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = ingest_media.ensure_destination(root, ["../Films"], "../x.mp4")
+            self.assertEqual(root.resolve(), destination.parent.parent)
+            self.assertTrue(destination.is_relative_to(root.resolve()))
+
+    def test_atomic_write_creates_new_file_and_refuses_overwrite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "metadata.json"
+            ingest_media.atomic_write(path, b'{"type":"movie"}\n')
+            self.assertEqual(b'{"type":"movie"}\n', path.read_bytes())
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.atomic_write(path, b"replacement")
+            self.assertEqual(b'{"type":"movie"}\n', path.read_bytes())
+            self.assertEqual([path], list(Path(temporary).iterdir()))
+
+    def test_finalize_no_clobber_preserves_existing_destination(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "final.mp4"
+            temporary_file = root / ".final.part.mp4"
+            destination.write_bytes(b"existing")
+            temporary_file.write_bytes(b"new")
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.finalize_no_clobber(temporary_file, destination)
+            self.assertEqual(b"existing", destination.read_bytes())
+
+
+class TmdbTests(unittest.TestCase):
+    def test_v3_key_is_query_encoded_and_http_errors_are_redacted(self):
+        api_key = "private/key?value"
+        seen = {}
+
+        def opener(request, timeout):
+            seen["url"] = request.full_url
+            seen["timeout"] = timeout
+            raise ingest_media.urllib.error.URLError(f"bad URL includes {request.full_url}")
+
+        with self.assertRaises(ingest_media.IngestError) as raised:
+            ingest_media.tmdb_request("search/movie", api_key, {"query": "A Film"}, opener=opener)
+        self.assertIn("api_key=private%2Fkey%3Fvalue", seen["url"])
+        self.assertNotIn(api_key, str(raised.exception))
+        self.assertNotIn(seen["url"], str(raised.exception))
+
+    def test_metadata_search_detail_images_and_attribution_are_mapped(self):
+        calls = []
+        payloads = [
+            {"results": [{"id": 7, "title": "A Film", "release_date": "2020-03-04"}]},
+            {
+                "id": 7,
+                "title": "A Film",
+                "original_title": "A Film Original",
+                "release_date": "2020-03-04",
+                "overview": "Summary",
+                "genres": [{"name": "Drama"}],
+                "vote_average": 8.2,
+                "runtime": 99,
+                "credits": {"cast": [{"name": "Actor"}]},
+                "poster_path": "/poster.jpg",
+                "backdrop_path": "/backdrop.jpg",
+            },
+            {"images": {"secure_base_url": "https://image.tmdb.org/t/p/", "poster_sizes": ["w500"], "backdrop_sizes": ["w1280"]}},
+        ]
+
+        def request(path, api_key, params=None, *, opener=None):
+            calls.append((path, api_key, params or {}))
+            return payloads.pop(0)
+
+        with mock.patch.object(ingest_media, "tmdb_request", side_effect=request), mock.patch.object(
+            ingest_media, "tmdb_image", side_effect=lambda url, opener=None: url.encode("utf-8")
+        ) as image:
+            metadata, images = ingest_media.tmdb_metadata("movie", "A Film", 2020, "fr-FR", "key")
+
+        self.assertEqual(1, metadata["schemaVersion"])
+        self.assertEqual("movie", metadata["type"])
+        self.assertEqual("A Film Original", metadata["originalTitle"])
+        self.assertEqual(2020, metadata["year"])
+        self.assertEqual(["Drama"], metadata["genres"])
+        self.assertEqual(["Actor"], metadata["cast"])
+        self.assertEqual(99, metadata["durationMinutes"])
+        self.assertEqual("TMDb", metadata["source"]["provider"])
+        self.assertEqual("movie", metadata["source"]["mediaType"])
+        self.assertIn("not endorsed or certified by TMDB", ingest_media.TMDB_ATTRIBUTION)
+        self.assertEqual({"poster.jpg", "backdrop.jpg"}, set(images))
+        self.assertEqual("search/movie", calls[0][0])
+        self.assertEqual({"query": "A Film", "language": "fr-FR", "year": "2020"}, calls[0][2])
+        image.assert_any_call("https://image.tmdb.org/t/p/w500/poster.jpg", opener=mock.ANY)
+
+    def test_non_tmdb_image_host_is_rejected(self):
+        with self.assertRaises(ingest_media.IngestError):
+            ingest_media.tmdb_image("https://example.invalid/poster.jpg", opener=mock.Mock())
+
+    def test_about_output_contains_required_notice_and_official_link(self):
+        with mock.patch("sys.stdout") as stdout:
+            with self.assertRaises(SystemExit) as raised:
+                ingest_media.main(["--about"])
+        self.assertEqual(0, raised.exception.code)
+        self.assertIn("not endorsed or certified by TMDB", stdout.write.call_args.args[0])
+        self.assertIn("https://www.themoviedb.org", stdout.write.call_args.args[0])
+
+    def test_api_key_is_not_a_command_line_option(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            ingest_media.main(["video", "--api-key", "must-not-be-accepted"])
+        self.assertEqual(2, raised.exception.code)
+
+
+class FfmpegTests(unittest.TestCase):
+    def _run_transcode(self, streams):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "output.mp4"
+            calls = []
+
+            def run(argv, **kwargs):
+                calls.append((argv, kwargs))
+                Path(argv[-1]).write_bytes(b"mock ffmpeg output")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            with mock.patch.object(ingest_media, "probe_media", return_value={"streams": streams}), mock.patch.object(
+                ingest_media, "run_program", side_effect=run
+            ):
+                strategy = ingest_media.transcode_video(Path("input.mkv"), output, ffmpeg="ffmpeg", ffprobe="ffprobe")
+            return strategy, calls, output
+
+    def test_h264_aac_remuxes_with_copy_and_faststart(self):
+        strategy, calls, output = self._run_transcode([
+            {"codec_type": "video", "codec_name": "h264"},
+            {"codec_type": "audio", "codec_name": "aac"},
+        ])
+        argv = calls[0][0]
+        self.assertEqual("remux-copy", strategy["strategy"])
+        self.assertIn("-c:v", argv)
+        self.assertEqual(["-c:v", "copy", "-c:a", "copy"], argv[argv.index("-c:v"):argv.index("-movflags")])
+        self.assertIn("+faststart", argv)
+        self.assertTrue(output.exists())
+
+    def test_h264_ac3_copies_video_and_converts_audio_to_aac_stereo(self):
+        strategy, calls, _output = self._run_transcode([
+            {"codec_type": "video", "codec_name": "h264"},
+            {"codec_type": "audio", "codec_name": "ac3"},
+        ])
+        argv = calls[0][0]
+        self.assertEqual("copy-video-aac-audio", strategy["strategy"])
+        self.assertEqual(["-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ac", "2"], argv[argv.index("-c:v"):argv.index("-movflags")])
+
+    def test_hevc_and_av1_transcode_to_h264_aac(self):
+        for codec in ("hevc", "av1"):
+            with self.subTest(codec=codec):
+                _strategy, calls, _output = self._run_transcode([
+                    {"codec_type": "video", "codec_name": codec},
+                    {"codec_type": "audio", "codec_name": "dts"},
+                ])
+                argv = calls[0][0]
+                self.assertEqual("libx264", argv[argv.index("-c:v") + 1])
+                self.assertEqual("20", argv[argv.index("-crf") + 1])
+                self.assertEqual("yuv420p", argv[argv.index("-pix_fmt") + 1])
+                self.assertEqual("aac", argv[argv.index("-c:a") + 1])
+                self.assertIn("+faststart", argv)
+
+    def test_unknown_codec_fails_before_invoking_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.object(ingest_media, "probe_media", return_value={"streams": [
+                {"codec_type": "video", "codec_name": "mpeg4"}
+            ]}), mock.patch.object(ingest_media, "run_program") as run:
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media.transcode_video(Path("input.mkv"), Path(temporary) / "out.mp4", ffmpeg="ffmpeg", ffprobe="ffprobe")
+                run.assert_not_called()
+
+    def test_failed_transcode_removes_temporary_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "out.mp4"
+            with mock.patch.object(ingest_media, "probe_media", return_value={"streams": [
+                {"codec_type": "video", "codec_name": "h264"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ]}), mock.patch.object(ingest_media, "run_program", side_effect=ingest_media.IngestError("mock ffmpeg failure")):
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media.transcode_video(Path("input.mkv"), output, ffmpeg="ffmpeg", ffprobe="ffprobe")
+            self.assertFalse(output.exists())
+            self.assertEqual([], list(Path(temporary).iterdir()))
+
+    def test_srt_streams_are_exported_as_webvtt_and_other_subtitles_skipped(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            calls = []
+
+            def run(argv, **kwargs):
+                calls.append(argv)
+                Path(argv[-1]).write_bytes(b"WEBVTT\n")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            streams = [
+                {"codec_type": "subtitle", "codec_name": "subrip", "index": 2, "tags": {"language": "fr"}},
+                {"codec_type": "subtitle", "codec_name": "ass", "index": 3, "tags": {"language": "en"}},
+            ]
+            with mock.patch.object(ingest_media, "run_program", side_effect=run):
+                result = ingest_media.extract_subtitles(Path("input.mkv"), output_dir, streams, "ffmpeg", "und")
+            self.assertEqual([{"lang": "fr", "label": "fr", "file": "sub_fr.vtt"}], result)
+            self.assertEqual("0:2", calls[0][calls[0].index("-map") + 1])
+            self.assertEqual("webvtt", calls[0][calls[0].index("-c:s") + 1])
+            self.assertTrue((output_dir / "sub_fr.vtt").exists())
+
+    def test_run_program_uses_argv_no_shell_and_reports_timeout_safely(self):
+        argv = ["ffmpeg", "-version"]
+        with mock.patch.object(ingest_media.subprocess, "run", return_value=subprocess.CompletedProcess(argv, 0, "ok", "")) as run:
+            ingest_media.run_program(argv, timeout=5)
+        self.assertEqual(argv, run.call_args.args[0])
+        self.assertFalse(run.call_args.kwargs["shell"])
+        self.assertEqual(5, run.call_args.kwargs["timeout"])
+        with mock.patch.object(ingest_media.subprocess, "run", side_effect=subprocess.TimeoutExpired(argv, 5)):
+            with self.assertRaises(ingest_media.IngestError) as raised:
+                ingest_media.run_program(argv, timeout=5)
+        self.assertNotIn("input.mkv", str(raised.exception))
+
+
+class StagingTests(unittest.TestCase):
+    def test_stage_copies_synthetic_bytes_and_preserves_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.m4b"
+            original = b"synthetic fixture bytes; not an audio file"
+            source.write_bytes(original)
+            args = type("Args", (), {
+                "input": str(source), "output_dir": str(root / "out"), "category": "audiobooks",
+                "title": "Example Book", "artist": "Example Author", "year": 2025, "overview": "Fixture",
+            })()
+            ingest_media.stage_command(args)
+            staged = root / "out" / "Podcasts" / "Example Book" / "source.m4b"
+            self.assertEqual(original, source.read_bytes())
+            self.assertEqual(original, staged.read_bytes())
+            metadata = json.loads((staged.parent / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(1, metadata["schemaVersion"])
+            self.assertEqual("audiobook", metadata["type"])
+            self.assertEqual("Example Author", metadata["artist"])
+            self.assertEqual("source.m4b", metadata["audioFile"])
+
+    def test_comic_stage_uses_comic_file_field_and_schema(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "issue.cbz"
+            source.write_bytes(b"synthetic comic archive fixture")
+            args = type("Args", (), {
+                "input": str(source), "output_dir": str(root / "out"), "category": "comics",
+                "title": "Issue", "artist": None, "year": 2021, "overview": "Fixture",
+            })()
+            ingest_media.stage_command(args)
+            folder = root / "out" / "BD" / "Issue"
+            metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual("comic", metadata["type"])
+            self.assertEqual("issue.cbz", metadata["comicFile"])
+            self.assertFalse("audioFile" in metadata)
+            assert_schema_record(self, metadata)
+
+    def test_stage_refuses_to_replace_existing_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.cbz"
+            source.write_bytes(b"synthetic comic fixture")
+            destination = root / "out" / "BD" / "Book" / "source.cbz"
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(b"existing")
+            args = type("Args", (), {
+                "input": str(source), "output_dir": str(root / "out"), "category": "comics",
+                "title": "Book", "artist": None, "year": None, "overview": None,
+            })()
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.stage_command(args)
+            self.assertEqual(b"existing", destination.read_bytes())
+            self.assertEqual(b"synthetic comic fixture", source.read_bytes())
+
+
+def assert_schema_record(test_case, record):
+    schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+    properties = schema["properties"]
+    test_case.assertTrue(set(record).issubset(set(properties)))
+    test_case.assertTrue(set(schema["required"]).issubset(record))
+    test_case.assertEqual(1, record["schemaVersion"])
+    test_case.assertIn(record["type"], properties["type"]["enum"])
+    test_case.assertIsInstance(record["title"], str)
+    test_case.assertTrue(record["title"])
+    for field in ("videoFile", "audioFile", "comicFile", "posterFile", "backdropFile", "coverFile"):
+        if field in record:
+            test_case.assertFalse(record[field].startswith("/"))
+            test_case.assertNotIn("..", Path(record[field]).parts)
+    if "source" in record:
+        test_case.assertIn(record["source"]["provider"], ["TMDb", "manual", "other"])
+
+
+class VideoCommandTests(unittest.TestCase):
+    @staticmethod
+    def _args(source, output, kind="movie", season=None, episode=None):
+        return type("Args", (), {
+            "input": str(source), "output_dir": str(output), "kind": kind,
+            "title": "Inception" if kind == "movie" else "Example Series",
+            "year": 2010 if kind == "movie" else 2024, "language": "fr-FR", "no_tmdb": True,
+            "season": season, "episode": episode, "episode_title": "Pilot", "subtitle_language": "fr",
+        })()
+
+    @staticmethod
+    def _patch_pipeline():
+        def transcode(_source, destination, **_kwargs):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(b"mock converted output")
+            return {"strategy": "remux-copy", "videoCodec": "h264", "audioCodecs": ["aac"]}
+
+        return (
+            mock.patch.object(ingest_media, "require_program", side_effect=lambda name: name),
+            mock.patch.object(ingest_media, "probe_media", return_value={"streams": [
+                {"codec_type": "video", "codec_name": "h264"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ]}),
+            mock.patch.object(ingest_media, "transcode_video", side_effect=transcode),
+            mock.patch.object(ingest_media, "extract_subtitles", return_value=[]),
+        )
+
+    def test_movie_writes_schema_metadata_under_explicit_root_and_keeps_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "original.mkv"
+            original = b"synthetic video fixture; no media decoding"
+            source.write_bytes(original)
+            output = root / "selected-output"
+            with contextlib.ExitStack() as stack:
+                for patcher in self._patch_pipeline():
+                    stack.enter_context(patcher)
+                ingest_media.video_command(self._args(source, output))
+            media_dir = output / "Films" / "Inception (2010)"
+            video = media_dir / "Inception (2010).mp4"
+            metadata = json.loads((media_dir / "metadata.json").read_text(encoding="utf-8"))
+            self.assertTrue(video.is_file())
+            self.assertEqual(original, source.read_bytes())
+            self.assertEqual(video.name, metadata["videoFile"])
+            self.assertEqual("manual", metadata["source"]["provider"])
+            self.assertTrue((video.parent / "metadata.json").is_file())
+            assert_schema_record(self, metadata)
+
+    def test_tv_episode_and_series_sidecars_use_schema_types(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "episode-source.mkv"
+            original = b"synthetic video fixture; no media decoding"
+            source.write_bytes(original)
+            output = root / "selected-output"
+            with contextlib.ExitStack() as stack:
+                for patcher in self._patch_pipeline():
+                    stack.enter_context(patcher)
+                ingest_media.video_command(self._args(source, output, "tv", 1, 2))
+            library = output / "Series" / "Example Series (2024)"
+            episode_dir = library / "Saison 01" / "S01E02 - Pilot"
+            episode_metadata = json.loads((episode_dir / "metadata.json").read_text(encoding="utf-8"))
+            series_metadata = json.loads((library / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual("episode", episode_metadata["type"])
+            self.assertEqual("series", series_metadata["type"])
+            self.assertEqual("Example Series", episode_metadata["seriesTitle"])
+            self.assertEqual(1, episode_metadata["seasonNumber"])
+            self.assertEqual(2, episode_metadata["episodeNumber"])
+            self.assertEqual("S01E02 - Pilot.mp4", episode_metadata["videoFile"])
+            self.assertEqual(original, source.read_bytes())
+            assert_schema_record(self, episode_metadata)
+            assert_schema_record(self, series_metadata)
+
+    def test_existing_movie_destination_refuses_to_overwrite_before_conversion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "original.mkv"
+            source.write_bytes(b"synthetic input")
+            output = root / "selected-output"
+            destination = output / "Films" / "Inception (2010)" / "Inception (2010).mp4"
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(b"existing output")
+            with contextlib.ExitStack() as stack:
+                pipeline_mocks = [stack.enter_context(patcher) for patcher in self._patch_pipeline()]
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media.video_command(self._args(source, output))
+                pipeline_mocks[2].assert_not_called()
+            self.assertEqual(b"existing output", destination.read_bytes())
+
+    def test_subtitle_failure_removes_newly_converted_video(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "original.mkv"
+            source.write_bytes(b"synthetic input")
+            output = root / "selected-output"
+            patchers = list(self._patch_pipeline())
+            patchers[-1] = mock.patch.object(ingest_media, "extract_subtitles", side_effect=ingest_media.IngestError("mock subtitle failure"))
+            with contextlib.ExitStack() as stack:
+                for patcher in patchers:
+                    stack.enter_context(patcher)
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media.video_command(self._args(source, output))
+            self.assertEqual([], list(output.rglob("*.mp4")) if output.exists() else [])
+            self.assertEqual(b"synthetic input", source.read_bytes())
+
+
+class SchemaTests(unittest.TestCase):
+    def test_schema_is_parseable_and_declares_required_media_types(self):
+        schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual("object", schema["type"])
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual({"schemaVersion", "type", "title"}, set(schema["required"]))
+        self.assertEqual({"movie", "series", "episode", "music", "audiobook", "comic"}, set(schema["properties"]["type"]["enum"]))
+        self.assertIn("comicFile", schema["properties"])
+        self.assertIn("relativeFile", schema["$defs"])
+        self.assertIn("source", schema["properties"])
+
+
+if __name__ == "__main__":
+    unittest.main()
