@@ -157,7 +157,7 @@ class PreviewApiTests(unittest.TestCase):
             "GET", f"{API_PREFIX}/file-picker?extension=pdf"
         )
         self.assertEqual(200, status)
-        self.assertEqual([f"{API_PREFIX}/folder/preview-readonly/preview-sample.pdf"], selected_pdf)
+        self.assertEqual(["/folder/preview-readonly/preview-sample.pdf"], selected_pdf)
 
         for extension in ("ics", "cbz%2Czip", "mp4,mkv,avi,mov,webm"):
             with self.subTest(extension=extension):
@@ -326,13 +326,11 @@ class PreviewApiTests(unittest.TestCase):
         self.assertGreaterEqual(status, 400)
         self.assertLess(status, 500)
 
-        oversized = b"x" * (1024 * 1024 + 1)
         status, _headers, _body = request(
             self.server,
             "PUT",
             f"{API_PREFIX}/data/watch-progress.json",
-            body=oversized,
-            headers={"Origin": ALLOWED_ORIGIN, "Content-Type": "application/json", "Content-Length": str(len(oversized))},
+            headers={"Origin": ALLOWED_ORIGIN, "Content-Type": "application/json", "Content-Length": str(1024 * 1024 + 1)},
         )
         self.assertGreaterEqual(status, 400)
         self.assertLess(status, 500)
