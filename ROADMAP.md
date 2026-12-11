@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-11T19:08:02+01:00_
+_Dernière mise à jour : 2026-12-11T19:31:04+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -12,5 +12,5 @@ _Dernière mise à jour : 2026-12-11T19:08:02+01:00_
   - Sept apps intégrées : PDF Studio, Kanban, Clip Studio, Agenda, Podcaster, Comic Reader et Wiki. Vendors locaux épinglés avec version, provenance, licences, SHA/integrity et notices. QA intégrée : 14/14 tests, node --check sur JS/CJS et git diff --check f83d7cf..HEAD passent; main et worktrees propres. Les tests navigateur/Peergos réel, CSP des workers/WASM, exécution FFmpeg et codecs restent non validés.
 - [x] **Phase 5 — Pipeline d’ingestion des médias** (`DONE` — 2026-12-11T19:07:55+01:00)
   - CLI local ingest-media.py, schéma metadata et convention livrés. Copie/encodage vers sortie explicite non destructive; contrôles chemins/symlinks, TMDb v3 avec clé env masquée, attribution, ffprobe/ffmpeg sans shell, choix codec, faststart et SRT→VTT. QA intégrée : 26/26 tests mocks, py_compile, JSON parse, --help/--about et git diff --check passent; main/worktrees propres. Pas d’accès TMDb réel, de média traité, d’exécution réelle ffmpeg/ffprobe ou de montage/sync Peergos. Schéma Draft 2020-12 non exécuté dans un validateur complet.
-- [ ] **Phase 6 — Validation intégrée, sécurité et documentation** (`IN_PROGRESS` — 2026-12-11T19:08:02+01:00)
-  - Début de l’intégration finale : revue transverse des manifests/APIs, vérification des sept apps, vendors et pipeline, tests des parcours automatisables, appels réseau, permissions et documentation des limites. Les tests exigeant une vraie instance Peergos, un navigateur/CSP réel, DNS ou S3 restent explicitement bloqués tant que les ressources ne sont pas provisionnées.
+- [x] **Phase 6 — Validation intégrée, sécurité et documentation** (`DONE` — 2026-12-11T19:31:04+01:00)
+  - QA_PHASE6.md intégrée. Suites P3/P4/P5 réussies (14/14, 15/15, 29/29, P5 avec ResourceWarning traité en erreur), node --check, py_compile, parsing JSON et git diff --check 8a31efd..HEAD passent. Audit manifests/vendors, surfaces XSS/CSP statique, grants, chemins, redirections TMDb et ICS; main et worktrees propres. Le schéma Draft 2020-12 est parsé mais non validé par un validateur complet. Tests Peergos/navigateur/CSP runtime, TMDb et médias réels, codecs, DNS/S3 et déploiement restent non exécutés.
