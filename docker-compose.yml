@@ -1,5 +1,6 @@
 services:
   peergos:
+    # Provide a complete, explicitly pinned image reference; do not use a floating tag.
     image: ${PEERGOS_IMAGE:?Set PEERGOS_IMAGE to a reviewed tag or digest}
     restart: unless-stopped
     command:
@@ -43,6 +44,7 @@ services:
       - "4001:4001/udp"
 
   caddy:
+    # The standard Caddy build handles apex TLS, but needs a custom DNS module for wildcard TLS.
     image: ${CADDY_IMAGE:?Set CADDY_IMAGE to a reviewed tag or digest}
     restart: unless-stopped
     depends_on:
