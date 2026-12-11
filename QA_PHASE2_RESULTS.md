@@ -10,8 +10,17 @@
   le README ne cite qu'un jeu Doom utilisant jsdosbox. Ces constats sont
   rapportés à la révision indiquée dans les rapports sources; ils ne valent pas
   vérification de fonctionnalités.
-- Le rapport de manifests couvre sept candidats à une révision épinglée. Les
-  autres manifests ne sont pas audités dans cette phase.
+- Au commit Peergos épinglé
+  [`0fb0ac3a99b6ab96c78ecc55f5df5923d242c65a`](https://github.com/Peergos/example-apps/commit/0fb0ac3a99b6ab96c78ecc55f5df5923d242c65a),
+  le rapport de manifests inspecte les 14 dossiers présents — VLC.js, Audio
+  Player, Webamp, Album, PhotoRoll, Image Slideshow, TUI Image Editor, Metadata
+  Scrubber, WebOffice, TUI Markdown Editor, Plain Notes, tldraw v1, Passwords
+  et Ebook Reader — ainsi que l'absence de `jsdosbox/` et de ses deux fichiers
+  attendus. Pour les 14, il retranscrit champs de manifeste, extensions/types,
+  permissions et références visibles dans `assets/index.html`.
+- Cet audit statique n'inspecte pas les bundles ou scripts référencés, leurs
+  dépendances ni les requêtes qu'ils peuvent effectuer. Les rapports de licence
+  restent partiels; l'absence de trafic externe/CSP n'est pas établie.
 - Les contrats d'API et de permissions sont décrits à partir de la documentation
   Custom Apps Peergos. Les rapports distinguent le contrat publié du
   comportement qui nécessiterait un serveur réel.
@@ -26,12 +35,12 @@ Dans le worktree `worker_tests`, après la correction :
 
 | Commande | Résultat |
 | --- | --- |
-| `git diff --check` | Réussie (code retour 0, aucune sortie). |
+| `git diff --check` | Réussie (code retour 0, aucune sortie) après mise à jour des rapports QA. |
 | `git status --short --branch` | A montré uniquement les documents QA de ce worktree en modification avant commit. |
 
 Après la fusion du premier rapport QA, `git show --check` sur le dépôt principal
 a signalé un espace final sur la ligne de date ci-dessus. Il a été retiré dans
-ce correctif; ce contrôle après fusion explique la correction de forme.
+le correctif QA suivant.
 
 Aucun build, lint applicatif ou test automatisé n'est applicable : le dépôt ne
 contient pas encore les applications ou une suite de tests de phase 2.
