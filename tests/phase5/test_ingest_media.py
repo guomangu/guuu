@@ -51,6 +51,26 @@ class SafePathTests(unittest.TestCase):
             self.assertEqual(root.resolve(), destination.parent.parent)
             self.assertTrue(destination.is_relative_to(root.resolve()))
 
+    def test_ensure_destination_rejects_symlink_escape(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "root"
+            outside = Path(temporary) / "outside"
+            root.mkdir()
+            outside.mkdir()
+            try:
+                (root / "Films").symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as error:
+                self.skipTest(f"directory symlinks are unavailable: {error}")
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.ensure_destination(root, ["Films", "Movie"], "Movie.mp4")
+
+    def test_year_validation_accepts_boundaries_and_rejects_outside(self):
+        self.assertEqual(1800, ingest_media.validate_year(1800))
+        self.assertEqual(2200, ingest_media.validate_year(2200))
+        for year in (1799, 2201):
+            with self.subTest(year=year), self.assertRaises(ingest_media.IngestError):
+                ingest_media.validate_year(year)
+
     def test_atomic_write_creates_new_file_and_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "metadata.json"
