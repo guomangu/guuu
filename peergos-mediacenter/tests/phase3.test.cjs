@@ -696,6 +696,25 @@ test('media error details distinguish unsupported source, network, decode, abort
   assert.equal(playback.errorDetails(0).kind, 'unknown');
 });
 
+test('media file URLs allow the page origin and configured preview API origin only', () => {
+  const resolve = loadMediaCenterFallbackHelpers().MediaCenterPlayback.resolveTrustedFileUrl;
+  assert.equal(typeof resolve, 'function', 'app exposes the URL allowlist used before loading media');
+
+  const pageHref = 'https://guuu.fr/';
+  const mediaPath = '/peergos-api/v0/folder/preview-readonly/Film.mkv';
+  const sameOrigin = 'https://guuu.fr/peergos-api/v0/folder/preview-readonly/Film.mkv';
+  const previewApiBase = 'https://api.guuu.fr/peergos-api/v0';
+  const apiMediaUrl = 'https://api.guuu.fr/peergos-api/v0/folder/preview-readonly/Film.mkv';
+
+  assert.equal(resolve(mediaPath, pageHref, ''), sameOrigin, 'same-origin file URLs remain the default');
+  assert.equal(resolve(mediaPath, pageHref, undefined), sameOrigin, 'an absent API config still permits relative same-origin URLs');
+  assert.equal(resolve(apiMediaUrl, pageHref, ''), '', 'a cross-origin API is rejected until explicitly configured');
+  assert.equal(resolve(apiMediaUrl, pageHref, previewApiBase), apiMediaUrl, 'the configured preview API origin is trusted');
+  assert.equal(resolve('https://media-attacker.example/Film.mkv', pageHref, previewApiBase), '', 'unconfigured third-party hosts are rejected');
+  assert.equal(resolve('https://user:secret@api.guuu.fr/Film.mkv', pageHref, previewApiBase), '', 'credential-bearing URLs are rejected');
+  assert.equal(resolve('javascript:alert(1)', pageHref, previewApiBase), '', 'non-HTTP schemes are rejected');
+});
+
 test('player errors stop progress polling without overwriting the saved position', () => {
   const app = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
   const handler = app.match(/player\.onerror\s*=\s*\(\)\s*=>\s*\{([\s\S]*?)\n\s*\};/);
