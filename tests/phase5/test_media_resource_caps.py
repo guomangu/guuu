@@ -134,32 +134,66 @@ class CgroupLimitTests(unittest.TestCase):
 
 
 class AdaptiveCpuBudgetMathTests(unittest.TestCase):
-    def test_proc_stat_parser_and_idle_fraction_use_synthetic_counters(self):
+    def test_proc_stat_parser_and_idle_fraction_use_only_the_affinity_mask(self):
         previous = ingest_media.parse_proc_stat_counters(
-            "cpu 100 0 50 700 150 0 0 0\n"
-            "cpu0 50 0 20 350 80 0 0 0\n"
+            "cpu 9000 0 0 1000 0 0 0 0\n"
+            "cpu0 100 0 0 900 0 0 0 0\n"
+            "cpu1 100 0 0 0 0 0 0 0\n"
+            "cpu2 100 0 0 900 0 0 0 0\n",
+            {0, 1},
         )
         current = ingest_media.parse_proc_stat_counters(
-            "cpu 200 0 100 1200 200 200 100 0\n"
-            "cpu0 100 0 40 600 100 0 0 0\n"
+            "cpu 10000 0 0 2000 0 0 0 0\n"
+            "cpu0 200 0 0 1000 0 0 0 0\n"
+            "cpu1 200 0 0 0 0 0 0 0\n"
+            "cpu2 200 0 0 1000 0 0 0 0\n",
+            {0, 1},
         )
 
-        self.assertEqual((1000, 850), previous)
-        self.assertEqual((2000, 1400), current)
-        self.assertAlmostEqual(0.55, ingest_media.cpu_idle_fraction(previous, current))
+        self.assertEqual({0: (1000, 900), 1: (100, 0)}, previous)
+        self.assertEqual({0: (1200, 1000), 1: (200, 0)}, current)
+        self.assertAlmostEqual(100 / 300, ingest_media.cpu_idle_fraction(previous, current))
+        self.assertEqual(33, ingest_media.compute_cpu_quota_percent(
+            ingest_media.cpu_idle_fraction(previous, current), available_cpus=2,
+        ))
 
-    def test_cpu_count_and_adaptive_quota_curve_are_bounded(self):
-        with (
-            mock.patch.object(ingest_media.os, "sched_getaffinity", return_value={0, 2, 4}),
-            mock.patch.object(ingest_media.os, "cpu_count", return_value=8),
-        ):
-            self.assertEqual(3, ingest_media.available_cpu_count())
+        # Pinning to busy cpu1 must ignore the completely idle cpu2 and host aggregate.
+        busy_previous = ingest_media.parse_proc_stat_counters(
+            "cpu 1000 0 0 9000 0 0 0 0\n"
+            "cpu1 100 0 0 0 0 0 0 0\n"
+            "cpu2 100 0 0 900 0 0 0 0\n",
+            {1},
+        )
+        busy_current = ingest_media.parse_proc_stat_counters(
+            "cpu 1000 0 0 10000 0 0 0 0\n"
+            "cpu1 200 0 0 0 0 0 0 0\n"
+            "cpu2 200 0 0 1000 0 0 0 0\n",
+            {1},
+        )
+        busy_idle = ingest_media.cpu_idle_fraction(busy_previous, busy_current)
+        self.assertEqual(0.0, busy_idle)
+        self.assertEqual(0, ingest_media.compute_cpu_quota_percent(busy_idle, available_cpus=1))
+
+    def test_affinity_parser_fails_closed_for_missing_or_changed_cpu_counters(self):
+        with self.assertRaisesRegex(ValueError, "missing one or more CPUs"):
+            ingest_media.parse_proc_stat_counters("cpu0 10 0 0 5 0 0 0 0\n", {0, 2})
+        with self.assertRaisesRegex(ValueError, "same affinity mask"):
+            ingest_media.cpu_idle_fraction({0: (10, 5), 1: (10, 5)}, {1: (20, 10), 2: (20, 10)})
+
+    def test_available_cpu_ids_are_required_and_match_the_sampled_affinity(self):
+        with mock.patch.object(ingest_media.os, "sched_getaffinity", return_value={1, 3}):
+            self.assertEqual(frozenset({1, 3}), ingest_media.available_cpu_ids())
+            self.assertEqual(2, ingest_media.available_cpu_count())
         with (
             mock.patch.object(ingest_media.os, "sched_getaffinity", side_effect=OSError("synthetic")),
-            mock.patch.object(ingest_media.os, "cpu_count", return_value=4),
+            mock.patch.object(ingest_media.os, "cpu_count", return_value=8),
         ):
-            self.assertEqual(4, ingest_media.available_cpu_count())
+            with self.assertRaisesRegex(ingest_media.IngestError, "affinity"):
+                ingest_media.available_cpu_ids()
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.available_cpu_count()
 
+    def test_cpu_count_and_adaptive_quota_curve_are_bounded(self):
         cases = (
             (0.0, 4, 50, 0),
             (0.1, 4, 50, 20),
@@ -180,7 +214,11 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         self.assertFalse(ingest_media.cpu_quota_sample_due(20.0, 15.0, interval_seconds=5.1))
 
     def test_initial_zero_budget_waits_in_five_second_samples_until_positive_capacity(self):
-        stats = iter(((1000, 900), (1100, 900), (1200, 920)))
+        stats = iter((
+            {0: (100, 90), 1: (100, 0)},
+            {0: (110, 90), 1: (110, 0)},
+            {0: (120, 100), 1: (120, 0)},
+        ))
         sleeps = []
         monotonic = [0.0]
 
@@ -192,22 +230,26 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
             quota, latest = ingest_media.wait_for_initial_cpu_budget(
                 50,
                 cpu_stat_reader=lambda: next(stats),
-                available_cpu_count_provider=lambda: 4,
+                available_cpu_count_provider=lambda: 2,
                 sleeper=fake_sleep,
                 sample_interval_seconds=5,
                 timeout_seconds=30,
                 headroom_check=lambda: None,
             )
 
-        self.assertEqual(40, quota)
-        self.assertEqual((1200, 920), latest)
+        self.assertEqual(50, quota)
+        self.assertEqual({0: (120, 100), 1: (120, 0)}, latest)
         self.assertEqual([5, 5], sleeps)
 
     def test_initial_zero_budget_timeout_fails_without_ever_authorizing_media(self):
         reads = []
         sleeps = []
         monotonic = [0.0]
-        zero_samples = iter(((1000, 900), (1100, 900), (1200, 900)))
+        zero_samples = iter((
+            {0: (100, 90), 1: (100, 0)},
+            {0: (110, 90), 1: (110, 0)},
+            {0: (120, 90), 1: (120, 0)},
+        ))
 
         def fixed_zero_capacity():
             reads.append(None)
@@ -222,7 +264,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                 ingest_media.wait_for_initial_cpu_budget(
                     50,
                     cpu_stat_reader=fixed_zero_capacity,
-                    available_cpu_count_provider=lambda: 4,
+                    available_cpu_count_provider=lambda: 2,
                     sleeper=fake_sleep,
                     sample_interval_seconds=5,
                     timeout_seconds=10,
@@ -264,7 +306,11 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
 
     def test_run_program_applies_only_synthetic_cpu_samples_spaced_by_five_seconds(self):
         monotonic = [0.0]
-        cpu_samples = iter(((2000, 950), (3000, 950), (4000, 1900)))
+        cpu_samples = iter((
+            {0: (2000, 1000), 1: (2000, 1000)},
+            {0: (3000, 1000), 1: (3000, 1000)},
+            {0: (4000, 2000), 1: (4000, 2000)},
+        ))
         transitions = []
 
         class FakePipe:
@@ -308,13 +354,13 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                 cpu_quota_percent=50,
                 host_min_available_bytes=512 * 1024**2,
                 _cpu_stat_reader=lambda: next(cpu_samples),
-                _available_cpu_count_provider=lambda: 4,
+                _available_cpu_count_provider=lambda: 2,
                 _budget_applier=fake_budget_applier,
                 _process_factory=lambda *_args, **_kwargs: FakeProcess(),
                 _clock=lambda: monotonic[0],
                 _sleeper=lambda _seconds: None,
                 _headroom_checker=lambda: None,
-                _initial_budget_waiter=lambda *_args, **_kwargs: (50, (1000, 900)),
+                _initial_budget_waiter=lambda *_args, **_kwargs: (50, {0: (1000, 900), 1: (1000, 900)}),
             )
 
         self.assertEqual(0, completed.returncode)
@@ -367,6 +413,228 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         self.assertTrue(any(event == ("verify_state", "synthetic.scope", True) for event in events))
         self.assertTrue(any(event == ("verify_state", "synthetic.scope", False) for event in events))
         self.assertIn(("verify_limits", "synthetic.scope", 256 * 1024**2, 1), events)
+
+    def test_initial_clip_budget_wait_has_no_deadline_and_keeps_checking_headroom(self):
+        samples = iter((
+            {0: (100, 90)},
+            {0: (110, 90)},
+            {0: (120, 90)},
+            {0: (130, 100)},
+        ))
+        sleeps = []
+        headroom_checks = []
+
+        budget, latest = ingest_media.wait_for_initial_cpu_budget(
+            50,
+            cpu_stat_reader=lambda: next(samples),
+            available_cpu_count_provider=lambda: 1,
+            sleeper=sleeps.append,
+            sample_interval_seconds=5,
+            timeout_seconds=None,
+            headroom_check=lambda: headroom_checks.append("checked"),
+        )
+
+        self.assertEqual(50, budget)
+        self.assertEqual({0: (130, 100)}, latest)
+        self.assertEqual([5, 5, 5], sleeps)
+        self.assertEqual(3, len(headroom_checks), "host memory reserve must be checked while waiting and at resume")
+
+    def test_run_program_timeout_none_keeps_mocked_supervision_until_process_exits(self):
+        monotonic = [0.0]
+        cpu_samples = iter((
+            {0: (110, 90)},
+            {0: (120, 100)},
+            {0: (130, 100)},
+        ))
+        requested_quotas = []
+        headroom_checks = []
+        initial_wait_options = {}
+
+        class FakePipe:
+            def read(self, _limit):
+                return b""
+
+            def close(self):
+                return None
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = FakePipe()
+                self.stderr = FakePipe()
+                self.returncode = None
+                self.wait_count = 0
+
+            def wait(self, timeout=None):
+                self.wait_count += 1
+                monotonic[0] += timeout or 0
+                if self.wait_count < 4:
+                    raise ingest_media.subprocess.TimeoutExpired("synthetic-clip-child", timeout)
+                self.returncode = 0
+                return 0
+
+            def kill(self):
+                self.returncode = -9
+
+        process = FakeProcess()
+
+        def fake_initial_budget(*_args, **kwargs):
+            initial_wait_options.update(kwargs)
+            return 50, {0: (100, 90)}
+
+        def fake_budget_applier(_unit, _memory, desired, _applied, _frozen):
+            requested_quotas.append(desired)
+            return (1, True) if desired == 0 else (desired, False)
+
+        with (
+            mock.patch.object(ingest_media, "_systemd_media_command", return_value=(["/mock/systemd-run"], "clip.scope")),
+            mock.patch.object(ingest_media, "_media_process_lock", return_value=987654),
+            mock.patch.object(ingest_media.fcntl, "flock"),
+            mock.patch.object(ingest_media.os, "close"),
+            mock.patch.object(ingest_media, "_confirm_systemd_scope_inactive"),
+        ):
+            completed = ingest_media.run_program(
+                ["/mock/ffmpeg"],
+                timeout=None,
+                memory_limit_bytes=256 * 1024**2,
+                cpu_quota_percent=50,
+                host_min_available_bytes=512 * 1024**2,
+                _cpu_stat_reader=lambda: next(cpu_samples),
+                _available_cpu_count_provider=lambda: 1,
+                _budget_applier=fake_budget_applier,
+                _process_factory=lambda *_args, **_kwargs: process,
+                _clock=lambda: monotonic[0],
+                _headroom_checker=lambda: headroom_checks.append("checked"),
+                _initial_budget_waiter=fake_initial_budget,
+            )
+
+        self.assertEqual(0, completed.returncode)
+        self.assertIsNone(initial_wait_options.get("timeout_seconds"), "zero initial budget must have no wall deadline")
+        self.assertEqual([0, 50, 0], requested_quotas)
+        self.assertEqual(4, process.wait_count)
+        self.assertEqual(4, len(headroom_checks), "memory reserve is checked on every timeout poll plus startup")
+
+class NativeClipCommandTests(unittest.TestCase):
+    def _parse_clip(self, source: Path, destination: Path, operation: str, *extra: str):
+        return ingest_media.build_parser().parse_args([
+            "clip", "--input", str(source), "--output", str(destination),
+            "--operation", operation, *extra,
+        ])
+
+    def test_clip_operations_use_capped_native_args_and_preserve_the_source(self):
+        cases = (
+            ("cut-mp4", "cut.mp4", ("--start", "1.25", "--end", "3.5")),
+            ("remux-mp4", "remux.mp4", ()),
+            ("audio-mp3", "audio.mp3", ()),
+            ("audio-aac", "audio.m4a", ()),
+        )
+        source_bytes = b"synthetic media bytes"
+        limits = default_ingest_limits()
+        limits["MEDIA_MAX_OUTPUT_BYTES"] = 4096
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "input.mkv"
+            source.write_bytes(source_bytes)
+            for operation, name, extra in cases:
+                destination = root / name
+                args = self._parse_clip(source, destination, operation, *extra)
+                calls = []
+
+                def fake_run(argv, **kwargs):
+                    calls.append((argv, kwargs))
+                    Path(argv[-1]).write_bytes(b"bounded synthetic output")
+                    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+                with (
+                    mock.patch.object(ingest_media, "run_program", side_effect=fake_run),
+                    mock.patch.object(ingest_media, "load_media_limits", side_effect=AssertionError("test must not read .env")),
+                    mock.patch("builtins.print"),
+                ):
+                    ingest_media.clip_command(args, limits=limits, ffmpeg="/mock/ffmpeg")
+
+                self.assertEqual(1, len(calls))
+                argv, kwargs = calls[0]
+                self.assertEqual("/mock/ffmpeg", argv[0])
+                self.assertIsNone(kwargs["timeout"], "native Clip intentionally has no wall-clock deadline")
+                self.assertEqual(limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"], kwargs["memory_limit_bytes"])
+                self.assertEqual(limits["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"], kwargs["cpu_quota_percent"])
+                self.assertEqual(limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"], kwargs["host_min_available_bytes"])
+                self.assertEqual(["-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), argv[-1]], argv[-3:])
+                self.assertEqual("1", argv[argv.index("-threads:v") + 1])
+                self.assertEqual("1", argv[argv.index("-threads:a") + 1])
+                if operation == "cut-mp4":
+                    self.assertEqual("1.25", argv[argv.index("-ss") + 1])
+                    self.assertEqual("2.25", argv[argv.index("-t") + 1])
+                    self.assertIn("-c", argv)
+                    self.assertEqual("copy", argv[argv.index("-c") + 1])
+                elif operation == "remux-mp4":
+                    self.assertIn("-c", argv)
+                    self.assertEqual("copy", argv[argv.index("-c") + 1])
+                    self.assertNotIn("-ss", argv)
+                elif operation == "audio-mp3":
+                    self.assertEqual("libmp3lame", argv[argv.index("-c:a") + 1])
+                else:
+                    self.assertEqual("aac", argv[argv.index("-c:a") + 1])
+                self.assertEqual(source_bytes, source.read_bytes())
+                self.assertEqual(b"bounded synthetic output", destination.read_bytes())
+
+    def test_clip_rejects_bad_time_suffix_overwrite_and_oversized_input_before_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "input.mkv"
+            source.write_bytes(b"12345")
+            limits = default_ingest_limits()
+            invalid_cases = (
+                ("out.mp4", "cut-mp4", ("--start", "-1"), "non-negative"),
+                ("out.mp4", "cut-mp4", ("--start", "2", "--end", "2"), "greater than start"),
+                ("out.mp3", "cut-mp4", (), "requires an output ending"),
+                ("out.mkv", "remux-mp4", (), "requires an output ending"),
+                ("out.mp4", "remux-mp4", ("--start", "1"), "only with cut-mp4"),
+            )
+            for output_name, operation, extra, message in invalid_cases:
+                args = self._parse_clip(source, root / output_name, operation, *extra)
+                with mock.patch.object(ingest_media, "run_program") as run, mock.patch("builtins.print"):
+                    with self.assertRaisesRegex(ingest_media.IngestError, message):
+                        ingest_media.clip_command(args, limits=limits, ffmpeg="/mock/ffmpeg")
+                run.assert_not_called()
+
+            existing = root / "existing.mp4"
+            existing.write_bytes(b"do not replace")
+            args = self._parse_clip(source, existing, "remux-mp4")
+            with mock.patch.object(ingest_media, "run_program") as run, mock.patch("builtins.print"):
+                with self.assertRaisesRegex(ingest_media.IngestError, "Refusing to overwrite"):
+                    ingest_media.clip_command(args, limits=limits, ffmpeg="/mock/ffmpeg")
+            run.assert_not_called()
+            self.assertEqual(b"do not replace", existing.read_bytes())
+
+            limits["MEDIA_MAX_INPUT_BYTES"] = 4
+            args = self._parse_clip(source, root / "large.mp4", "remux-mp4")
+            with mock.patch.object(ingest_media, "run_program") as run, mock.patch("builtins.print"):
+                with self.assertRaisesRegex(ingest_media.IngestError, "MEDIA_MAX_INPUT_BYTES"):
+                    ingest_media.clip_command(args, limits=limits, ffmpeg="/mock/ffmpeg")
+            run.assert_not_called()
+            self.assertEqual(b"12345", source.read_bytes())
+
+    def test_clip_discards_output_at_the_configured_hard_cap(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "input.mkv"
+            source.write_bytes(b"synthetic source")
+            destination = root / "audio.mp3"
+            limits = default_ingest_limits()
+            limits["MEDIA_MAX_OUTPUT_BYTES"] = 8
+
+            def write_at_cap(argv, **_kwargs):
+                Path(argv[-1]).write_bytes(b"12345678")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            args = self._parse_clip(source, destination, "audio-mp3")
+            with mock.patch.object(ingest_media, "run_program", side_effect=write_at_cap), mock.patch("builtins.print"):
+                with self.assertRaisesRegex(ingest_media.IngestError, "MEDIA_MAX_OUTPUT_BYTES"):
+                    ingest_media.clip_command(args, limits=limits, ffmpeg="/mock/ffmpeg")
+
+            self.assertFalse(destination.exists())
+            self.assertEqual([source], list(root.iterdir()))
 
     def test_fake_quota_verification_failure_fails_closed(self):
         events = []

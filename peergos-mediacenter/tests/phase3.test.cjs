@@ -551,11 +551,12 @@ test('severe event-loop lag quickly reduces upload duty to one percent across si
   assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
 });
 
-test('upload duty recovers by one point only after at least 1200 responsive timer wakes', async () => {
+test('upload duty recovers by one point only after 30000 ms of responsive timer sleep', async () => {
   let monotonicNow = 0;
   let queue;
   let injectSlowWake = true;
   let responsiveWakes = 0;
+  let responsiveSleepMs = 0;
   const { queue: createdQueue } = makeSyntheticUploadQueue({
     limits: { uploadDutyCyclePercent: 50 },
     options: {
@@ -570,7 +571,8 @@ test('upload duty recovers by one point only after at least 1200 responsive time
           return;
         }
         responsiveWakes += 1;
-        if (responsiveWakes === 1199 || responsiveWakes === 1200) void queue.pause();
+        responsiveSleepMs += requestedMs;
+        if (responsiveSleepMs === 29_975 || responsiveSleepMs === 30_000) void queue.pause();
       },
     },
     fetchHandler: async () => {
@@ -587,6 +589,7 @@ test('upload duty recovers by one point only after at least 1200 responsive time
   await queue.start(syntheticWritableGrant);
   const beforeRecovery = queue.getState();
   assert.equal(responsiveWakes, 1199);
+  assert.equal(responsiveSleepMs, 29_975);
   assert.equal(beforeRecovery.effectiveUploadDutyCyclePercent, 25);
   assert.equal(beforeRecovery.lastDutyCycleAdjustmentPercent, -25);
   assert.ok(monotonicNow >= 30_000, 'recovery must require a long synthetic pacing window');
@@ -594,6 +597,7 @@ test('upload duty recovers by one point only after at least 1200 responsive time
   await queue.start(syntheticWritableGrant);
   const recovered = queue.getState();
   assert.equal(responsiveWakes, 1200);
+  assert.equal(responsiveSleepMs, 30_000);
   assert.equal(recovered.effectiveUploadDutyCyclePercent, 26);
   assert.equal(recovered.lastDutyCycleAdjustmentPercent, 1);
   assert.equal(queue.getItems()[0].status, 'paused');
