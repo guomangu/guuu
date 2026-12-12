@@ -483,11 +483,16 @@ test('browser upload duty defaults to 30% and hard-clamps generated config above
   const oversizedConfigQueue = makeSyntheticUploadQueue({
     limits: { uploadDutyCyclePercent: 75 },
   });
+  const oversizedSettingQueue = makeSyntheticUploadQueue({
+    options: { uploadDutyCyclePercent: 75 },
+  });
 
   assert.equal(defaultQueue.queue.getState().uploadDutyCyclePercent, 30);
   assert.equal(defaultQueue.queue.getState().effectiveUploadDutyCyclePercent, 30);
   assert.equal(oversizedConfigQueue.queue.getState().uploadDutyCyclePercent, 30);
   assert.equal(oversizedConfigQueue.queue.getState().effectiveUploadDutyCyclePercent, 30);
+  assert.equal(oversizedSettingQueue.queue.getState().uploadDutyCyclePercent, 30);
+  assert.equal(oversizedSettingQueue.queue.getState().effectiveUploadDutyCyclePercent, 30);
 });
 
 test('a late wake recalculates the remaining idle time toward the reduced duty target in the same block', async () => {
