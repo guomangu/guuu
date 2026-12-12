@@ -392,6 +392,35 @@ class FfmpegTests(unittest.TestCase):
 
 
 class StagingTests(unittest.TestCase):
+    def setUp(self):
+        # Stage tests must not inherit workstation configuration. In particular,
+        # chapter extraction must never let load_media_limits() open the repo's
+        # .env while this synthetic suite is running.
+        self.synthetic_limits = {
+            "MEDIA_FFMPEG_THREADS": 1,
+            "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60,
+            "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+            "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+            "MEDIA_MAX_INPUT_BYTES": 1024**2,
+            "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+        }
+        limits_patcher = mock.patch.object(
+            ingest_media, "load_media_limits", return_value=self.synthetic_limits
+        )
+        self.load_media_limits_mock = limits_patcher.start()
+        self.addCleanup(limits_patcher.stop)
+
+        # A missing per-test mock must fail closed instead of probing the host
+        # for installed media tools or starting a real process.
+        for attribute in ("require_program", "run_program"):
+            patcher = mock.patch.object(
+                ingest_media,
+                attribute,
+                side_effect=AssertionError(f"unexpected real media operation: {attribute}"),
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     @staticmethod
     def music_args(source, output, *, artist="Synthetic Artist", album="Synthetic Album",
                    track_title=None, track_number=None, disc_number=None, year=None, overview=None):
@@ -716,8 +745,12 @@ class StagingTests(unittest.TestCase):
             ):
                 ingest_media.stage_command(args)
 
+            self.load_media_limits_mock.assert_called_once_with()
             require.assert_called_once_with("ffprobe")
             run.assert_called_once()
+            self.assertEqual(60, run.call_args.kwargs["timeout"])
+            self.assertEqual(256 * 1024**2, run.call_args.kwargs["memory_limit_bytes"])
+            self.assertEqual(512 * 1024**2, run.call_args.kwargs["host_min_available_bytes"])
             argv = run.call_args.args[0]
             self.assertEqual("/usr/bin/ffprobe", argv[0])
             self.assertIn("-show_chapters", argv)
