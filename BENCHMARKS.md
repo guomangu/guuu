@@ -326,3 +326,31 @@ Le test statique P3 contrôlait l'existence de chaque fichier référencé dans 
 | Rendre P3 et le test du générateur répétables dans un checkout vierge, sans `.env`, artefact ignoré ou changement d'asset | 8 | 9 | 3 | 24 | Retenue |
 
 Approche: conserver l'assertion sur le chemin public attendu dans le HTML, distinguer ce fichier généré des ressources source, et appeler la fonction Python `build` avec `.env.example` et des destinations `TemporaryDirectory`. Les cas couvrent le rendu numérique allowlisté, sa stabilité et le rejet de toute interpolation de valeurs étrangères à la liste blanche. Le nettoyage est lié au cycle de vie du répertoire temporaire; aucune dépendance ni logique de production n'est ajoutée. La génération vers les dossiers d'applications ne reste nécessaire qu'avant la création du paquet lorsque les limites publiques locales changent.
+
+## Cycle 29 — Isoler les tests synthétiques de staging
+
+### Audit interne
+
+Les tests légers de `StagingTests` peuvent passer par des chemins de staging qui
+consultent indirectement `load_media_limits()` et donc la configuration locale
+par défaut. Le jalon vise à donner à ces tests des limites synthétiques explicites
+et à garantir le nettoyage de leurs patchs, sans changer le comportement de
+production. La vérification compare les mêmes tests dans un export Git vierge et
+sur `main` avec de petits octets synthétiques et `ffprobe` simulé.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [Documentation officielle Python — `unittest.mock.patch`](https://docs.python.org/3/library/unittest.mock.html#patch) et [nettoyage `TestCase.addCleanup`](https://docs.python.org/3/library/unittest.html#unittest.TestCase.addCleanup) | Documentation Python; la distribution CPython est sous [Python Software Foundation License Version 2](https://docs.python.org/3/license.html). Les API sont comparées pour leur comportement; aucun code n'est copié. | Injecter un objet de limites explicite dans le test et enregistrer le retrait du patch avec le mécanisme de nettoyage du cas de test, y compris si une assertion échoue. |
+| `tests/phase5/test_ingest_media.py` | Code interne; aucun composant externe ajouté. | Restreindre la validation au groupe `StagingTests` léger et synthétique; les tests de ressources, runner, processus réels et médias restent hors périmètre. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Isoler les tests de staging légers de la configuration implicite et comparer leur exécution entre archive Git et `main` | 8 | 10 | 2 | 40 | Retenue |
+
+La note de licence ne constitue pas un audit de toute la distribution Python du
+poste; elle identifie la licence de la source officielle consultée. Le jalon
+n'ajoute aucune dépendance et ne reprend aucun code Python externe.
