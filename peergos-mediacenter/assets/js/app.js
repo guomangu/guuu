@@ -452,7 +452,7 @@
     for (const path of episodePaths(episode)) {
       const folderMatch = path.match(/(?:^|[/\\])(?:saison|season)\s*0*(\d{1,4})(?=$|[/\\])/i);
       const namedMatch = path.match(/\bS\s*0*(\d{1,4})\s*E\s*\d{1,4}\b/i);
-      const value = folderMatch && folderMatch[1] || namedMatch && namedMatch[1];
+      const value = folderMatch?.[1] ?? namedMatch?.[1];
       if (value !== undefined) return Number(value);
     }
     return null;
@@ -465,7 +465,7 @@
       const namedPattern = path.match(/\b(?:episode|ep|e)\s*0*(\d{1,4})\b/i);
       const filename = path.split(/[\\/]/).pop() || '';
       const leadingPattern = filename.match(/^0*(\d{1,4})(?=[\s._-]|$)/);
-      const value = seasonPattern && seasonPattern[1] || namedPattern && namedPattern[1] || leadingPattern && leadingPattern[1];
+      const value = seasonPattern?.[1] ?? namedPattern?.[1] ?? leadingPattern?.[1];
       if (value !== undefined) return Number(value);
     }
     return null;
