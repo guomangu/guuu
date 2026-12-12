@@ -30,7 +30,7 @@ class PublicMediaConfigBuilderTests(unittest.TestCase):
         self.assertEqual(set(builder.PUBLIC_LIMITS), set(values))
         self.assertTrue(all(type(value) is int for value in values.values()))
         self.assertLessEqual(values["MEDIA_UPLOAD_CHUNK_BYTES"], 1024 * 1024)
-        self.assertEqual(50, values["MEDIA_UPLOAD_DUTY_CYCLE_PERCENT"])
+        self.assertEqual(30, values["MEDIA_UPLOAD_DUTY_CYCLE_PERCENT"])
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -53,7 +53,8 @@ class PublicMediaConfigBuilderTests(unittest.TestCase):
         example = ENV_EXAMPLE.read_text(encoding="utf-8")
         cases = (
             ("MEDIA_UPLOAD_CHUNK_BYTES", str(5 * 1024 * 1024 + 1)),
-            ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "51"),
+            ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "31"),
+            ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "75"),
             ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "0"),
         )
         for key, invalid_value in cases:
@@ -92,9 +93,9 @@ class PublicMediaConfigBuilderTests(unittest.TestCase):
             values = builder.load_public_limits(env_path=env_file)
             generated = output.read_text(encoding="utf-8")
 
-        self.assertEqual(50, values["MEDIA_UPLOAD_DUTY_CYCLE_PERCENT"])
+        self.assertEqual(30, values["MEDIA_UPLOAD_DUTY_CYCLE_PERCENT"])
         self.assertEqual(1024 * 1024, values["MEDIA_UPLOAD_CHUNK_BYTES"])
-        self.assertIn("uploadDutyCyclePercent: 50", generated)
+        self.assertIn("uploadDutyCyclePercent: 30", generated)
         self.assertIn("uploadChunkBytes: 1048576", generated)
 
     def test_unallowlisted_secret_sentinel_is_never_interpolated(self):

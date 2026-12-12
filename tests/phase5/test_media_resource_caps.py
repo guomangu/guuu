@@ -109,15 +109,16 @@ print(f"IMPORT_OK_WITHOUT_SYSTEM_PROBE process_invocations={len(process_invocati
 class CgroupLimitTests(unittest.TestCase):
     def test_child_verifier_accepts_only_exact_percentage_cpu_caps(self):
         cases = (
-            (50, 1610612736, 0, "50000 100000", True),
+            (30, 1610612736, 0, "30000 100000", True),
             (25, 1610612736, 0, "25000 100000", True),
             (1, 1610612736, 0, "1000 100000", True),
-            (50, 1610612737, 0, "50000 100000", False),
-            (50, 1610612736, 1, "50000 100000", False),
-            (50, 1610612736, 0, "49999 100000", False),
-            (50, 1610612736, 0, "100000 100000", False),
-            (50, 1610612736, 0, "max 100000", False),
-            (50, "max", 0, "50000 100000", False),
+            (31, 1610612736, 0, "31000 100000", False),
+            (30, 1610612737, 0, "30000 100000", False),
+            (30, 1610612736, 1, "30000 100000", False),
+            (30, 1610612736, 0, "29999 100000", False),
+            (30, 1610612736, 0, "100000 100000", False),
+            (30, 1610612736, 0, "max 100000", False),
+            (30, "max", 0, "30000 100000", False),
         )
         for cpu_quota_percent, memory_max, swap_max, cpu_max, expected in cases:
             with self.subTest(cpu_quota_percent=cpu_quota_percent, memory_max=memory_max, swap_max=swap_max, cpu_max=cpu_max), tempfile.TemporaryDirectory() as temporary:
@@ -153,7 +154,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         self.assertEqual({0: (1000, 900), 1: (100, 0)}, previous)
         self.assertEqual({0: (1200, 1000), 1: (200, 0)}, current)
         self.assertAlmostEqual(100 / 300, ingest_media.cpu_idle_fraction(previous, current))
-        self.assertEqual(33, ingest_media.compute_cpu_quota_percent(
+        self.assertEqual(20, ingest_media.compute_cpu_quota_percent(
             ingest_media.cpu_idle_fraction(previous, current), available_cpus=2,
         ))
 
@@ -195,11 +196,11 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
 
     def test_cpu_count_and_adaptive_quota_curve_are_bounded(self):
         cases = (
-            (0.0, 4, 50, 0),
-            (0.1, 4, 50, 20),
-            (0.25, 4, 50, 50),
-            (1.0, 8, 40, 40),
-            (0.333, 3, 50, 49),
+            (0.0, 4, 30, 0),
+            (0.1, 4, 30, 12),
+            (0.25, 4, 30, 30),
+            (1.0, 8, 25, 25),
+            (0.333, 3, 30, 29),
         )
         for idle_fraction, cpu_count, hard_cap, expected in cases:
             with self.subTest(idle_fraction=idle_fraction, cpu_count=cpu_count, hard_cap=hard_cap):
@@ -228,7 +229,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
 
         with mock.patch.object(ingest_media.time, "monotonic", side_effect=lambda: monotonic[0]):
             quota, latest = ingest_media.wait_for_initial_cpu_budget(
-                50,
+                30,
                 cpu_stat_reader=lambda: next(stats),
                 available_cpu_count_provider=lambda: 2,
                 sleeper=fake_sleep,
@@ -237,7 +238,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                 headroom_check=lambda: None,
             )
 
-        self.assertEqual(50, quota)
+        self.assertEqual(30, quota)
         self.assertEqual({0: (120, 100), 1: (120, 0)}, latest)
         self.assertEqual([5, 5], sleeps)
 
@@ -262,7 +263,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         with mock.patch.object(ingest_media.time, "monotonic", side_effect=lambda: monotonic[0]):
             with self.assertRaises(ingest_media.IngestError):
                 ingest_media.wait_for_initial_cpu_budget(
-                    50,
+                    30,
                     cpu_stat_reader=fixed_zero_capacity,
                     available_cpu_count_provider=lambda: 2,
                     sleeper=fake_sleep,
@@ -291,7 +292,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                     ["/mock/ffmpeg"],
                     timeout=30,
                     memory_limit_bytes=256 * 1024**2,
-                    cpu_quota_percent=50,
+                    cpu_quota_percent=30,
                     host_min_available_bytes=512 * 1024**2,
                     _headroom_checker=lambda *_args, **_kwargs: None,
                     _initial_budget_waiter=refuse_initial_budget,
@@ -351,7 +352,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                 ["/mock/ffmpeg"],
                 timeout=20,
                 memory_limit_bytes=256 * 1024**2,
-                cpu_quota_percent=50,
+                cpu_quota_percent=30,
                 host_min_available_bytes=512 * 1024**2,
                 _cpu_stat_reader=lambda: next(cpu_samples),
                 _available_cpu_count_provider=lambda: 2,
@@ -360,16 +361,16 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                 _clock=lambda: monotonic[0],
                 _sleeper=lambda _seconds: None,
                 _headroom_checker=lambda: None,
-                _initial_budget_waiter=lambda *_args, **_kwargs: (50, {0: (1000, 900), 1: (1000, 900)}),
+                _initial_budget_waiter=lambda *_args, **_kwargs: (30, {0: (1000, 900), 1: (1000, 900)}),
             )
 
         self.assertEqual(0, completed.returncode)
         self.assertEqual([5, 10, 15], [transition[0] for transition in transitions])
-        self.assertEqual([10, 0, 50], [transition[3] for transition in transitions])
-        self.assertEqual([50, 10, 1], [transition[4] for transition in transitions])
+        self.assertEqual([6, 0, 30], [transition[3] for transition in transitions])
+        self.assertEqual([30, 6, 1], [transition[4] for transition in transitions])
         self.assertEqual([False, False, True], [transition[5] for transition in transitions])
 
-    def test_fake_quota_transitions_reduce_freeze_recover_and_cap_at_fifty(self):
+    def test_fake_quota_transitions_reduce_freeze_recover_and_cap_at_thirty(self):
         events = []
 
         def quota_setter(unit, percent):
@@ -384,11 +385,11 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         def state_verifier(unit, expected_frozen):
             events.append(("verify_state", unit, expected_frozen))
 
-        applied, frozen = 50, False
+        applied, frozen = 30, False
         for idle_fraction, desired_quota, expected_applied, expected_frozen in (
-            (0.1, 20, 20, False),
+            (0.1, 12, 12, False),
             (0.0, 0, 1, True),
-            (0.8, 50, 50, False),
+            (0.8, 30, 30, False),
         ):
             desired = ingest_media.compute_cpu_quota_percent(idle_fraction, 4)
             self.assertEqual(desired_quota, desired)
@@ -405,11 +406,11 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
             )
             self.assertEqual((expected_applied, expected_frozen), (applied, frozen))
 
-        self.assertEqual([20, 1, 50], [event[2] for event in events if event[0] == "quota"])
+        self.assertEqual([12, 1, 30], [event[2] for event in events if event[0] == "quota"])
         self.assertEqual([("freeze", "synthetic.scope"), ("thaw", "synthetic.scope")], [
             event for event in events if event[0] in {"freeze", "thaw"}
         ])
-        self.assertTrue(all(event[0] != "quota" or event[2] <= 50 for event in events))
+        self.assertTrue(all(event[0] != "quota" or event[2] <= 30 for event in events))
         self.assertTrue(any(event == ("verify_state", "synthetic.scope", True) for event in events))
         self.assertTrue(any(event == ("verify_state", "synthetic.scope", False) for event in events))
         self.assertIn(("verify_limits", "synthetic.scope", 256 * 1024**2, 1), events)
@@ -425,7 +426,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         headroom_checks = []
 
         budget, latest = ingest_media.wait_for_initial_cpu_budget(
-            50,
+            30,
             cpu_stat_reader=lambda: next(samples),
             available_cpu_count_provider=lambda: 1,
             sleeper=sleeps.append,
@@ -434,7 +435,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
             headroom_check=lambda: headroom_checks.append("checked"),
         )
 
-        self.assertEqual(50, budget)
+        self.assertEqual(30, budget)
         self.assertEqual({0: (130, 100)}, latest)
         self.assertEqual([5, 5, 5], sleeps)
         self.assertEqual(3, len(headroom_checks), "host memory reserve must be checked while waiting and at resume")
@@ -479,7 +480,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
 
         def fake_initial_budget(*_args, **kwargs):
             initial_wait_options.update(kwargs)
-            return 50, {0: (100, 90)}
+            return 30, {0: (100, 90)}
 
         def fake_budget_applier(_unit, _memory, desired, _applied, _frozen):
             requested_quotas.append(desired)
@@ -496,7 +497,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                 ["/mock/ffmpeg"],
                 timeout=None,
                 memory_limit_bytes=256 * 1024**2,
-                cpu_quota_percent=50,
+                cpu_quota_percent=30,
                 host_min_available_bytes=512 * 1024**2,
                 _cpu_stat_reader=lambda: next(cpu_samples),
                 _available_cpu_count_provider=lambda: 1,
@@ -509,7 +510,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
 
         self.assertEqual(0, completed.returncode)
         self.assertIsNone(initial_wait_options.get("timeout_seconds"), "zero initial budget must have no wall deadline")
-        self.assertEqual([0, 50, 0], requested_quotas)
+        self.assertEqual([0, 30, 0], requested_quotas)
         self.assertEqual(16, process.wait_count)
         self.assertEqual(16, len(headroom_checks), "memory reserve is checked on every timeout poll plus startup")
 
@@ -648,7 +649,7 @@ class NativeClipCommandTests(unittest.TestCase):
                 "synthetic.scope",
                 256 * 1024**2,
                 20,
-                50,
+                30,
                 False,
                 quota_setter=fail_quota_setter,
                 freezer=lambda *_args: self.fail("must not thaw or freeze after setter failure"),
@@ -675,14 +676,14 @@ class CgroupIntegrationTests(unittest.TestCase):
         )
         cap = 256 * 1024**2
         completed = ingest_media.run_program(
-            [sys.executable, "-c", probe], timeout=10, memory_limit_bytes=cap, cpu_quota_percent=50,
+            [sys.executable, "-c", probe], timeout=10, memory_limit_bytes=cap, cpu_quota_percent=30,
             host_min_available_bytes=512 * 1024**2,
         )
         cgroup_limits = json.loads(completed.stdout)
         self.assertEqual(str(cap), cgroup_limits["memory"])
         self.assertEqual("0", cgroup_limits["swap"])
         quota, period = (int(value) for value in cgroup_limits["cpu"].split())
-        self.assertEqual(50 * period, quota * 100)
+        self.assertEqual(30 * period, quota * 100)
 
         ffmpeg = shutil.which("ffmpeg")
         assert ffmpeg
@@ -692,7 +693,7 @@ class CgroupIntegrationTests(unittest.TestCase):
             "-c:v", "libx264", "-preset", "ultrafast", "-threads:v", "1", "-an", "-f", "null", "-",
         ]
         measurement = ingest_media.run_program(
-            command, timeout=30, memory_limit_bytes=cap, cpu_quota_percent=50,
+            command, timeout=30, memory_limit_bytes=cap, cpu_quota_percent=30,
             host_min_available_bytes=512 * 1024**2,
         )
         rss_match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", measurement.stderr)
@@ -704,8 +705,8 @@ class CgroupIntegrationTests(unittest.TestCase):
         self.assertGreater(peak_rss_kib, 0)
         self.assertLess(peak_rss_kib, cap // 1024)
         # /usr/bin/time rounds a short sub-second cgroup sample and can report
-        # slightly above 50 despite the exact cpu.max=50%-of-one-core assertion.
-        self.assertLessEqual(cpu_percent, 60)
+        # slightly above 30 despite the exact cpu.max=30%-of-one-core assertion.
+        self.assertLessEqual(cpu_percent, 40)
         print(f"Synthetic FFmpeg: peak RSS {peak_rss_kib} KiB; CPU {cpu_percent}%; cgroup memory.max {cgroup_limits['memory']}; cpu.max {cgroup_limits['cpu']}.")
 
     def test_actual_cgroup_memory_max_stops_an_oversized_synthetic_child(self):
@@ -713,7 +714,7 @@ class CgroupIntegrationTests(unittest.TestCase):
         script = "data=bytearray(512*1024*1024); [data.__setitem__(i,1) for i in range(0,len(data),4096)]"
         with self.assertRaisesRegex(ingest_media.IngestError, "cgroup memory ceiling"):
             ingest_media.run_program(
-                [sys.executable, "-c", script], timeout=20, memory_limit_bytes=256 * 1024**2, cpu_quota_percent=50,
+                [sys.executable, "-c", script], timeout=20, memory_limit_bytes=256 * 1024**2, cpu_quota_percent=30,
                 host_min_available_bytes=512 * 1024**2,
             )
 
@@ -777,7 +778,7 @@ class HostMemoryGateTests(unittest.TestCase):
                     ingest_media.run_program(
                         [sys.executable, "-c", "raise SystemExit(99)"],
                         memory_limit_bytes=cap,
-                        cpu_quota_percent=50,
+                        cpu_quota_percent=30,
                         host_min_available_bytes=reserve,
                     )
                 self.assertIn("MemAvailable", str(caught.exception))
@@ -809,7 +810,7 @@ class HostMemoryGateTests(unittest.TestCase):
                     [sys.executable, "-c", "import time; time.sleep(20)"],
                     timeout=10,
                     memory_limit_bytes=cap,
-                    cpu_quota_percent=50,
+                    cpu_quota_percent=30,
                     host_min_available_bytes=reserve,
                 )
 
@@ -849,7 +850,7 @@ class IngestLimitTests(unittest.TestCase):
     def test_media_limit_defaults_and_hard_bounds(self):
         defaults = ingest_media.load_media_limits(env_file=None, environ={})
         self.assertEqual(1, defaults["MEDIA_FFMPEG_THREADS"])
-        self.assertEqual(50, defaults["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"])
+        self.assertEqual(30, defaults["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"])
         self.assertEqual(7200, defaults["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
         self.assertEqual(1024 * 1024**2, defaults["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"])
         self.assertEqual(1024 * 1024**2, defaults["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
@@ -859,7 +860,8 @@ class IngestLimitTests(unittest.TestCase):
         for key, value in (
             ("MEDIA_FFMPEG_THREADS", "3"),
             ("MEDIA_FFMPEG_CPU_QUOTA_PERCENT", "0"),
-            ("MEDIA_FFMPEG_CPU_QUOTA_PERCENT", "51"),
+            ("MEDIA_FFMPEG_CPU_QUOTA_PERCENT", "31"),
+            ("MEDIA_FFMPEG_CPU_QUOTA_PERCENT", "75"),
             ("MEDIA_FFMPEG_CPU_QUOTA_PERCENT", "50; touch /tmp/should-not-run"),
             ("MEDIA_FFMPEG_TIMEOUT_SECONDS", "14401"),
             ("MEDIA_FFMPEG_MEMORY_LIMIT_BYTES", str(2 * 1024**3 + 1)),
@@ -881,7 +883,7 @@ class IngestLimitTests(unittest.TestCase):
                 )
                 self.assertEqual(value, limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
 
-        for value in (1, 25, 50):
+        for value in (1, 25, 30):
             with self.subTest(cpu_quota_percent=value):
                 limits = ingest_media.load_media_limits(
                     env_file=None,
@@ -898,18 +900,18 @@ class IngestLimitTests(unittest.TestCase):
             command, unit = ingest_media._systemd_media_command(
                 ["/mock/ffmpeg", "-version"],
                 memory_limit_bytes=256 * 1024**2,
-                cpu_quota_percent=50,
+                cpu_quota_percent=30,
             )
 
         self.assertRegex(unit, r"^guuu-media-1234-[0-9a-f]{32}\.scope$")
-        self.assertIn("--property=CPUQuota=50%", command)
+        self.assertIn("--property=CPUQuota=30%", command)
         runner_separator = command.index("--")
         self.assertEqual(str(256 * 1024**2), command[runner_separator + 3])
-        self.assertEqual("50", command[runner_separator + 4])
+        self.assertEqual("30", command[runner_separator + 4])
         self.assertEqual("--", command[runner_separator + 5])
         self.assertEqual(["/mock/ffmpeg", "-version"], command[runner_separator + 6 :])
 
-        for invalid in (0, 51, True, 50.0):
+        for invalid in (0, 31, 75, True, 30.0):
             with self.subTest(cpu_quota_percent=invalid), self.assertRaises(ingest_media.IngestError):
                 ingest_media._systemd_media_command(
                     ["/mock/ffmpeg"],
@@ -972,7 +974,7 @@ class IngestLimitTests(unittest.TestCase):
             argv, kwargs = calls[0]
             self.assertEqual(90, kwargs["timeout"])
             self.assertEqual(1024 * 1024**2, kwargs["memory_limit_bytes"])
-            self.assertEqual(50, kwargs["cpu_quota_percent"])
+            self.assertEqual(30, kwargs["cpu_quota_percent"])
             self.assertEqual(1024 * 1024**2, kwargs["host_min_available_bytes"])
             self.assertEqual("1", argv[argv.index("-filter_threads") + 1])
             self.assertEqual("2", argv[argv.index("-threads:v") + 1])
@@ -1010,7 +1012,7 @@ class IngestLimitTests(unittest.TestCase):
             argv, kwargs = calls[0]
             self.assertEqual(7200, kwargs["timeout"])
             self.assertEqual(1024 * 1024**2, kwargs["memory_limit_bytes"])
-            self.assertEqual(50, kwargs["cpu_quota_percent"])
+            self.assertEqual(30, kwargs["cpu_quota_percent"])
             self.assertEqual(1024 * 1024**2, kwargs["host_min_available_bytes"])
             self.assertNotIn("-threads:v", argv)
             self.assertNotIn("-filter_threads", argv)
