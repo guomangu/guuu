@@ -34,7 +34,11 @@ services:
       - -default-quota
       - ${PEERGOS_DEFAULT_QUOTA:-2199023255552}
     environment:
-      JAVA_OPTS: ${JAVA_OPTS:?Set JAVA_OPTS in .env}
+      JAVA_TOOL_OPTIONS: "${JAVA_TOOL_OPTIONS:?Set JAVA_TOOL_OPTIONS in .env}"
+    # Keep Peergos within the host's configured resource budget. The JVM heap
+    # must stay below this cgroup limit to leave room for native allocations.
+    mem_limit: "${PEERGOS_MEMORY_LIMIT:?Set PEERGOS_MEMORY_LIMIT in .env}"
+    cpus: "${PEERGOS_CPU_LIMIT:?Set PEERGOS_CPU_LIMIT in .env}"
     volumes:
       - ${PEERGOS_DATA_DIR:-./peergos-data}:/opt/peergos/data
     expose:

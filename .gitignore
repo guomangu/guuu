@@ -10,6 +10,10 @@ caddy-config/
 *.log
 *.pid
 
+# Public resource limits generated from the local .env before app packaging
+peergos-clip-studio/assets/js/media-limits.generated.js
+peergos-mediacenter/assets/js/media-limits.generated.js
+
 # Local editor and operating-system files
 .DS_Store
 .idea/
