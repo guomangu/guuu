@@ -2,6 +2,7 @@
   "use strict";
 
   const MAX_CHUNK_BYTES = 5 * 1024 * 1024;
+  const MAX_RANGE_COMPARE_PART_BYTES = 1024 * 1024;
   const DEFAULT_CHUNK_BYTES = MAX_CHUNK_BYTES;
   const MAX_QUEUE_FILES = 1000;
   const MAX_QUEUE_BYTES = 2 * 1024 * 1024 * 1024 * 1024;
@@ -98,14 +99,81 @@
     }
   }
 
-  function equalBytes(left, right) {
-    if (left.byteLength !== right.byteLength) return false;
-    const leftBytes = new Uint8Array(left);
-    const rightBytes = new Uint8Array(right);
-    for (let index = 0; index < leftBytes.length; index += 1) {
-      if (leftBytes[index] !== rightBytes[index]) return false;
+  function byteView(value) {
+    if (value instanceof Uint8Array) return value;
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    return null;
+  }
+
+  function equalByteRanges(left, leftOffset, right, rightOffset, length) {
+    for (let index = 0; index < length; index += 1) {
+      if (left[leftOffset + index] !== right[rightOffset + index]) return false;
     }
     return true;
+  }
+
+  async function compareRangeStreams(response, file, start, end) {
+    const expectedLength = end - start;
+    const localSlice = file.slice(start, end);
+    if (
+      !response.body
+      || typeof response.body.getReader !== "function"
+      || !localSlice
+      || typeof localSlice.stream !== "function"
+    ) return false;
+
+    const remoteReader = response.body.getReader();
+    const localReader = localSlice.stream().getReader();
+    let remotePart = null;
+    let localPart = null;
+    let remoteOffset = 0;
+    let localOffset = 0;
+    let remoteDone = false;
+    let localDone = false;
+    let comparedBytes = 0;
+
+    try {
+      while (true) {
+        if (!remotePart || remoteOffset >= remotePart.byteLength) {
+          const next = await remoteReader.read();
+          remoteDone = next.done === true;
+          remotePart = remoteDone ? null : byteView(next.value);
+          remoteOffset = 0;
+          if (!remoteDone && (!remotePart || remotePart.byteLength > MAX_RANGE_COMPARE_PART_BYTES || remotePart.byteLength > expectedLength)) return false;
+        }
+        if (!localPart || localOffset >= localPart.byteLength) {
+          const next = await localReader.read();
+          localDone = next.done === true;
+          localPart = localDone ? null : byteView(next.value);
+          localOffset = 0;
+          if (!localDone && (!localPart || localPart.byteLength > MAX_RANGE_COMPARE_PART_BYTES || localPart.byteLength > expectedLength)) return false;
+        }
+
+        if (remoteDone || localDone) {
+          return remoteDone && localDone && comparedBytes === expectedLength;
+        }
+
+        const length = Math.min(
+          remotePart.byteLength - remoteOffset,
+          localPart.byteLength - localOffset,
+        );
+        if (length <= 0 || comparedBytes + length > expectedLength || comparedBytes + length > MAX_CHUNK_BYTES) return false;
+        if (!equalByteRanges(remotePart, remoteOffset, localPart, localOffset, length)) return false;
+        remoteOffset += length;
+        localOffset += length;
+        comparedBytes += length;
+      }
+    } finally {
+      if (!remoteDone) {
+        try { await remoteReader.cancel(); } catch (error) { /* Response stream is already closed. */ }
+      }
+      if (!localDone) {
+        try { await localReader.cancel(); } catch (error) { /* File stream is already closed. */ }
+      }
+      try { remoteReader.releaseLock(); } catch (error) { /* Reader may already be released. */ }
+      try { localReader.releaseLock(); } catch (error) { /* Reader may already be released. */ }
+    }
   }
 
   function createQueue(options) {
@@ -352,6 +420,7 @@
         await cancelResponseBody(response);
         return { state: "unknown", message: "Peergos n’a pas confirmé le Content-Range; vérifiez le fichier dans Peergos avant de reprendre." };
       }
+      await cancelResponseBody(response);
 
       if (firstRange.total === attempt.start) return { state: "unwritten", remoteSize: firstRange.total };
       if (firstRange.total !== attempt.end) {
@@ -385,19 +454,18 @@
         return { state: "unknown", message: "Peergos n’a pas confirmé la plage du dernier bloc; vérifiez le fichier avant de reprendre." };
       }
 
-      const declaredLength = Number(blockResponse.headers && blockResponse.headers.get("Content-Length"));
-      if (Number.isFinite(declaredLength) && declaredLength > MAX_CHUNK_BYTES) {
+      const rawLength = blockResponse.headers && blockResponse.headers.get("Content-Length");
+      const declaredLength = rawLength === null || rawLength === undefined ? null : Number(rawLength);
+      if (
+        (Number.isSafeInteger(declaredLength) && declaredLength !== blockLength)
+        || blockLength > MAX_CHUNK_BYTES
+      ) {
         await cancelResponseBody(blockResponse);
-        return { state: "unknown", message: "La plage reçue dépasse 5 Mio; aucune reprise automatique n’a été faite." };
+        return { state: "unknown", message: "La taille de la plage reçue est incohérente ou dépasse 5 Mio; aucune reprise automatique n’a été faite." };
       }
 
       try {
-        const remoteBytes = await blockResponse.arrayBuffer();
-        if (remoteBytes.byteLength !== blockLength || remoteBytes.byteLength > MAX_CHUNK_BYTES) {
-          return { state: "unknown", message: "La taille du dernier bloc distant est incohérente." };
-        }
-        const localBytes = await item.file.slice(attempt.start, attempt.end).arrayBuffer();
-        if (!equalBytes(remoteBytes, localBytes)) {
+        if (!await compareRangeStreams(blockResponse, item.file, attempt.start, attempt.end)) {
           return { state: "unknown", message: "Le dernier bloc distant ne correspond pas au fichier local; vérifiez-le manuellement." };
         }
       } catch (error) {
@@ -488,6 +556,7 @@
           emit();
           return false;
         }
+        await cancelResponseBody(response);
         activeItemId = null;
 
         if (response.status === 409) {
