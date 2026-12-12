@@ -116,16 +116,17 @@ test('déduplique avec une identité stable et conserve l’ordre du premier él
 });
 
 test('borne les éléments du catalogue et signale une troncature', async () => {
-  const { parseMediaReleaseCatalog, MAX_MEDIA_RELEASE_ITEMS } = await parser();
-  assert.equal(MAX_MEDIA_RELEASE_ITEMS, 10_000);
-  const items = Array.from({ length: MAX_MEDIA_RELEASE_ITEMS + 2 }, (_, index) => item({
+  const { parseMediaReleaseCatalog } = await parser();
+  const maxItems = 10_000;
+  const items = Array.from({ length: maxItems + 2 }, (_, index) => item({
     id: `item-${index}`,
+    mediaPath: `Films/item-${index}.mp4`,
     releaseDate: '2024-02-29',
   }));
   const result = parseMediaReleaseCatalog({ items });
 
-  assert.equal(result.events.length, MAX_MEDIA_RELEASE_ITEMS);
-  assert.equal(result.accepted, MAX_MEDIA_RELEASE_ITEMS);
+  assert.equal(result.events.length, maxItems);
+  assert.equal(result.accepted, maxItems);
   assert.equal(result.skipped, 2);
   assert.equal(result.truncated, true);
 });
@@ -257,6 +258,11 @@ test('le calendrier privé n’inclut pas les événements média dans la persis
   assert.doesNotMatch(persist[1], /mediaEvents/);
   assert.match(exportICS[1], /serializeICS\(events\)/);
   assert.doesNotMatch(exportICS[1], /mediaEvents/);
+});
+
+test('refreshCalendar n’expanse les sorties média que dans la plage FullCalendar visible', () => {
+  assert.match(appSource, /expandMediaReleaseEvents\(mediaEvents,\s*range\.activeStart,\s*range\.activeEnd/);
+  assert.match(appSource, /calendar\.addEventSource\(\[\.\.\.result\.events,\s*\.\.\.mediaResult\.events\]\)/);
 });
 
 test('les anniversaires des films se répètent sur les années visibles, pas les épisodes', async () => {
