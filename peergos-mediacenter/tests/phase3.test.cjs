@@ -552,11 +552,88 @@ test('scanner indexes pipeline movie, series, episode and music sidecars without
   assert.equal(series.children.length, 1);
   assert.equal(series.children[0].title, 'Pilot');
   assert.equal(series.children[0].type, 'episode');
+  assert.equal(series.children[0].seasonNumber, 1);
+  assert.equal(series.children[0].episodeNumber, 1);
   assert.equal(series.children[0].videoFile, 'S01E01 - Pilot.mp4');
   assert.equal(byType.get('Track').type, 'music');
   assert.equal(byType.get('Book').type, 'music', 'audiobook remains a generic audio record in the current catalogue');
   assert.equal(byType.has('Issue'), false, 'CBZ is not indexed as a comic view');
   assert.equal(records.some((record) => record.type === 'audiobook' || record.type === 'comic'), false);
+});
+
+test('scanner keeps safe episode numbering metadata and rejects invalid values', async () => {
+  const root = '/peergos-api/v0/folder/grant-episodes';
+  const responses = new Map([
+    [`${root}/`, { files: [], subFolders: ['Saison 04', 'Spéciaux', 'Bonus'] }],
+    [`${root}/Saison 04`, { files: [], subFolders: ['Episode prioritaire', 'Episode invalide'] }],
+    [`${root}/Saison 04/Episode prioritaire`, { files: ['prioritaire.mp4', 'metadata.json'], subFolders: [] }],
+    [`${root}/Saison 04/Episode prioritaire/metadata.json`, {
+      type: 'episode', title: 'Prioritaire', seasonNumber: 2, episodeNumber: 10, videoFile: 'prioritaire.mp4',
+    }],
+    [`${root}/Saison 04/Episode invalide`, { files: ['invalide.mp4', 'metadata.json'], subFolders: [] }],
+    [`${root}/Saison 04/Episode invalide/metadata.json`, {
+      type: 'episode', title: 'Invalide', seasonNumber: 10000, episodeNumber: '3', videoFile: 'invalide.mp4',
+    }],
+    [`${root}/Spéciaux`, { files: ['special.mp4', 'metadata.json'], subFolders: [] }],
+    [`${root}/Spéciaux/metadata.json`, {
+      type: 'episode', title: 'Spécial', seasonNumber: 0, episodeNumber: 1, videoFile: 'special.mp4',
+    }],
+    [`${root}/Bonus`, { files: ['bonus.mp4', 'metadata.json'], subFolders: [] }],
+    [`${root}/Bonus/metadata.json`, {
+      type: 'episode', title: 'Bonus', seasonNumber: null, episodeNumber: null, videoFile: 'bonus.mp4',
+    }],
+  ]);
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const value = responses.get(decodeURIComponent(String(url)));
+    return value ? jsonResponse(value) : jsonResponse({}, 404);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-episodes', stale: false, path: '/Series' }]);
+  const episodes = records.flatMap((record) => record.type === 'series' ? record.children : [record]).filter((record) => record.type === 'episode');
+  const byTitle = new Map(episodes.map((episode) => [episode.title, episode]));
+  assert.deepEqual(
+    [byTitle.get('Prioritaire').seasonNumber, byTitle.get('Prioritaire').episodeNumber],
+    [2, 10],
+    'explicit sidecar numbers must survive even when the folder implies another season',
+  );
+  assert.deepEqual(
+    [byTitle.get('Invalide').seasonNumber, byTitle.get('Invalide').episodeNumber],
+    [null, null],
+    'out-of-range and non-number values must be rejected instead of coerced',
+  );
+  assert.deepEqual(
+    [byTitle.get('Spécial').seasonNumber, byTitle.get('Spécial').episodeNumber],
+    [0, 1],
+    'season zero must remain available for specials',
+  );
+  assert.deepEqual(
+    [byTitle.get('Bonus').seasonNumber, byTitle.get('Bonus').episodeNumber],
+    [null, null],
+    'missing numbering must remain unknown for the interface path/name fallback',
+  );
+  assert.equal(byTitle.get('Prioritaire').grantId, 'grant-episodes');
+  assert.equal(byTitle.get('Prioritaire').relativePath, 'Saison 04/Episode prioritaire/prioritaire.mp4');
+});
+
+test('scanner retains deduplicated empty season folders without turning folders into playable children', async () => {
+  const root = '/peergos-api/v0/folder/series-grant';
+  const subfolders = ['Saison 2', 'Season 02', 'Saison 0', 'Season 3', 'Saison 10000', 'Saison bonus'];
+  const responses = new Map([
+    [`${root}/`, { files: ['metadata.json'], subFolders: subfolders }],
+    [`${root}/metadata.json`, { type: 'series', title: 'Série avec saisons vides' }],
+    ...subfolders.map((name) => [`${root}/${name}`, { files: [], subFolders: [] }]),
+  ]);
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const value = responses.get(decodeURIComponent(String(url)));
+    return value ? jsonResponse(value) : jsonResponse({}, 404);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'series-grant', stale: false }]);
+  assert.equal(records.length, 1);
+  assert.deepEqual(Array.from(records[0].seasonNumbers), [0, 2, 3]);
+  assert.deepEqual(Array.from(records[0].children), [], 'season folders stay absent from playable episode children');
 });
 
 test('scanner bounds untrusted sidecar text and subtitle collections', async () => {
@@ -619,6 +696,213 @@ function loadMediaCenterFallbackHelpers(fetchCalls = []) {
   });
   return window;
 }
+
+class SeasonTestElement {
+  constructor(tagName = 'div') {
+    this.tagName = tagName.toUpperCase();
+    this.children = [];
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.dataset = {};
+    this.style = {};
+    this.className = '';
+    this.classList = { contains: () => false, toggle() {} };
+    this.hidden = false;
+    this.disabled = false;
+    this.value = '';
+    this._text = '';
+  }
+
+  set textContent(value) {
+    this._text = String(value ?? '');
+    this.children = [];
+  }
+
+  get textContent() {
+    return this._text + this.children.map((child) => child.textContent).join('');
+  }
+
+  append(...nodes) {
+    this._text = '';
+    this.children.push(...nodes);
+  }
+
+  replaceChildren(...nodes) {
+    this._text = '';
+    this.children = [...nodes];
+  }
+
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
+  addEventListener(type, callback) {
+    const listeners = this.listeners.get(type) || [];
+    listeners.push(callback);
+    this.listeners.set(type, listeners);
+  }
+  dispatch(type) {
+    const event = { type, target: this, currentTarget: this, preventDefault() {} };
+    for (const listener of this.listeners.get(type) || []) listener(event);
+  }
+  querySelectorAll(selector) {
+    const className = selector.startsWith('.') ? selector.slice(1) : null;
+    const tagName = className ? null : selector.toUpperCase();
+    const matches = [];
+    const visit = (node) => {
+      if (className ? node.className.split(/\s+/).includes(className) : node.tagName === tagName) matches.push(node);
+      node.children.forEach(visit);
+    };
+    this.children.forEach(visit);
+    return matches;
+  }
+}
+
+function loadSeasonSelectorHarness() {
+  const nodes = new Map();
+  const getNode = (selector) => {
+    if (!nodes.has(selector)) nodes.set(selector, new SeasonTestElement(selector === '#episode-season-select' ? 'select' : 'div'));
+    return nodes.get(selector);
+  };
+  const document = {
+    querySelector: getNode,
+    querySelectorAll: () => [],
+    createElement: (tagName) => new SeasonTestElement(tagName),
+    addEventListener() {},
+  };
+  const window = { addEventListener() {}, localStorage: undefined };
+  const sourcePath = path.join(appRoot, 'assets/js/app.js');
+  let source = fs.readFileSync(sourcePath, 'utf8');
+  const playerStart = source.indexOf('  function openPlayer(item) {');
+  const playerEnd = source.indexOf('  async function persistProgress(', playerStart);
+  assert.ok(playerStart >= 0 && playerEnd > playerStart, 'player function boundaries support a test-only playback spy');
+  source = source.slice(0, playerStart)
+    + '  function openPlayer(item) { window.__seasonPlayCalls.push(item); }\n\n'
+    + source.slice(playerEnd);
+  const registration = "  document.addEventListener('DOMContentLoaded', initialize, { once: true });\n})();";
+  assert.ok(source.includes(registration), 'app bootstrap marker for test-only instrumentation is present');
+  const instrumented = source.replace(registration, "  window.__seasonTestHooks = { bindEvents, orderedSeasonGroups, renderEpisodes, renderSelectedSeasonEpisodes, state };\n" + registration);
+  const context = {
+    window,
+    document,
+    URL,
+    URLSearchParams,
+    navigator: { language: 'fr' },
+    console: { info() {}, warn() {}, error() {} },
+    setInterval() { return 1; },
+    clearInterval() {},
+  };
+  window.__seasonPlayCalls = [];
+  vm.createContext(context);
+  vm.runInContext(instrumented, context, { filename: 'assets/js/app.js (season test harness)' });
+  window.__seasonTestHooks.state.seasonBySeries ||= new Map();
+  return { hooks: window.__seasonTestHooks, getNode, window };
+}
+
+test('season selector is keyboard-native, labelled, and announces the filtered episode list', () => {
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const select = html.match(/<select\b(?=[^>]*\bid\s*=\s*(["'])episode-season-select\1)[^>]*>/i);
+  assert.ok(select, 'a native select control must be available for keyboard navigation');
+  assert.match(html, /<label\b(?=[^>]*\bfor\s*=\s*(["'])episode-season-select\1)[^>]*>\s*Saison\s*<\/label>/i);
+  assert.match(select[0], /\baria-controls\s*=\s*(["'])episode-season-episodes\1/i);
+  assert.match(select[0], /\baria-describedby\s*=\s*(["'])episode-season-help\1/i);
+  assert.match(html, /id\s*=\s*(["'])episode-season-episodes\1[^>]*\baria-live\s*=\s*(["'])polite\2/i);
+  assert.match(html, /id\s*=\s*(["'])episode-empty\1[^>]*\brole\s*=\s*(["'])status\2/i);
+  assert.match(html, /id\s*=\s*(["'])detail-play\1[^>]*>[\s\S]*?Lire[\s\S]*?<\/button>/i, 'the existing Lire action remains available on series details');
+});
+
+test('season selector groups by metadata with path fallback, sorts numerically, filters, remembers selection, and safely plays the chosen episode', () => {
+  const { hooks, getNode, window } = loadSeasonSelectorHarness();
+  const series = {
+    id: 'series:one',
+    type: 'series',
+    title: 'Série de test',
+    grantId: 'parent-grant',
+    seasonNumbers: [0, 1, 2, 3],
+    children: [
+      { title: 'Spécial', seasonNumber: 0, episodeNumber: 1, grantId: 'special-grant', relativePath: 'S00E01 - Special.mkv' },
+      { title: 'Numéro de saison prioritaire', seasonNumber: 1, episodeNumber: 10, grantId: 'episode-grant', relativePath: 'Season 2/S02E02 - Later.mkv' },
+      { title: 'Premier épisode', seasonNumber: null, episodeNumber: null, relativePath: 'Season 2/S02E01 - First.mkv' },
+      { title: 'Dixième épisode via nom', seasonNumber: null, episodeNumber: null, relativePath: 'Season 2/Episode 10 - Last.mkv' },
+      { title: '<img src=x onerror=alert(1)>', seasonNumber: null, episodeNumber: null, grantId: 'unknown-grant', relativePath: 'Extras/Behind the scenes.mkv' },
+    ],
+  };
+  hooks.state.selected = series;
+  hooks.bindEvents();
+  hooks.renderEpisodes(series);
+
+  const selector = getNode('#episode-season-select');
+  const episodeContainer = getNode('#episode-season-episodes');
+  const empty = getNode('#episode-empty');
+  assert.equal(selector.hidden, false);
+  assert.deepEqual(selector.children.map((option) => [option.value, option.textContent]), [
+    ['0', 'Spéciaux'],
+    ['1', 'Saison 1'],
+    ['2', 'Saison 2'],
+    ['3', 'Saison 3'],
+    ['unknown', 'Saison inconnue'],
+  ]);
+  assert.equal(selector.value, '0', 'specials sort first');
+  assert.equal(empty.hidden, true);
+  assert.deepEqual(episodeContainer.querySelectorAll('.episode-name').map((node) => node.textContent), ['Spécial']);
+
+  selector.value = '2';
+  selector.dispatch('change');
+  assert.equal(hooks.state.selected, series, 'changing season keeps the same selected series');
+  assert.deepEqual(episodeContainer.querySelectorAll('.episode-name').map((node) => node.textContent), [
+    'Premier épisode',
+    'Dixième épisode via nom',
+  ], 'folder and episode-name fallbacks sort episodes numerically within a season');
+  const firstSeasonTwoButton = episodeContainer.querySelectorAll('.episode-button')[0];
+  firstSeasonTwoButton.dispatch('click');
+  assert.equal(window.__seasonPlayCalls.length, 1);
+  assert.equal(window.__seasonPlayCalls[0].grantId, 'parent-grant', 'episode playback inherits the series grant when the episode has no grant id');
+  assert.equal(window.__seasonPlayCalls[0].relativePath, 'Season 2/S02E01 - First.mkv');
+  assert.equal(firstSeasonTwoButton.getAttribute('aria-label'), 'Épisode 1 : Premier épisode');
+
+  getNode('#detail-play').dispatch('click');
+  assert.equal(window.__seasonPlayCalls[1].title, 'Spécial', 'the existing Lire button starts the first playable episode');
+  assert.equal(window.__seasonPlayCalls[1].grantId, 'special-grant');
+  window.__seasonPlayCalls.length = 0;
+
+  selector.value = '1';
+  selector.dispatch('change');
+  assert.deepEqual(episodeContainer.querySelectorAll('.episode-name').map((node) => node.textContent), ['Numéro de saison prioritaire'], 'metadata season wins over a conflicting folder/name');
+  const metadataEpisode = episodeContainer.querySelectorAll('.episode-button')[0];
+  metadataEpisode.dispatch('click');
+  assert.equal(window.__seasonPlayCalls.length, 1);
+  assert.equal(window.__seasonPlayCalls[0].grantId, 'episode-grant');
+  assert.equal(window.__seasonPlayCalls[0].relativePath, 'Season 2/S02E02 - Later.mkv', 'playback retains the original relative path');
+  assert.equal(window.__seasonPlayCalls[0].seasonNumber, 1);
+
+  selector.value = 'unknown';
+  selector.dispatch('change');
+  const unsafeTitle = episodeContainer.querySelectorAll('.episode-name')[0];
+  assert.equal(unsafeTitle.textContent, '<img src=x onerror=alert(1)>');
+  assert.deepEqual(episodeContainer.querySelectorAll('img'), [], 'untrusted title text is never parsed as HTML');
+  const unknownButton = episodeContainer.querySelectorAll('.episode-button')[0];
+  unknownButton.dispatch('click');
+  assert.equal(window.__seasonPlayCalls[1].grantId, 'unknown-grant');
+  assert.equal(window.__seasonPlayCalls[1].relativePath, 'Extras/Behind the scenes.mkv');
+
+  hooks.renderEpisodes(series);
+  assert.equal(selector.value, 'unknown', 'season selection is remembered when the same series is reopened');
+  assert.deepEqual(episodeContainer.querySelectorAll('.episode-name').map((node) => node.textContent), ['<img src=x onerror=alert(1)>']);
+  assert.ok(hooks.state.seasonBySeries instanceof Map, 'the selection is stored per series');
+
+  selector.value = '3';
+  selector.dispatch('change');
+  assert.deepEqual(episodeContainer.children, [], 'an empty indexed season has no stale episode rows');
+  assert.equal(empty.hidden, false);
+  assert.equal(empty.textContent, 'Aucun épisode indexé pour Saison 3.');
+});
+
+test('series with no indexed episodes hides the season control and announces an empty state', () => {
+  const { hooks, getNode } = loadSeasonSelectorHarness();
+  hooks.renderEpisodes({ id: 'empty-series', type: 'series', children: [] });
+  assert.equal(getNode('#episode-season-select').hidden, true);
+  assert.equal(getNode('#episode-empty').hidden, false);
+  assert.equal(getNode('#episode-empty').textContent, 'Aucun épisode indexé pour cette série.');
+  assert.deepEqual(getNode('#episode-season-episodes').children, []);
+});
 
 test('FUSE mount-root helpers accept absolute paths and reject relative, traversal, and control paths', () => {
   const window = loadMediaCenterFallbackHelpers();
