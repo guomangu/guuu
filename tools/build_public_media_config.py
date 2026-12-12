@@ -23,6 +23,7 @@ MIB = 1024 * 1024
 PUBLIC_LIMITS = {
     "MEDIA_CLIP_INPUT_MAX_BYTES": ("clipInputMaxBytes", MIB, 32 * MIB),
     "MEDIA_CLIP_OUTPUT_MAX_BYTES": ("clipOutputMaxBytes", MIB, 64 * MIB),
+    "MEDIA_CLIP_TIMEOUT_SECONDS": ("clipTimeoutSeconds", 30, 900),
     "MEDIA_UPLOAD_CHUNK_BYTES": ("uploadChunkBytes", 64 * 1024, 5 * MIB),
     "MEDIA_UPLOAD_MAX_FILES": ("uploadMaxFiles", 1, 1_000),
     "MEDIA_UPLOAD_MAX_BYTES": ("uploadMaxBytes", 1, 2 * 1024**4),
