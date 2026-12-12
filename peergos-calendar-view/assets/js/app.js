@@ -1,6 +1,7 @@
 import ICAL from '../vendor/ical.min.js';
 import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
 import { loadSharedMediaCatalog } from './media-catalog-client.mjs';
+import { expandMediaReleaseEvents } from './media-catalog.mjs';
 
 (() => {
   'use strict';
@@ -18,6 +19,7 @@ import { loadSharedMediaCatalog } from './media-catalog-client.mjs';
   const MAX_TIMEZONE_CHARS = 64 * 1024;
   const MAX_RECURRENCE_STEPS = 20000;
   const MAX_RECURRENCE_OCCURRENCES = 5000;
+  const MAX_MEDIA_OCCURRENCES = 2000;
   const RECURRENCE_CHUNK_SIZE = 200;
   let calendar;
   let events = [];
@@ -26,10 +28,11 @@ import { loadSharedMediaCatalog } from './media-catalog-client.mjs';
   const timezoneCache = new Map();
   let refreshGeneration = 0;
 
-  function status(message, kind = 'info') {
+  function status(message, kind = 'info', source = 'general') {
     const node = byId('status');
     node.textContent = message;
     node.dataset.kind = kind;
+    node.dataset.source = source;
     node.hidden = !message;
   }
 
@@ -383,26 +386,31 @@ import { loadSharedMediaCatalog } from './media-catalog-client.mjs';
     return { events: output, truncated, iterations: totalIterations, cancelled: false };
   }
 
-  let recurrenceNoticeShown = false;
   async function refreshCalendar() {
-    if (!calendar) return;
+    if (!calendar) return { warnings: [], failed: true };
     const generation = ++refreshGeneration;
     const range = calendar.view;
     try {
       const result = await expandEvents(events, range.activeStart, range.activeEnd, { isCancelled: () => generation !== refreshGeneration });
-      if (result.cancelled || generation !== refreshGeneration) return;
+      if (result.cancelled || generation !== refreshGeneration) return { warnings: [], stale: true };
+      const mediaResult = expandMediaReleaseEvents(mediaEvents, range.activeStart, range.activeEnd, { maxOccurrences: MAX_MEDIA_OCCURRENCES });
+      if (generation !== refreshGeneration) return { warnings: [], stale: true };
       calendar.removeAllEvents();
-      calendar.addEventSource([...result.events, ...mediaEvents]);
-      if (result.truncated) {
-        recurrenceNoticeShown = true;
-        status('Certaines séries très anciennes ou très denses dépassent la limite de calcul pour cette vue. Réduisez la période affichée pour voir davantage d’occurrences.', 'warning');
-      } else if (recurrenceNoticeShown && byId('status').dataset.kind === 'warning') {
-        status('Toutes les occurrences de cette période ont été calculées.');
+      calendar.addEventSource([...result.events, ...mediaResult.events]);
+      const rangeWarnings = [];
+      if (result.truncated) rangeWarnings.push('Certaines séries récurrentes dépassent la limite de calcul pour cette vue.');
+      if (mediaResult.truncated) rangeWarnings.push('Les sorties du catalogue partagé dépassent la limite d’affichage de cette vue.');
+      if (rangeWarnings.length) {
+        status(`${rangeWarnings.join(' ')} Réduisez la période affichée pour voir davantage d’occurrences.`, 'warning', 'calendar-range');
+      } else if (byId('status').dataset.source === 'calendar-range') {
+        status('Toutes les occurrences de cette plage ont été calculées.');
       }
+      return { warnings: rangeWarnings };
     } catch (error) {
-      if (generation !== refreshGeneration) return;
+      if (generation !== refreshGeneration) return { warnings: [], stale: true };
       calendar.removeAllEvents();
       status(`Calcul des récurrences impossible : ${error.message}`, 'error');
+      return { warnings: [], failed: true };
     }
   }
 
@@ -577,12 +585,17 @@ import { loadSharedMediaCatalog } from './media-catalog-client.mjs';
         return;
       }
       mediaEvents = result.events;
-      await refreshCalendar();
+      const refreshResult = await refreshCalendar();
+      if (refreshResult?.failed) return;
       const folder = result.folderLabel ? ` depuis « ${result.folderLabel} »` : '';
       const skipped = Number.isFinite(result.skipped) ? result.skipped : 0;
-      const truncation = result.truncated ? ' Le catalogue a été limité au nombre maximal de sorties.' : '';
+      const warnings = [...(refreshResult?.warnings || [])];
+      if (result.truncated) warnings.push('Le catalogue a été limité au nombre maximal d’entrées.');
       const skippedText = skipped ? ` ${skipped} entrée(s) invalide(s) ou en double ignorée(s).` : '';
-      status(`${result.accepted} sortie(s) affichée(s)${folder}, en lecture seule.${skippedText}${truncation}`, skipped || result.truncated ? 'warning' : 'info');
+      const warningText = warnings.length ? ` ${warnings.join(' ')}` : '';
+      const catalogWarnings = skipped > 0 || result.truncated;
+      const statusSource = catalogWarnings ? 'general' : (warnings.length ? 'calendar-range' : 'general');
+      status(`${result.accepted} sortie(s) chargée(s)${folder}, en lecture seule.${skippedText}${warningText}`, catalogWarnings || warnings.length ? 'warning' : 'info', statusSource);
     } catch (error) {
       const message = String(error?.message || 'Une erreur inconnue est survenue.').slice(0, 240);
       status(`Chargement du catalogue média impossible : ${message} Le catalogue précédent est conservé.`, 'error');
