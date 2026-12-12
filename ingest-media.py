@@ -27,7 +27,7 @@ import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
 from pathlib import PurePosixPath
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Mapping
 
 try:
     import fcntl
@@ -134,66 +134,107 @@ def load_media_limits(*, environ: dict[str, str] | None = None,
     return limits
 
 
-def parse_proc_stat_counters(text: str) -> tuple[int, int]:
-    """Return aggregate CPU total and idle ticks from synthetic or host proc data."""
-    cpu_line = next((line for line in text.splitlines() if line.startswith("cpu ")), None)
-    if cpu_line is None:
-        raise ValueError("/proc/stat has no aggregate CPU counters")
-    fields = cpu_line.split()[1:]
-    if len(fields) < 4 or any(not field.isdecimal() for field in fields):
-        raise ValueError("/proc/stat aggregate CPU counters are malformed")
-    counters = [int(field) for field in fields[:8]]
-    if len(counters) < 4:
-        raise ValueError("/proc/stat aggregate CPU counters are incomplete")
-    total_ticks = sum(counters)
-    idle_ticks = counters[3] + (counters[4] if len(counters) > 4 else 0)
-    if total_ticks <= 0 or idle_ticks > total_ticks:
-        raise ValueError("/proc/stat aggregate CPU counters are invalid")
-    return total_ticks, idle_ticks
+def available_cpu_ids() -> frozenset[int]:
+    """Return the CPU IDs both visible to /proc/stat and allowed by process affinity."""
+    affinity_reader = getattr(os, "sched_getaffinity", None)
+    if affinity_reader is not None:
+        try:
+            raw_ids = affinity_reader(0)
+            cpu_ids = frozenset(raw_ids)
+        except (OSError, NotImplementedError, TypeError, ValueError):
+            raise IngestError("Could not determine the process CPU affinity; media work was not allowed to continue.") from None
+        if (not cpu_ids or any(isinstance(cpu_id, bool) or not isinstance(cpu_id, int) or cpu_id < 0
+                               for cpu_id in cpu_ids)):
+            raise IngestError("The process CPU affinity mask is invalid; media work was not allowed to continue.")
+        return cpu_ids
 
-
-def read_proc_stat_counters(path: Path | str = "/proc/stat") -> tuple[int, int]:
+    # Platforms without sched_getaffinity have no narrower process affinity API.
     try:
-        return parse_proc_stat_counters(Path(path).read_text(encoding="ascii"))
+        count = os.cpu_count()
+    except (OSError, NotImplementedError):
+        count = None
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        raise IngestError("Could not determine available CPU capacity; media work was not allowed to continue.")
+    return frozenset(range(count))
+
+
+def parse_proc_stat_counters(
+    text: str, cpu_ids: Iterable[int] | None = None,
+) -> dict[int, tuple[int, int]]:
+    """Parse per-CPU total/idle ticks, optionally selecting only affinity CPU IDs.
+
+    Aggregate ``cpu`` is deliberately ignored: multiplying its host-wide idle
+    fraction by a narrower process affinity can overstate capacity available to
+    a process pinned to busy CPUs.
+    """
+    wanted: frozenset[int] | None = None
+    if cpu_ids is not None:
+        wanted = frozenset(cpu_ids)
+        if (not wanted or any(isinstance(cpu_id, bool) or not isinstance(cpu_id, int) or cpu_id < 0
+                              for cpu_id in wanted)):
+            raise ValueError("CPU IDs must be a non-empty set of non-negative integers")
+
+    parsed: dict[int, tuple[int, int]] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields or not re.fullmatch(r"cpu[0-9]+", fields[0]):
+            continue
+        cpu_id = int(fields[0][3:])
+        if wanted is not None and cpu_id not in wanted:
+            continue
+        if cpu_id in parsed or len(fields) < 5 or any(not field.isdecimal() for field in fields[1:]):
+            raise ValueError(f"/proc/stat counters for cpu{cpu_id} are malformed")
+        counters = [int(field) for field in fields[1:9]]
+        total_ticks = sum(counters)
+        idle_ticks = counters[3] + (counters[4] if len(counters) > 4 else 0)
+        if total_ticks <= 0 or idle_ticks > total_ticks:
+            raise ValueError(f"/proc/stat counters for cpu{cpu_id} are invalid")
+        parsed[cpu_id] = (total_ticks, idle_ticks)
+
+    expected = wanted if wanted is not None else frozenset(parsed)
+    if not expected or set(parsed) != set(expected):
+        raise ValueError("/proc/stat is missing one or more CPUs allowed by the process affinity")
+    return {cpu_id: parsed[cpu_id] for cpu_id in sorted(expected)}
+
+
+def read_proc_stat_counters(
+    path: Path | str = "/proc/stat", cpu_ids: Iterable[int] | None = None,
+) -> dict[int, tuple[int, int]]:
+    try:
+        selected_ids = available_cpu_ids() if cpu_ids is None else frozenset(cpu_ids)
+        return parse_proc_stat_counters(Path(path).read_text(encoding="ascii"), selected_ids)
     except (OSError, UnicodeError, ValueError):
-        raise IngestError("Could not sample host CPU availability; media work was not allowed to continue.") from None
+        raise IngestError("Could not sample CPU availability for the current affinity; media work was not allowed to continue.") from None
 
 
-def cpu_idle_fraction(previous: tuple[int, int], current: tuple[int, int]) -> float:
-    """Compute an idle fraction from aggregate counter deltas, rejecting bad samples."""
-    previous_total, previous_idle = previous
-    current_total, current_idle = current
-    if (any(isinstance(value, bool) or not isinstance(value, int)
-            for value in (*previous, *current))
-            or min(previous_total, previous_idle, current_total, current_idle) < 0):
-        raise ValueError("CPU counter samples must be non-negative integers")
-    total_delta = current_total - previous_total
-    idle_delta = current_idle - previous_idle
-    if total_delta <= 0 or idle_delta < 0 or idle_delta > total_delta:
-        raise ValueError("CPU counter samples did not advance monotonically")
+def cpu_idle_fraction(
+    previous: Mapping[int, tuple[int, int]], current: Mapping[int, tuple[int, int]],
+) -> float:
+    """Compute idle fraction only across the same CPUs selected by process affinity."""
+    if not previous or set(previous) != set(current):
+        raise ValueError("CPU samples do not cover the same affinity mask")
+    total_delta = 0
+    idle_delta = 0
+    for cpu_id in previous:
+        previous_counters = previous[cpu_id]
+        current_counters = current[cpu_id]
+        if (len(previous_counters) != 2 or len(current_counters) != 2
+                or any(isinstance(value, bool) or not isinstance(value, int)
+                       for value in (*previous_counters, *current_counters))
+                or min(*previous_counters, *current_counters) < 0):
+            raise ValueError("CPU counter samples must be non-negative integer pairs")
+        cpu_total_delta = current_counters[0] - previous_counters[0]
+        cpu_idle_delta = current_counters[1] - previous_counters[1]
+        if cpu_total_delta <= 0 or cpu_idle_delta < 0 or cpu_idle_delta > cpu_total_delta:
+            raise ValueError("CPU counter samples did not advance monotonically")
+        total_delta += cpu_total_delta
+        idle_delta += cpu_idle_delta
     return idle_delta / total_delta
 
 
 def available_cpu_count() -> int:
-    """Return online CPUs capped by the current process's affinity mask."""
-    counts: list[int] = []
-    try:
-        count = os.cpu_count()
-        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
-            counts.append(count)
-    except (OSError, NotImplementedError):
-        pass
-    affinity_reader = getattr(os, "sched_getaffinity", None)
-    if affinity_reader is not None:
-        try:
-            affinity_count = len(affinity_reader(0))
-            if affinity_count > 0:
-                counts.append(affinity_count)
-        except (OSError, NotImplementedError, TypeError, ValueError):
-            pass
-    if not counts:
-        raise IngestError("Could not determine available CPU capacity; media work was not allowed to continue.")
-    return min(counts)
+    """Return the number of online CPUs allowed by the current process affinity."""
+    return len(available_cpu_ids())
 
 
 def compute_cpu_quota_percent(idle_fraction: float, available_cpus: int,
@@ -212,31 +253,39 @@ def compute_cpu_quota_percent(idle_fraction: float, available_cpus: int,
 
 def wait_for_initial_cpu_budget(
     hard_cap_percent: int, *,
-    cpu_stat_reader: Callable[[], tuple[int, int]] = read_proc_stat_counters,
+    cpu_stat_reader: Callable[[], dict[int, tuple[int, int]]] = read_proc_stat_counters,
     available_cpu_count_provider: Callable[[], int] = available_cpu_count,
     sleeper: Callable[[float], None] = time.sleep,
     sample_interval_seconds: float = CPU_BUDGET_SAMPLE_INTERVAL_SECONDS,
-    timeout_seconds: float = CPU_BUDGET_START_WAIT_SECONDS,
+    timeout_seconds: float | None = CPU_BUDGET_START_WAIT_SECONDS,
     headroom_check: Callable[[], None] | None = None,
-) -> tuple[int, tuple[int, int]]:
-    """Wait outside any scope until a synthetic-testable host sample grants CPU."""
+) -> tuple[int, dict[int, tuple[int, int]]]:
+    """Wait outside any scope until a synthetic-testable affinity sample grants CPU."""
     if (isinstance(hard_cap_percent, bool) or not isinstance(hard_cap_percent, int)
             or not 1 <= hard_cap_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT):
         raise IngestError("The configured CPU budget is outside its safe range.")
     if (isinstance(sample_interval_seconds, bool) or not isinstance(sample_interval_seconds, (int, float))
             or not math.isfinite(sample_interval_seconds) or sample_interval_seconds <= 0
-            or isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
-            or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
+            or (timeout_seconds is not None and (
+                isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+                or not math.isfinite(timeout_seconds) or timeout_seconds <= 0
+            ))):
         raise IngestError("The adaptive CPU sampling interval or startup timeout is invalid.")
     try:
         cpu_count = available_cpu_count_provider()
         baseline = cpu_stat_reader()
-        sample_count = max(1, math.ceil(timeout_seconds / sample_interval_seconds))
-        for sample_index in range(sample_count):
-            wait_seconds = min(sample_interval_seconds, timeout_seconds - sample_index * sample_interval_seconds)
+        if cpu_count != len(baseline):
+            raise ValueError("The process affinity and sampled CPU IDs differ")
+        sample_count = None if timeout_seconds is None else max(1, math.ceil(timeout_seconds / sample_interval_seconds))
+        sample_index = 0
+        while sample_count is None or sample_index < sample_count:
+            wait_seconds = (sample_interval_seconds if timeout_seconds is None else
+                            min(sample_interval_seconds, timeout_seconds - sample_index * sample_interval_seconds))
             if wait_seconds > 0:
                 sleeper(wait_seconds)
             current = cpu_stat_reader()
+            if len(current) != cpu_count:
+                raise ValueError("The process affinity changed during CPU sampling")
             idle_fraction = cpu_idle_fraction(baseline, current)
             budget = compute_cpu_quota_percent(idle_fraction, cpu_count, hard_cap_percent)
             if budget > 0:
@@ -244,6 +293,7 @@ def wait_for_initial_cpu_budget(
                     headroom_check()
                 return budget, current
             baseline = current
+            sample_index += 1
             if headroom_check is not None:
                 headroom_check()
     except (OSError, ValueError, TypeError) as error:
@@ -847,18 +897,18 @@ def _systemd_scope_result(unit: str) -> str:
     return value
 
 
-def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
+def run_program(argv: list[str], *, timeout: int | None = PROCESS_TIMEOUT,
                 memory_limit_bytes: int = DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
                 cpu_quota_percent: int = DEFAULT_FFMPEG_CPU_QUOTA_PERCENT,
                 host_min_available_bytes: int = DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES,
-                _cpu_stat_reader: Callable[[], tuple[int, int]] | None = None,
+                _cpu_stat_reader: Callable[[], dict[int, tuple[int, int]]] | None = None,
                 _available_cpu_count_provider: Callable[[], int] | None = None,
                 _budget_applier: Callable[[str, int, int, int, bool], tuple[int, bool]] | None = None,
                 _process_factory: Callable[..., Any] | None = None,
                 _clock: Callable[[], float] | None = None,
                 _sleeper: Callable[[float], None] | None = None,
                 _headroom_checker: Callable[[], None] | None = None,
-                _initial_budget_waiter: Callable[..., tuple[int, tuple[int, int]]] | None = None
+                _initial_budget_waiter: Callable[..., tuple[int, dict[int, tuple[int, int]]]] | None = None
                 ) -> subprocess.CompletedProcess[str]:
     """Run ffmpeg/ffprobe under cgroup caps and a live host-memory reserve."""
     cpu_stat_reader = _cpu_stat_reader or read_proc_stat_counters
@@ -877,10 +927,16 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
     unit: str | None = None
     try:
         try:
+            initial_wait_options: dict[str, Any] = {}
+            if timeout is None:
+                # Clip conversion may wait indefinitely for CPU headroom. It
+                # still checks host memory and samples at the normal cadence.
+                initial_wait_options["timeout_seconds"] = None
             initial_quota, previous_cpu_sample = initial_budget_waiter(
                 cpu_quota_percent, cpu_stat_reader=cpu_stat_reader,
                 available_cpu_count_provider=cpu_count_provider,
                 sleeper=sleeper, headroom_check=headroom_checker,
+                **initial_wait_options,
             )
         except IngestError:
             raise
@@ -941,14 +997,17 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
         applied_cpu_quota = initial_quota
         scope_frozen = False
         last_cpu_sample_at = clock()
-        deadline = last_cpu_sample_at + timeout
+        deadline = None if timeout is None else last_cpu_sample_at + timeout
         while True:
-            remaining = deadline - clock()
-            if remaining <= 0:
+            remaining = None if deadline is None else deadline - clock()
+            if remaining is not None and remaining <= 0:
                 timed_out = True
                 break
             try:
-                process.wait(timeout=min(HOST_MEMORY_CHECK_INTERVAL_SECONDS, remaining))
+                wait_timeout = HOST_MEMORY_CHECK_INTERVAL_SECONDS if remaining is None else min(
+                    HOST_MEMORY_CHECK_INTERVAL_SECONDS, remaining,
+                )
+                process.wait(timeout=wait_timeout)
                 break
             except subprocess.TimeoutExpired:
                 try:
@@ -962,8 +1021,11 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
                     try:
                         current_cpu_sample = cpu_stat_reader()
                         idle_fraction = cpu_idle_fraction(previous_cpu_sample, current_cpu_sample)
+                        current_cpu_count = cpu_count_provider()
+                        if current_cpu_count != len(current_cpu_sample):
+                            raise ValueError("The process affinity changed during CPU sampling")
                         desired_quota = compute_cpu_quota_percent(
-                            idle_fraction, cpu_count_provider(), cpu_quota_percent,
+                            idle_fraction, current_cpu_count, cpu_quota_percent,
                         )
                         applied_cpu_quota, scope_frozen = budget_applier(
                             unit, memory_limit_bytes, desired_quota,
@@ -1177,6 +1239,104 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
     finally:
         temporary.unlink(missing_ok=True)
     return {"strategy": strategy, "videoCodec": video_codec, "audioCodecs": audio_codecs}
+
+
+def clip_command(args: argparse.Namespace, *, limits: dict[str, int] | None = None,
+                 ffmpeg: str | None = None) -> None:
+    """Run one bounded local Clip operation without changing its source file."""
+    operation_extensions = {
+        "cut-mp4": ".mp4",
+        "remux-mp4": ".mp4",
+        "audio-mp3": ".mp3",
+        "audio-aac": ".m4a",
+    }
+    operation = getattr(args, "operation", None)
+    if operation not in operation_extensions:
+        raise IngestError("Choose a supported Clip operation.")
+
+    try:
+        source = Path(args.input).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        raise IngestError("Input must be an existing regular file.") from None
+    if not source.is_file():
+        raise IngestError("Input must be an existing regular file.")
+
+    raw_destination = Path(args.output).expanduser()
+    try:
+        if raw_destination.is_symlink():
+            raise IngestError("Refusing a symbolic-link output path.")
+        destination = raw_destination.resolve(strict=False)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        raise IngestError("Output path could not be resolved safely.") from None
+    if source == destination:
+        raise IngestError("Input and output paths must be different.")
+    if destination.exists():
+        raise IngestError(f"Refusing to overwrite existing file: {destination}")
+    if destination.suffix.lower() != operation_extensions[operation]:
+        raise IngestError(f"{operation} requires an output ending in {operation_extensions[operation]}.")
+
+    raw_start = getattr(args, "start", None)
+    raw_end = getattr(args, "end", None)
+    if operation == "cut-mp4":
+        start = 0.0 if raw_start is None else raw_start
+        if isinstance(start, bool) or not isinstance(start, (int, float)) or not math.isfinite(start) or start < 0:
+            raise IngestError("Clip start must be a finite non-negative number of seconds.")
+        if raw_end is not None and (
+            isinstance(raw_end, bool) or not isinstance(raw_end, (int, float))
+            or not math.isfinite(raw_end) or raw_end <= start
+        ):
+            raise IngestError("Clip end must be finite and greater than start.")
+    else:
+        if raw_start is not None or raw_end is not None:
+            raise IngestError("--start and --end are available only with cut-mp4.")
+        start = 0.0
+
+    selected_limits = load_media_limits() if limits is None else limits
+    check_input_size(source, selected_limits["MEDIA_MAX_INPUT_BYTES"])
+    ffmpeg_program = require_program("ffmpeg") if ffmpeg is None else ffmpeg
+
+    ffmpeg_args = [ffmpeg_program, "-nostdin", "-hide_banner", "-v", "error", "-y", "-filter_threads", "1"]
+    if operation == "cut-mp4" and start > 0:
+        ffmpeg_args.extend(["-ss", str(start)])
+    ffmpeg_args.extend(["-i", str(source)])
+    if operation == "cut-mp4":
+        if raw_end is not None:
+            ffmpeg_args.extend(["-t", str(raw_end - start)])
+        ffmpeg_args.extend(["-map", "0:v?", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart"])
+    elif operation == "remux-mp4":
+        ffmpeg_args.extend(["-map", "0:v?", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart"])
+    elif operation == "audio-mp3":
+        ffmpeg_args.extend(["-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-b:a", "192k"])
+    else:
+        ffmpeg_args.extend(["-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+    ffmpeg_args.extend(["-threads:v", "1", "-threads:a", "1", "-fs",
+                        str(selected_limits["MEDIA_MAX_OUTPUT_BYTES"])])
+
+    try:
+        temporary = _temp_path(destination)
+    except OSError:
+        raise IngestError("Could not prepare the bounded Clip output file.") from None
+    ffmpeg_args.append(str(temporary))
+    try:
+        run_program(
+            ffmpeg_args,
+            timeout=None,
+            memory_limit_bytes=selected_limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
+            cpu_quota_percent=selected_limits["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"],
+            host_min_available_bytes=selected_limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"],
+        )
+        try:
+            output_size = temporary.stat().st_size
+        except OSError:
+            raise IngestError("FFmpeg completed without producing a Clip output file.") from None
+        if output_size <= 0:
+            raise IngestError("FFmpeg completed without producing a Clip output file.")
+        if output_size >= selected_limits["MEDIA_MAX_OUTPUT_BYTES"]:
+            raise IngestError("FFmpeg reached MEDIA_MAX_OUTPUT_BYTES; the incomplete Clip output was discarded.")
+        finalize_no_clobber(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(f"Created {destination}")
 
 
 def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, Any]], ffmpeg: str,
@@ -1652,6 +1812,17 @@ def build_parser() -> argparse.ArgumentParser:
     video.add_argument("--air-date", help="Optional real episode air date in YYYY-MM-DD form.")
     video.add_argument("--subtitle-language", default="und")
     video.set_defaults(run=video_command)
+    clip = commands.add_parser(
+        "clip",
+        help="Run a local Clip operation under verified adaptive CPU and memory limits.",
+    )
+    clip.add_argument("--input", required=True, help="Source media file; it is never modified.")
+    clip.add_argument("--output", required=True, help="Explicit output file path; existing files are never replaced.")
+    clip.add_argument("--operation", required=True,
+                      choices=("cut-mp4", "remux-mp4", "audio-mp3", "audio-aac"))
+    clip.add_argument("--start", type=float, help="Start time in seconds (cut-mp4 only; defaults to 0).")
+    clip.add_argument("--end", type=float, help="Exclusive end time in seconds (cut-mp4 only).")
+    clip.set_defaults(run=clip_command)
     stage = commands.add_parser("stage", help="Safely copy music, audiobook or comic into a library folder.")
     stage.add_argument("--input", required=True)
     stage.add_argument("--output-dir", required=True)
