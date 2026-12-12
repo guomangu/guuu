@@ -512,7 +512,46 @@ test('a late wake recalculates the remaining idle time toward the reduced duty t
   assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
 });
 
-test('event loop lag halves upload duty and twenty responsive wakes recover five points under the cap', async () => {
+test('severe event-loop lag quickly reduces upload duty to one percent across six synthetic wakes', async () => {
+  let monotonicNow = 0;
+  let queue;
+  let slowWakes = 0;
+  const { queue: createdQueue } = makeSyntheticUploadQueue({
+    limits: { uploadDutyCyclePercent: 50 },
+    options: {
+      chunkSize: 1,
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        monotonicNow += requestedMs + 100;
+        slowWakes += 1;
+        void queue.pause();
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 50;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(8)]);
+
+  for (let wake = 0; wake < 6; wake += 1) {
+    await queue.start(syntheticWritableGrant);
+    const state = queue.getState();
+    assert.equal(state.lastEventLoopLagMs, 100);
+    assert.equal(queue.getItems()[0].offset, wake + 1, 'only confirmed chunks advance progress');
+  }
+
+  const throttled = queue.getState();
+  assert.equal(slowWakes, 6);
+  assert.equal(throttled.effectiveUploadDutyCyclePercent, 1);
+  assert.equal(throttled.lastDutyCycleAdjustmentPercent, -0.5625);
+  assert.ok(throttled.effectiveUploadDutyCyclePercent <= throttled.uploadDutyCyclePercent);
+  assert.equal(queue.getItems()[0].status, 'paused');
+  assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
+});
+
+test('upload duty recovers by one point only after at least 1200 responsive timer wakes', async () => {
   let monotonicNow = 0;
   let queue;
   let injectSlowWake = true;
@@ -523,14 +562,15 @@ test('event loop lag halves upload duty and twenty responsive wakes recover five
       chunkSize: 1,
       now: () => monotonicNow,
       sleep: async (requestedMs) => {
-        monotonicNow += requestedMs + (injectSlowWake ? 100 : 0);
+        const eventLoopLag = injectSlowWake ? 100 : 0;
+        monotonicNow += requestedMs + eventLoopLag;
         if (injectSlowWake) {
           injectSlowWake = false;
           void queue.pause();
-        } else {
-          responsiveWakes += 1;
-          if (responsiveWakes === 20) void queue.pause();
+          return;
         }
+        responsiveWakes += 1;
+        if (responsiveWakes === 1199 || responsiveWakes === 1200) void queue.pause();
       },
     },
     fetchHandler: async () => {
@@ -539,23 +579,32 @@ test('event loop lag halves upload duty and twenty responsive wakes recover five
     },
   });
   queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(64)]);
+  queue.enqueue([syntheticVideoFile(512)]);
 
   await queue.start(syntheticWritableGrant);
-  const throttled = queue.getState();
-  assert.equal(throttled.effectiveUploadDutyCyclePercent, 25);
-  assert.equal(throttled.lastEventLoopLagMs, 100);
-  assert.equal(throttled.lastDutyCycleAdjustmentPercent, -25);
-  assert.equal(queue.getItems()[0].offset, 1, 'the slow wake must preserve only the acknowledged block');
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 25);
+
+  await queue.start(syntheticWritableGrant);
+  const beforeRecovery = queue.getState();
+  assert.equal(responsiveWakes, 1199);
+  assert.equal(beforeRecovery.effectiveUploadDutyCyclePercent, 25);
+  assert.equal(beforeRecovery.lastDutyCycleAdjustmentPercent, -25);
+  assert.ok(monotonicNow >= 30_000, 'recovery must require a long synthetic pacing window');
 
   await queue.start(syntheticWritableGrant);
   const recovered = queue.getState();
-  assert.equal(responsiveWakes, 20);
-  assert.equal(recovered.effectiveUploadDutyCyclePercent, 30);
-  assert.equal(recovered.lastDutyCycleAdjustmentPercent, 5);
-  assert.ok(recovered.effectiveUploadDutyCyclePercent <= recovered.uploadDutyCyclePercent);
+  assert.equal(responsiveWakes, 1200);
+  assert.equal(recovered.effectiveUploadDutyCyclePercent, 26);
+  assert.equal(recovered.lastDutyCycleAdjustmentPercent, 1);
   assert.equal(queue.getItems()[0].status, 'paused');
   assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
+});
+
+test('upload status describes timer lag as an indirect signal and disclaims global CPU measurement', () => {
+  const source = fs.readFileSync(path.join(appRoot, 'assets', 'js', 'app.js'), 'utf8');
+  assert.match(source, /retard de r[eé]veil des timers/i);
+  assert.match(source, /ne mesure pas l’usage CPU global/i);
+  assert.match(source, /ne le plafonne pas/i);
 });
 
 test('upload chunks stay sequential and clamp configured chunk size to one MiB', async () => {
