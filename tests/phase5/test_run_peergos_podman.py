@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import os
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -27,7 +29,46 @@ def load_runner():
     return module
 
 
-class PeergosPodmanRunnerTests(unittest.TestCase):
+class HermeticRunnerTestCase(unittest.TestCase):
+    """Prevent synthetic tests from reaching real processes or sockets."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._forbidden_calls = []
+
+        def forbidden(kind):
+            def reject(*args, **kwargs):
+                cls._forbidden_calls.append((kind, args, kwargs))
+                raise AssertionError(f"real {kind} is forbidden in runner unit tests")
+
+            return reject
+
+        cls._guards = []
+        for module, names, kind in (
+            (subprocess, ("Popen", "run", "call", "check_call", "check_output"), "process"),
+            (socket, ("socket", "socketpair", "create_connection", "create_server",
+                      "getaddrinfo", "getnameinfo", "gethostbyname", "gethostbyaddr"), "socket"),
+            (os, ("system", "popen", "fork", "forkpty", "posix_spawn"), "process"),
+        ):
+            for name in names:
+                if hasattr(module, name):
+                    patcher = mock.patch.object(module, name, new=forbidden(kind))
+                    patcher.start()
+                    cls._guards.append(patcher)
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            for patcher in reversed(cls._guards):
+                patcher.stop()
+            if cls._forbidden_calls:
+                raise AssertionError(f"forbidden host calls were attempted: {cls._forbidden_calls!r}")
+        finally:
+            super().tearDownClass()
+
+
+class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
@@ -578,7 +619,7 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
         self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
 
 
-class PeergosResourceGateTests(unittest.TestCase):
+class PeergosResourceGateTests(HermeticRunnerTestCase):
     PAGE_SIZE = 4096
     MEM_AVAILABLE_KIB = (2 * 1024**3) // 1024 + 128 * 1024
     MIN_MEM_AVAILABLE_KIB = (2 * 1024**3) // 1024
