@@ -1101,7 +1101,7 @@
     if (queueNote) {
       const coordination = queueState.crossTabLockAvailable
         ? ' Upload et conversion partagent un verrou exclusif Web Locks entre apps et onglets de cette origine dans ce profil; ce verrou ne plafonne pas le RSS du navigateur.'
-        : ' Web Locks est indisponible : la file reste séquentielle dans cet onglet seulement; une conversion dans un autre onglet peut se chevaucher. Aucun plafond RSS du navigateur n’est imposé.';
+        : ' Web Locks est indisponible : aucun upload ni traitement média ne démarre afin d’éviter les chevauchements. Utilisez un navigateur compatible avec Web Locks. Aucun plafond RSS du navigateur n’est imposé.';
       const dutyCyclePercent = Number.isFinite(queueState.uploadDutyCyclePercent)
         ? Math.min(50, Math.max(1, queueState.uploadDutyCyclePercent))
         : 50;
