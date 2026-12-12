@@ -42,7 +42,9 @@
       ? (root.navigator && root.navigator.locks)
       : lockManager;
     if (typeof task !== "function") return Promise.reject(new TypeError("La tâche média est invalide."));
-    if (!manager || typeof manager.request !== "function") return Promise.resolve().then(task);
+    if (!manager || typeof manager.request !== "function") {
+      return Promise.reject(mediaLockError("MEDIA_RESOURCE_LOCK_UNAVAILABLE", MEDIA_LOCK_UNAVAILABLE_MESSAGE));
+    }
 
     let callbackEntered = false;
     let request;
