@@ -242,3 +242,24 @@ Les plafonds du Cycle 23 bornent les décompressions simultanées et le nombre d
 | Refuser avant chargement les images invalides ou dépassant 48 Mio encodés / 16 Mpx, et ne pas faire confiance à la taille ZIP déclarée seule | 10 | 10 | 6 | 16,7 | Retenue |
 
 Approche intégrée : les constantes de limite sont explicites, la signature et les dimensions sont lues dans un préfixe borné, et l'image n'est pas exposée par URL objet/`img.src` avant validation du format, de l'extension et du compte de pixels. Les formats autorisés restent JPEG, PNG, WebP et GIF. Le nombre d'octets réellement sortis de la décompression est borné à 48 Mio par membre; l'en-tête central permet un rejet rapide mais ne remplace pas ce contrôle. Les limites existantes de 150 Mio par archive compressée, 500 Mio cumulés estimés, 2 000 pages et, en mode vertical, 2 décompressions/3 ressources restent en vigueur. Les tests emploient des en-têtes et flux minuscules synthétiques, jamais de médias utilisateur. Une instance Peergos authentifiée, des archives réelles, les limites réelles du navigateur et la persistance restent hors validation.
+
+## Cycle 25 — Échec de décodage des planches du Comic Reader
+
+### Audit interne
+
+L'inspection bornée du Cycle 24 valide une signature, une extension et des dimensions plausibles avant `img.src`, mais elle ne garantit pas que le reste du flux soit décodable par le navigateur. En page simple ou double, `app.js` n'avait pas de handler `error` sur l'image : une planche corrompue pouvait rester affichée comme image cassée sans explication. En mode vertical, le status signalait déjà l'échec, mais la ressource et sa place dans la fenêtre résidente n'étaient pas encore libérées; plusieurs échecs visibles pouvaient bloquer le chargement d'autres planches.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [MDN — `HTMLImageElement`](https://developer.mozilla.org/en-US/docs/Web/API/HTMLImageElement) et [`decode()`](https://developer.mozilla.org/en-US/docs/Web/API/HTMLImageElement/decode) | La prose MDN est sous CC BY-SA 2.5; les exemples de code ne sont pas repris. MDN décrit `error` lorsque le navigateur ne peut pas charger ou rendre l'image, et le rejet de `decode()` quand les données sont corrompues. | Traiter explicitement l'erreur de décodage native comme un état de lecture, distinct des erreurs d'extraction ZIP déjà affichées avant `img.src`. |
+| [Licence du contenu MDN](https://github.com/mdn/content/blob/main/LICENSE.md) | La licence indique CC BY-SA 2.5 pour la prose; aucune citation ou implémentation externe copiée. | Comparer le contrat du navigateur seulement; conserver le DOM, les statuts et la gestion d'URL propres au Comic Reader. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Annoncer l'échec du décodeur dans tous les modes et libérer l'URL/la capacité résidente après un échec en mode vertical | 8 | 10 | 3 | 26,7 | Retenue |
+
+Approche retenue : installer les handlers avant d'affecter `src`, annoncer un message accessible et remplacer l'image brisée par un état local clair. Révoquer son URL; en vertical, retirer la ressource de la fenêtre sans relancer en boucle tant que le slot reste visible afin que la file puisse traiter une prochaine planche saine. Les plafonds des Cycles 23 et 24, la navigation et la progression restent inchangés. Validation prévue avec des tests synthétiques de l'événement `error` et de la capacité du gestionnaire; aucune image utilisateur ou requête Peergos réelle n'est nécessaire.
