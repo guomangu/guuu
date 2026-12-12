@@ -4,6 +4,8 @@
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const AUDIO_EXTENSIONS = new Set(['m4b', 'mp3', 'ogg', 'opus', 'm4a']);
+  const MAX_CHAPTERS = 100;
+  const MAX_CHAPTER_TITLE_LENGTH = 200;
   const $ = (selector) => document.querySelector(selector);
   const state = { grants: [], tracks: [], current: null, saved: { items: {} }, timer: null, ticker: null };
 
@@ -58,6 +60,26 @@
   function displayName(track) { return track.title || leaf(track.relativePath || track.directPath); }
   function itemKey(track) { return track.grantId ? `${track.grantId}:${track.relativePath}` : `path:${track.directPath}`; }
   function fileUrl(track) { return track.grantId ? grantUrl(track.grantId, track.relativePath) : directUrl(track.directPath); }
+
+  function normalizeChapters(value, duration = null) {
+    if (!Array.isArray(value)) return [];
+    const durationKnown = typeof duration === 'number' && Number.isFinite(duration) && duration >= 0;
+    const seen = new Set();
+    const normalized = [];
+    for (const [index, chapter] of value.slice(0, MAX_CHAPTERS).entries()) {
+      if (!chapter || typeof chapter !== 'object' || Array.isArray(chapter)) continue;
+      const rawSeconds = chapter.startSeconds;
+      if (!(typeof rawSeconds === 'number' || typeof rawSeconds === 'string' && rawSeconds.trim() !== '')) continue;
+      const startSeconds = Number(rawSeconds);
+      if (!Number.isFinite(startSeconds) || startSeconds < 0 || durationKnown && startSeconds >= duration || seen.has(startSeconds)) continue;
+      seen.add(startSeconds);
+      const title = typeof chapter.title === 'string'
+        ? chapter.title.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_CHAPTER_TITLE_LENGTH)
+        : '';
+      normalized.push({ title: title || `Chapitre ${index + 1}`, startSeconds });
+    }
+    return normalized.sort((left, right) => left.startSeconds - right.startSeconds);
+  }
 
   async function listGrants() {
     const body = await fetchChecked(`${API}/grants/`, { headers: { Accept: 'application/json' } }).then((response) => response.json());
@@ -128,13 +150,17 @@
       const listing = await listGrantFolder(grant.grantId, path);
       let metadata = {};
       if (listing.files.includes('metadata.json')) {
-        try { metadata = JSON.parse(await readText(grantUrl(grant.grantId, path ? `${path}/metadata.json` : 'metadata.json'))); }
+        try {
+          const parsed = JSON.parse(await readText(grantUrl(grant.grantId, path ? `${path}/metadata.json` : 'metadata.json')));
+          metadata = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        }
         catch (_) { metadata = {}; }
       }
       for (const file of listing.files) {
         if (!AUDIO_EXTENSIONS.has(extension(file))) continue;
         const relativePath = path ? `${path}/${file}` : file;
-        records.push({ grantId: grant.grantId, relativePath, title: metadata.title || leaf(relativePath), author: metadata.author || '', album: metadata.album || '', chapters: Array.isArray(metadata.chapters) ? metadata.chapters.filter((chapter) => chapter && Number.isFinite(Number(chapter.startSeconds)) && Number(chapter.startSeconds) >= 0).slice(0, 100) : [] });
+        const sidecarTargetsThisFile = typeof metadata.audioFile !== 'string' || metadata.audioFile === file;
+        records.push({ grantId: grant.grantId, relativePath, title: metadata.title || leaf(relativePath), author: metadata.author || '', album: metadata.album || '', chapters: sidecarTargetsThisFile ? normalizeChapters(metadata.chapters) : [] });
         if (records.length >= 5000) return;
       }
       for (const folder of listing.subFolders) {
@@ -252,12 +278,19 @@
 
   function renderChapters(track) {
     const container = $('#chapters-section'); const list = $('#chapter-list'); list.replaceChildren();
-    if (!track || !Array.isArray(track.chapters) || !track.chapters.length) { container.hidden = true; return; }
+    const audio = $('#audio');
+    const chapters = normalizeChapters(track && track.chapters, audio.duration);
+    if (!chapters.length) { container.hidden = true; return; }
     container.hidden = false;
-    track.chapters.forEach((chapter) => {
+    chapters.forEach((chapter) => {
       const row = document.createElement('li');
-      const button = document.createElement('button'); button.type = 'button'; button.textContent = formatTime(chapter.startSeconds); button.addEventListener('click', () => { $('#audio').currentTime = Number(chapter.startSeconds); });
-      const title = document.createElement('span'); title.className = 'note'; title.textContent = typeof chapter.title === 'string' && chapter.title ? chapter.title : 'Chapitre';
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = formatTime(chapter.startSeconds); button.addEventListener('click', () => {
+        const player = $('#audio');
+        if (state.current !== track || !Number.isFinite(chapter.startSeconds) || chapter.startSeconds < 0
+          || Number.isFinite(player.duration) && chapter.startSeconds >= player.duration) return;
+        player.currentTime = chapter.startSeconds;
+      });
+      const title = document.createElement('span'); title.className = 'note'; title.textContent = chapter.title;
       row.append(button, title); list.append(row);
     });
   }
