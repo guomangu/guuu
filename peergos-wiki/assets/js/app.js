@@ -159,6 +159,12 @@
       }
       if (match.index > cursor) parent.append(document.createTextNode(text.slice(cursor, match.index)));
       const raw = match[0];
+      const formattedText = match[4] === undefined ? match[5] : match[4];
+      if (formattedText !== undefined && (/^\s|\s$/.test(formattedText))) {
+        parent.append(document.createTextNode(raw));
+        cursor = tokens.lastIndex;
+        continue;
+      }
       if (match[1] !== undefined) {
         const code = document.createElement('code'); code.textContent = match[1]; parent.append(code);
       } else if (match[2] !== undefined) {
