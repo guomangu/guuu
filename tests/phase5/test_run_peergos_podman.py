@@ -172,6 +172,45 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
         with self.assertRaises(runner.RunnerError):
             self.run_mocked_port_check(tcp_output="LISTEN malformed output\n", runner=runner)
 
+    def test_ss_parser_preserves_interface_scopes_in_observed_endpoint_forms(self):
+        runner = load_runner()
+        cases = (
+            ("[fe80::1234]%wlo1:14001", ("fe80::1234%wlo1", 14001)),
+            ("[fe80::1234%wlo1]:14001", ("fe80::1234%wlo1", 14001)),
+            ("192.0.2.10%wlo1:14001", ("192.0.2.10%wlo1", 14001)),
+        )
+        for endpoint, expected in cases:
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(expected, runner._parse_ss_local_endpoint(endpoint))
+
+    def test_interface_scoped_udp_listener_collides_only_on_its_configured_port(self):
+        runner = load_runner()
+        values = self.port_values(
+            {
+                "PUBLIC_BIND_HOST": "0.0.0.0",
+                "PEERGOS_P2P_PUBLISHED_PORT": "14001",
+            }
+        )
+        listener = "UNCONN 0 0 192.0.2.10%wlo1:{port} 0.0.0.0:*\n"
+
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(udp_output=listener.format(port=14001), values=values, runner=runner)
+
+        self.run_mocked_port_check(udp_output=listener.format(port=14002), values=values)
+
+    def test_ss_parser_rejects_malformed_or_invalid_interface_scopes(self):
+        runner = load_runner()
+        malformed = (
+            "[fe80::1234%]:14001",
+            "[fe80::1234]%wlo!1:14001",
+            "[fe80::1234%wlo1%wlo2]:14001",
+            "192.0.2.10%wlo!1:14001",
+            "192.0.2.10%wlo1:not-a-port",
+        )
+        for endpoint in malformed:
+            with self.subTest(endpoint=endpoint), self.assertRaises(runner.RunnerError):
+                runner._parse_ss_local_endpoint(endpoint)
+
     def test_run_argv_contains_only_allowlisted_runtime_values_and_resource_caps(self):
         runner = load_runner()
         builder = runner._load_builder()
