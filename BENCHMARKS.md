@@ -287,6 +287,25 @@ Approche retenue : conserver `audioFile` à la racine pour l'album (première pi
 
 Les suites utiliseront de petits fichiers arbitraires synthétiques, sans décodage. La revue BrowserOS est limitée à la racine `https://guuu.fr/` en lecture seule; si elle n'affiche que la connexion Peergos, l'application musicale authentifiée restera explicitement NON EXÉCUTÉE. Aucun morceau de `Legelungo`, donnée Peergos ou stockage distant n'est utilisé dans ce jalon.
 
+## Cycle 28 — Reproductibilité des suites Phase 4 et Phase 5
+
+### Audit interne et comparaison
+
+Le Cycle 27 a corrigé une suite P3 qui exigeait un asset généré ignoré par Git. Il faut vérifier que les suites Phase 4 et Phase 5 décrivent aussi leur environnement de test, s'exécutent depuis un export propre, et ne tirent pas silencieusement `.env`, des fichiers ignorés, des médias, un service ou le réseau. Cette revue cible la reproductibilité du développement, pas une nouvelle capacité produit.
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [Documentation Node.js — test runner](https://nodejs.org/api/test.html) et [licence du projet Node.js](https://github.com/nodejs/node/blob/main/LICENSE) | La documentation décrit les hooks de test et de nettoyage (`after`); le projet Node.js est sous licence MIT. Référence déjà évaluée au Cycle 27; aucun code ni paquet Node.js n'est copié ou ajouté. | Encadrer les créations temporaires par un nettoyage garanti et vérifier l'équivalence des commandes entre un checkout propre et le dépôt principal. |
+| Suites Phase 4/5 du dépôt | Tests et fixtures internes; les modules d'encodage, les tests cgroup/système et les scripts de runtime peuvent exercer des ressources ou effets qu'une revue légère ne doit pas déclencher. | Séparer explicitement les tests unitaires synthétiques des validations de processus, runtime et médias réels. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Auditer et exécuter depuis un export Git propre les suites Phase 4 et un sous-ensemble Phase 5 léger, puis documenter les inclusions/exclusions | 7 | 9 | 2 | 31,5 | Retenue |
+
+La valeur vient de l'élimination des échecs propres aux worktrees et d'une commande QA explicite; elle s'aligne avec le dépôt portable et son objectif de validations reproductibles. L'effort est limité à l'audit, aux tests synthétiques retenus et à leur documentation. Aucun test de charge, traitement FFmpeg/ffprobe réel, service ou média utilisateur n'est requis.
+
 ## Cycle 27 — Tests reproductibles du Media Center sans configuration générée
 
 ### Audit interne
