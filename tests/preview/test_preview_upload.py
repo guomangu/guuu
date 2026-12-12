@@ -303,12 +303,20 @@ class PreviewUploadApiTests(unittest.TestCase):
         )
         self.assertEqual(201, status)
 
-        over_limit = b"x" * (MAX_CHUNK + 1)
         status, _headers, _payload = self.upload_request(
-            "PATCH", target, body=over_limit,
-            headers={"X-Update-Range": "append", "Content-Type": "video/x-matroska"}
+            "PATCH",
+            target,
+            headers={
+                "Content-Length": str(MAX_CHUNK + 1),
+                "X-Update-Range": "append",
+                "Content-Type": "video/x-matroska",
+            },
         )
         self.assertEqual(413, status)
+
+        status, _headers, payload = self.upload_request("GET", target)
+        self.assertEqual(200, status)
+        self.assertEqual(acceptable, payload, "an oversized append is rejected before changing the stored file")
 
     def test_invalid_grants_and_paths_are_rejected_without_writing_outside_the_test_root(self):
         self.get_test_grant()
