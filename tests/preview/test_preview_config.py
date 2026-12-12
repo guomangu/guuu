@@ -256,6 +256,41 @@ class PreviewConfigTests(unittest.TestCase):
         self.assertEqual(required_compose_keys, set(synthetic))
         self.assertTrue(all(synthetic[key] for key in required_compose_keys))
 
+    def test_peergos_direct_s3_flags_default_true_and_allow_proxy_mode(self):
+        compose_text = (PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        example_text = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+        example_values = {
+            name: value.strip()
+            for name, value in re.findall(r"(?m)^([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$", example_text)
+        }
+        flags = {
+            "PEERGOS_AUTHED_S3_READS": "-authed-s3-reads",
+            "PEERGOS_DIRECT_S3_WRITES": "-direct-s3-writes",
+        }
+
+        def resolve_compose_default(name, environment):
+            placeholder = re.search(rf"\$\{{{re.escape(name)}:-([^}}]*)\}}", compose_text)
+            self.assertIsNotNone(placeholder, f"Compose must allow overriding {name}")
+            configured = environment.get(name, "")
+            return configured if configured else placeholder.group(1)
+
+        for name, flag in flags.items():
+            with self.subTest(variable=name):
+                self.assertEqual("true", example_values.get(name))
+                self.assertRegex(
+                    compose_text,
+                    re.compile(
+                        rf"(?m)^\s+-\s+{re.escape(flag)}\s*$\n"
+                        rf"^\s+-\s+\$\{{{re.escape(name)}:-true\}}\s*$"
+                    ),
+                )
+                # Compose's `:-` keeps the defaults enabled when unset/empty,
+                # while a local `.env` value of false reaches Peergos unchanged.
+                self.assertEqual("true", resolve_compose_default(name, {}))
+                self.assertEqual("true", resolve_compose_default(name, {name: ""}))
+                self.assertEqual("true", resolve_compose_default(name, {name: "true"}))
+                self.assertEqual("false", resolve_compose_default(name, {name: "false"}))
+
 
 if __name__ == "__main__":
     unittest.main()
