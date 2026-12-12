@@ -1180,6 +1180,176 @@ test('Podcaster exposes required audio controls and saves private progress/bookm
   assert.match(source, /\$\{API\}\/folder\//);
 });
 
+function podcasterElement(tagName = 'div') {
+  const listeners = new Map();
+  return {
+    tagName: String(tagName).toUpperCase(),
+    children: [],
+    listeners,
+    dataset: {},
+    attributes: new Map(),
+    textContent: '',
+    innerHTML: '',
+    className: '',
+    type: '',
+    value: '',
+    hidden: false,
+    disabled: false,
+    currentTime: 0,
+    duration: 60,
+    paused: true,
+    playbackRate: 1,
+    src: '',
+    playCalls: 0,
+    addEventListener(type, callback) {
+      const callbacks = listeners.get(type) || [];
+      callbacks.push(callback);
+      listeners.set(type, callbacks);
+    },
+    async dispatch(type, event = {}) {
+      for (const callback of listeners.get(type) || []) await callback({ target: this, ...event });
+    },
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    setAttribute(name, value) { this.attributes.set(name, String(value)); },
+    load() { this.loadCalls = (this.loadCalls || 0) + 1; },
+    play() { this.playCalls += 1; this.paused = false; return { catch() {} }; },
+    pause() { this.paused = true; },
+  };
+}
+
+function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60 } = {}) {
+  const source = read('peergos-podcaster/assets/js/app.js');
+  const ids = [...new Set([...source.matchAll(/\$\('#([^']+)'\)/g)].map((match) => match[1]))];
+  const elements = new Map(ids.map((id) => [`#${id}`, podcasterElement(id === 'audio' ? 'audio' : 'div')]));
+  const audio = elements.get('#audio');
+  audio.duration = duration;
+  const documentListeners = new Map();
+  const document = {
+    documentElement: { lang: '' },
+    querySelector(selector) {
+      if (!elements.has(selector)) elements.set(selector, podcasterElement());
+      return elements.get(selector);
+    },
+    createElement(tagName) { return podcasterElement(tagName); },
+    addEventListener(type, callback) { documentListeners.set(type, callback); },
+  };
+  const fetchCalls = [];
+  const response = (status, body = null, text = '') => ({
+    status,
+    ok: status >= 200 && status < 300,
+    async json() { return body; },
+    async text() { return text; },
+  });
+  const fetch = async (url, options = {}) => {
+    fetchCalls.push({ url, options });
+    if (url.endsWith('/data/audiobooks-state.json')) return response(404);
+    if (url.endsWith('/grants/')) return response(200, [{ grantId: 'podcaster-test', stale: false }]);
+    if (url.endsWith('/folder/podcaster-test/')) return response(200, { files, subFolders: [] });
+    if (url.endsWith('/folder/podcaster-test/metadata.json') && metadata) {
+      return response(200, null, JSON.stringify(metadata));
+    }
+    return response(404);
+  };
+  const location = { search: '' };
+  const window = {
+    PEERGOS_API_BASE: '/peergos-api/v0',
+    prompt() { return ''; },
+  };
+  vm.runInNewContext(source, {
+    document,
+    window,
+    location,
+    navigator: { language: 'fr' },
+    fetch,
+    URLSearchParams,
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    Date,
+    console,
+  }, { filename: 'peergos-podcaster/assets/js/app.js' });
+  return {
+    elements,
+    audio,
+    fetchCalls,
+    async initialize() { await documentListeners.get('DOMContentLoaded')(); },
+    async playTrack(index = 0) {
+      const trackList = elements.get('#track-list');
+      const button = trackList.children[index]?.children[0];
+      assert.ok(button, `expected track button ${index}`);
+      await button.dispatch('click');
+      assert.equal(typeof audio.onloadedmetadata, 'function');
+      audio.onloadedmetadata();
+      return button;
+    },
+  };
+}
+
+test('Podcaster caps and renders chapters as text and only seeks the active track', async () => {
+  const chapters = Array.from({ length: 105 }, (_, index) => ({
+    title: index === 0 ? '<svg onload=alert(1)>' : `Chapter ${index}`,
+    startSeconds: index,
+  }));
+  const app = podcasterHarness({
+    files: ['metadata.json', 'Book.m4b', 'Other.mp3'],
+    metadata: { title: 'Book', audioFile: 'Book.m4b', chapters },
+    duration: 200,
+  });
+  await app.initialize();
+  const tracks = app.elements.get('#track-list').children;
+  assert.equal(tracks.length, 2);
+
+  await app.playTrack(0);
+  assert.equal(app.audio.playCalls, 1);
+  const chapterRows = app.elements.get('#chapter-list').children;
+  assert.equal(chapterRows.length, 100, 'the sidecar cap is enforced before rendering');
+  const injectedTitle = chapterRows[0].children[1];
+  assert.equal(injectedTitle.textContent, '<svg onload=alert(1)>');
+  assert.equal(injectedTitle.innerHTML, '', 'untrusted chapter names are never parsed as HTML');
+
+  app.audio.currentTime = 5;
+  await chapterRows[20].children[0].dispatch('click');
+  assert.equal(app.audio.currentTime, 20);
+
+  await app.playTrack(1);
+  assert.equal(app.elements.get('#chapters-section').hidden, true, 'a neighboring file does not inherit another file’s chapters');
+  app.audio.currentTime = 7;
+  await chapterRows[20].children[0].dispatch('click');
+  assert.equal(app.audio.currentTime, 7, 'a stale chapter button cannot seek a different active track');
+});
+
+test('Podcaster keeps legacy sidecars, filters invalid chapter times, and plays files without chapters', async () => {
+  const legacy = podcasterHarness({
+    files: ['metadata.json', 'Legacy.m4b'],
+    metadata: { title: 'Legacy book', chapters: [
+      { title: 'Start', startSeconds: 0 },
+      { title: 'Duplicate', startSeconds: '0' },
+      { title: 'Negative', startSeconds: -1 },
+      { title: 'Not finite', startSeconds: 'Infinity' },
+      { title: 'At duration', startSeconds: 30 },
+      { title: 'HTML <b>label</b>', startSeconds: 10 },
+    ] },
+    duration: 30,
+  });
+  await legacy.initialize();
+  await legacy.playTrack();
+  const legacyRows = legacy.elements.get('#chapter-list').children;
+  assert.deepEqual(legacyRows.map((row) => row.children[1].textContent), ['Start', 'HTML <b>label</b>']);
+  assert.equal(legacyRows[1].children[1].innerHTML, '');
+  legacy.audio.currentTime = 4;
+  await legacyRows[1].children[0].dispatch('click');
+  assert.equal(legacy.audio.currentTime, 10);
+
+  const noChapters = podcasterHarness({ files: ['Ordinary.mp3'], duration: 15 });
+  await noChapters.initialize();
+  await noChapters.playTrack();
+  assert.equal(noChapters.audio.playCalls, 1, 'absence of a sidecar does not interrupt audio playback');
+  assert.equal(noChapters.elements.get('#chapters-section').hidden, true);
+  assert.match(noChapters.audio.src, /Ordinary\.mp3$/);
+});
+
 test('Wiki renders Markdown as text nodes and uses only documented file/grant/save APIs', () => {
   const source = read('peergos-wiki/assets/js/app.js');
   assert.match(source, /function renderPreview\(markdown\)/);

@@ -392,6 +392,21 @@ class FfmpegTests(unittest.TestCase):
 
 
 class StagingTests(unittest.TestCase):
+    @staticmethod
+    def audiobook_args(source, output, *, extract_chapters=False, category="audiobooks"):
+        return type("Args", (), {
+            "input": str(source), "output_dir": str(output), "category": category,
+            "title": "Example Book", "artist": "Example Author", "year": 2025,
+            "overview": "Synthetic fixture", "extract_chapters": extract_chapters,
+        })()
+
+    @staticmethod
+    def ffprobe_result(payload):
+        return subprocess.CompletedProcess(
+            args=["ffprobe"], returncode=0,
+            stdout=payload if isinstance(payload, str) else json.dumps(payload), stderr="",
+        )
+
     def test_stage_copies_synthetic_bytes_and_preserves_source(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -411,6 +426,170 @@ class StagingTests(unittest.TestCase):
             self.assertEqual("audiobook", metadata["type"])
             self.assertEqual("Example Author", metadata["artist"])
             self.assertEqual("source.m4b", metadata["audioFile"])
+
+    def test_stage_m4b_extracts_embedded_chapters_with_bounded_ffprobe(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.m4b"
+            original = b"synthetic M4B bytes; ffprobe is mocked"
+            source.write_bytes(original)
+            payload = {
+                "format": {"duration": "120.500"},
+                "chapters": [
+                    {"start_time": "10.250", "tags": {"title": "Second"}},
+                    {"start_time": "0", "tags": {"title": "Opening"}},
+                    {"start_time": "60", "tags": {"title": "Final"}},
+                ],
+            }
+            args = self.audiobook_args(source, root / "out", extract_chapters=True)
+            with (
+                mock.patch.object(ingest_media, "require_program", return_value="/usr/bin/ffprobe") as require,
+                mock.patch.object(ingest_media, "run_program", return_value=self.ffprobe_result(payload)) as run,
+            ):
+                ingest_media.stage_command(args)
+
+            require.assert_called_once_with("ffprobe")
+            run.assert_called_once()
+            argv = run.call_args.args[0]
+            self.assertEqual("/usr/bin/ffprobe", argv[0])
+            self.assertIn("-show_chapters", argv)
+            self.assertIn("-show_entries", argv)
+            self.assertIn("-show_format", argv)
+            self.assertIn("-of", argv)
+            self.assertIn("json", argv)
+            self.assertEqual(str(source), argv[-1])
+            self.assertGreater(run.call_args.kwargs.get("timeout", 0), 0)
+            self.assertGreater(run.call_args.kwargs.get("memory_limit_bytes", 0), 0)
+            self.assertGreater(run.call_args.kwargs.get("host_min_available_bytes", 0), 0)
+
+            staged = root / "out" / "Podcasts" / "Example Book" / "source.m4b"
+            self.assertEqual(original, source.read_bytes())
+            self.assertEqual(original, staged.read_bytes())
+            metadata = json.loads((staged.parent / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual([
+                {"title": "Opening", "startSeconds": 0.0},
+                {"title": "Second", "startSeconds": 10.25},
+                {"title": "Final", "startSeconds": 60.0},
+            ], metadata["chapters"])
+            assert_schema_record(self, metadata)
+
+    def test_stage_m4b_without_option_does_not_run_ffprobe(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.m4b"
+            source.write_bytes(b"synthetic M4B bytes")
+            args = self.audiobook_args(source, root / "out")
+            with (
+                mock.patch.object(ingest_media, "require_program") as require,
+                mock.patch.object(ingest_media, "run_program") as run,
+            ):
+                ingest_media.stage_command(args)
+            require.assert_not_called()
+            run.assert_not_called()
+
+    def test_stage_parser_exposes_explicit_extract_chapters_switch(self):
+        parsed = ingest_media.build_parser().parse_args([
+            "stage", "--input", "/tmp/book.m4b", "--output-dir", "/tmp/staging",
+            "--category", "audiobooks", "--extract-chapters",
+        ])
+        self.assertTrue(parsed.extract_chapters)
+
+    def test_stage_m4b_with_no_chapters_keeps_normal_audiobook_sidecar(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.m4b"
+            original = b"synthetic M4B bytes; no embedded chapters"
+            source.write_bytes(original)
+            result = self.ffprobe_result({"format": {"duration": "12.0"}, "chapters": []})
+            with (
+                mock.patch.object(ingest_media, "require_program", return_value="ffprobe"),
+                mock.patch.object(ingest_media, "run_program", return_value=result),
+            ):
+                ingest_media.stage_command(self.audiobook_args(source, root / "out", extract_chapters=True))
+            staged = root / "out" / "Podcasts" / "Example Book" / "source.m4b"
+            metadata = json.loads((staged.parent / "metadata.json").read_text(encoding="utf-8"))
+            self.assertTrue(staged.is_file())
+            self.assertEqual(original, source.read_bytes())
+            self.assertNotIn("chapters", metadata)
+            assert_schema_record(self, metadata)
+
+    def test_stage_extract_chapters_rejects_non_m4b_or_non_audiobook_before_probe(self):
+        cases = [("audiobooks", "source.mp3"), ("music", "source.m4b"), ("comics", "source.m4b")]
+        for category, filename in cases:
+            with self.subTest(category=category, filename=filename), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / filename
+                source.write_bytes(b"synthetic source")
+                with (
+                    mock.patch.object(ingest_media, "require_program") as require,
+                    mock.patch.object(ingest_media, "run_program") as run,
+                ):
+                    with self.assertRaises(ingest_media.IngestError):
+                        ingest_media.stage_command(self.audiobook_args(
+                            source, root / "out", extract_chapters=True, category=category,
+                        ))
+                require.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(b"synthetic source", source.read_bytes())
+                self.assertFalse((root / "out").exists())
+
+    def test_stage_extract_chapters_skips_invalid_rows_duplicates_and_out_of_range_times(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.m4b"
+            source.write_bytes(b"synthetic M4B bytes")
+            payload = {
+                "format": {"duration": "30"},
+                "chapters": [
+                    {"start_time": "20", "tags": {"title": "Later"}},
+                    {"start_time": "0", "tags": {"title": "Intro\u0000 title"}},
+                    {"start_time": "10.5", "tags": {"title": "x" * 250}},
+                    {"start_time": "20.0", "tags": {"title": "Duplicate start"}},
+                    {"start_time": "-1", "tags": {"title": "Negative"}},
+                    {"start_time": "NaN", "tags": {"title": "Not finite"}},
+                    {"start_time": "31", "tags": {"title": "Past duration"}},
+                    {"start_time": "unknown", "tags": {"title": "Invalid"}},
+                    {"tags": {"title": "Missing start"}},
+                ],
+            }
+            with (
+                mock.patch.object(ingest_media, "require_program", return_value="ffprobe"),
+                mock.patch.object(ingest_media, "run_program", return_value=self.ffprobe_result(payload)),
+            ):
+                ingest_media.stage_command(self.audiobook_args(source, root / "out", extract_chapters=True))
+            metadata_path = root / "out" / "Podcasts" / "Example Book" / "metadata.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            self.assertEqual([0.0, 10.5, 20.0], [chapter["startSeconds"] for chapter in metadata["chapters"]])
+            self.assertEqual("Intro title", metadata["chapters"][0]["title"])
+            self.assertEqual(200, len(metadata["chapters"][1]["title"]))
+            self.assertEqual("Later", metadata["chapters"][2]["title"])
+            assert_schema_record(self, metadata)
+
+    def test_stage_extract_chapters_rejects_invalid_json_and_excessive_count_without_partial_outputs(self):
+        invalid_results = [
+            self.ffprobe_result("not-json"),
+            self.ffprobe_result({"format": {"duration": "20"}, "chapters": {"unexpected": "shape"}}),
+            self.ffprobe_result({"format": {"duration": "20"}, "chapters": [
+                {"start_time": str(index), "tags": {"title": f"Chapter {index}"}}
+                for index in range(101)
+            ]}),
+        ]
+        for result in invalid_results:
+            with self.subTest(stdout_prefix=result.stdout[:20]), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "source.m4b"
+                original = b"synthetic M4B bytes"
+                source.write_bytes(original)
+                with (
+                    mock.patch.object(ingest_media, "require_program", return_value="ffprobe"),
+                    mock.patch.object(ingest_media, "run_program", return_value=result),
+                ):
+                    with self.assertRaises(ingest_media.IngestError):
+                        ingest_media.stage_command(self.audiobook_args(source, root / "out", extract_chapters=True))
+                self.assertEqual(original, source.read_bytes())
+                self.assertFalse((root / "out" / "Podcasts" / "Example Book" / "source.m4b").exists())
+                self.assertFalse((root / "out" / "Podcasts" / "Example Book" / "metadata.json").exists())
+                self.assertEqual([], list(root.rglob("*.part*")))
 
     def test_comic_stage_uses_comic_file_field_and_schema(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -630,6 +809,18 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual({"schemaVersion", "type", "title"}, set(schema["required"]))
         self.assertEqual({"movie", "series", "episode", "music", "audiobook", "comic"}, set(schema["properties"]["type"]["enum"]))
         self.assertIn("comicFile", schema["properties"])
+        self.assertEqual({"type", "maxItems", "items"}, set(schema["properties"]["chapters"]))
+        self.assertEqual(100, schema["properties"]["chapters"]["maxItems"])
+        self.assertFalse(schema["properties"]["chapters"]["items"]["additionalProperties"])
+        self.assertEqual(["title", "startSeconds"], schema["properties"]["chapters"]["items"]["required"])
+        self.assertEqual({"type": "string", "minLength": 1, "maxLength": 200}, schema["properties"]["chapters"]["items"]["properties"]["title"])
+        self.assertEqual({"type": "number", "minimum": 0}, schema["properties"]["chapters"]["items"]["properties"]["startSeconds"])
+        self.assertTrue(any(
+            conditional.get("if", {}).get("properties", {}).get("type", {}).get("enum")
+            == ["movie", "series", "episode", "music", "comic"]
+            and conditional.get("then", {}).get("properties", {}).get("chapters") is False
+            for conditional in schema["allOf"]
+        ), "chapters should be refused for all non-audiobook media types")
         self.assertEqual({"type": "string", "format": "date", "pattern": r"^(?!0000)(?!9999)\d{4}-\d{2}-\d{2}$"}, schema["properties"]["releaseDate"])
         self.assertEqual({"type": "string", "format": "date", "pattern": r"^(?!0000)(?!9999)\d{4}-\d{2}-\d{2}$"}, schema["properties"]["airDate"])
         self.assertIn("relativeFile", schema["$defs"])
