@@ -34,6 +34,7 @@ SAFE_PROCESS_ENV = (
 SIZE_RE = re.compile(r"^(\d+)([bBkKmMgGtT]?)$")
 HOST_RE = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\d{1,3}(?:\.\d{1,3}){3})$")
 IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$")
+SS_SCOPE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 
 
 class RunnerError(ValueError):
@@ -405,12 +406,21 @@ def _assert_container_name_free(command_runner: Callable[..., subprocess.Complet
 
 def _parse_ss_local_endpoint(token: str) -> tuple[str, int]:
     """Parse the local endpoint column printed by ``ss``."""
+    scope: str | None = None
     if token.startswith("["):
         closing = token.find("]")
-        if closing < 0 or token[closing + 1 : closing + 2] != ":":
+        if closing < 0:
             raise RunnerError("Could not safely parse the host listening-socket table.")
         address = token[1:closing]
-        raw_port = token[closing + 2 :]
+        suffix = token[closing + 1 :]
+        if suffix.startswith(":"):
+            raw_port = suffix[1:]
+        elif suffix.startswith("%") and ":" in suffix:
+            scope, raw_port = suffix[1:].rsplit(":", 1)
+            if not SS_SCOPE_RE.fullmatch(scope):
+                raise RunnerError("Could not safely parse the host listening-socket table.")
+        else:
+            raise RunnerError("Could not safely parse the host listening-socket table.")
     else:
         if ":" not in token:
             raise RunnerError("Could not safely parse the host listening-socket table.")
@@ -418,12 +428,22 @@ def _parse_ss_local_endpoint(token: str) -> tuple[str, int]:
 
     if not raw_port.isdecimal() or not 1 <= int(raw_port) <= 65535 or not address:
         raise RunnerError("Could not safely parse the host listening-socket table.")
+    if address == "*" and scope is not None:
+        raise RunnerError("Could not safely parse the host listening-socket table.")
     if address != "*":
+        if address.count("%") > 1:
+            raise RunnerError("Could not safely parse the host listening-socket table.")
+        if "%" in address:
+            address, embedded_scope = address.rsplit("%", 1)
+            if not SS_SCOPE_RE.fullmatch(embedded_scope) or scope is not None:
+                raise RunnerError("Could not safely parse the host listening-socket table.")
+            scope = embedded_scope
         try:
-            normalized = address.split("%", 1)[0]
-            address = str(ipaddress.ip_address(normalized))
+            address = str(ipaddress.ip_address(address))
         except ValueError:
             raise RunnerError("Could not safely parse the host listening-socket table.") from None
+        if scope is not None:
+            address = f"{address}%{scope}"
     return address, int(raw_port)
 
 
@@ -495,7 +515,7 @@ def _listener_matches_host(listener_address: str, host: str, host_addresses: set
         return True
 
     try:
-        listener_ip = ipaddress.ip_address(listener_address)
+        listener_ip = ipaddress.ip_address(listener_address.split("%", 1)[0])
     except ValueError:
         raise RunnerError("Could not safely parse a host listening-socket address.") from None
 
