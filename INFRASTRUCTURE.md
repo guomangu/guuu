@@ -127,6 +127,23 @@ ce module, limiter le token à la zone nécessaire, et tester la configuration
 avant toute exposition publique. Le challenge HTTP-01 standard ne permet pas
 d’émettre un certificat wildcard.
 
+### Navigation entre les apps
+
+La prévisualisation sert les huit interfaces sous une même origine : le Media
+Center à `/`, puis PDF Studio, Kanban, Clip Studio, Agenda, Podcaster, Comic
+Reader et Wiki sous `/apps/<slug>/`. Les liens de navigation peuvent donc être
+des chemins relatifs à l’origine courante, sans domaine codé en dur. La clé
+`PREVIEW_UI_ORIGIN` configure l’origine CORS de la prévisualisation; elle ne
+configure ni préfixe de chemin UI ni URL par app.
+
+En déploiement, le manifeste d’une Custom App décrit son nom et ses permissions,
+pas l’URL des autres apps. Si Peergos attribue à chaque app une origine ou un
+sous-domaine distinct, un lien relatif reste sur l’origine de l’app courante et
+ne découvre pas les URLs des autres apps. La navigation croisée n’est alors
+garantie que si un routeur commun publie les mêmes chemins ou si un mapping
+d’URLs par app est fourni par l’opérateur. Cette prévisualisation ne prouve pas
+que des URLs d’apps séparées sont disponibles en production.
+
 Ne pas rendre le port HTTP Peergos accessible directement depuis Internet.
 Terminer TLS au proxy et transmettre le trafic au service sur le réseau privé
 des conteneurs. Les appels réseau externes des Custom Apps restent soumis à
