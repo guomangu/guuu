@@ -18,6 +18,13 @@ serveur réel.
    Configurer explicitement la politique CORS du bucket selon les origines et
    méthodes requises par Peergos; ce dépôt ne la crée pas. Les identifiants S3
    vont uniquement dans `.env` sur l’hôte, jamais dans Git.
+   Le mode d’accès direct est contrôlé par `PEERGOS_AUTHED_S3_READS` et
+   `PEERGOS_DIRECT_S3_WRITES` (valeur par défaut `true`). Il requiert une policy
+   CORS compatible avec toutes les origines d’app concernées. Mettre les deux
+   variables à `false` fait transiter les lectures/écritures autorisées par le
+   serveur Peergos, tout en conservant le blockstore S3; cette option évite la
+   dépendance aux appels directs du navigateur. Ne pas élargir CORS à `*` pour
+   contourner une origine wildcard incompatible.
    Pour MinIO, confirmer le mode stockage objet de la version Peergos retenue et
    l’option `-use-s3` avant de lancer le serveur; ne pas supposer que le mode
    S3 est actif par défaut.
