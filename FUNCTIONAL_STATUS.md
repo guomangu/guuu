@@ -166,6 +166,33 @@ contrats ne sont pas présents ni testés. Aucun service n’est ajouté et l’
 reste fermée jusqu’à ce qu’une frontière d’identité, une file, les quotas et
 l’annulation soient implémentés et couverts par des tests.
 
+### Cycle 35 — jobs persistants et autorisation Peergos : bloqués
+
+L’audit de `.env.example` confirme qu’il configure des plafonds pour le
+conteneur Peergos et le processus FFmpeg local, mais aucun stockage temporaire
+par job, quota de disque agrégé, réserve disque, TTL, persistance de job ou
+taille de file serveur. Les limites par média, la RAM/cgroup natifs et le
+plafond du conteneur ne constituent pas une politique de stockage agrégé. La
+file Media Center reste une file d’upload cliente; le verrou du CLI n’est pas
+une queue de jobs avec propriétaire.
+
+Les clients demandent `/peergos-api/v0/grants/` en same-origin, mais le contrat
+documenté repose sur l’interception du Service Worker et renvoie un
+`grantId/write/...`, pas une preuve d’identité signée. Aucun format de session,
+introspection serveur, ou contrôle du propriétaire et des droits d’écriture
+du grant n’est documenté. Un appel interne direct ne garantit pas la même
+interception; CORS, `Origin` et CSRF ne prouvent pas identité ni permission.
+Sans principal vérifiable, le serveur ne peut pas attribuer les jobs à un
+utilisateur, protéger leur état/résultat ou relier un résultat à un grant.
+
+Clip Studio reste fail-closed. Une prochaine implémentation exige une identité
+Peergos validée, des vérifications d’autorisation, un registre de jobs
+propriétaire-lié, queue bornée avec rejet `busy`, streaming sous back-pressure,
+quotas disque par job et globaux, TTL/nettoyage après redémarrage, limites RAM/
+CPU vérifiées, annulation idempotente et résultat restitué au propriétaire.
+Aucune variable ou endpoint fictif n’est ajouté; Compose et Caddy restent
+inchangés.
+
 ## Apps, contrôles et intégrations
 
 | App | Contrôles et actions présents | API / stockage | État, écarts et preuves |

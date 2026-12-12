@@ -543,3 +543,56 @@ reste une approximation de l’event loop par onglet, jamais un quota CPU global
 Le blocage est un prérequis de sécurité et d’architecture, pas une limite CORS
 à contourner. Aucun service n’est ajouté, aucun accès navigateur ou réseau n’a
 été exercé, et l’UI Clip Studio ne peut pas être réactivée dans ce cycle.
+
+## Cycle 35 — identité et stockage durable des jobs média
+
+### Audit de faisabilité
+
+L’audit de configuration porte uniquement sur `.env.example`. Il borne le
+conteneur Peergos et le processus FFmpeg local, mais ne configure ni service de
+jobs, base d’état, répertoire temporaire, quota disque agrégé, réserve disque,
+queue persistante ou durée TTL. Les caps d’entrée/sortie sont par fichier; ils
+ne limitent pas l’accumulation de sorties et de temporaires. La queue du Media
+Center vit dans le navigateur, et le verrou CLI ne porte ni propriétaire, ni
+état de job, ni annulation HTTP.
+
+Le client utilise same-origin `/peergos-api/v0/grants/`, mais ce chemin est
+intercepté par le Service Worker et retourne un `grantId/write/...`, pas un
+credential signé. Aucun format de session/cookie ou contrôle serveur
+d’identité, de propriétaire du grant et de permission d’écriture n’est
+documenté. Caddy route le domaine uniquement vers Peergos; un path matcher ou
+un appel interne direct ne prouverait pas la même interception. `Origin`, CORS
+et CSRF sont des protections utiles contre certaines requêtes, mais ne
+remplacent pas une identité ou une autorisation de grant vérifiable.
+
+Sans principal vérifié, des plafonds machine globaux restent possibles, mais
+pas une queue par utilisateur, un contrôle d’accès aux résultats, une annulation
+propriétaire-liée ou un mapping fiable résultat→grant. La prochaine
+implémentation doit d’abord valider l’identité Peergos côté serveur (ou une
+délégation courte liée à celle-ci), vérifier les permissions du grant, puis
+enregistrer un propriétaire de job; chaque lecture, état, annulation et
+résultat devra revérifier ce propriétaire. Le résultat devrait être streamé au
+client authentifié afin que Peergos valide l’écriture via le Service Worker;
+si un service écrit directement, il doit prouver la même session et les droits
+du grant sans conserver de credential réutilisable.
+
+Le contrat de stockage doit également fournir une unique conversion active,
+queue bornée avec rejet `busy`, limites par principal après authentification,
+répertoire privé par job, streaming avec contre-pression sans buffer complet en
+RAM, quota disque par job et global, réserve d’espace libre, cgroup par job,
+TTL/nettoyage après terminaison, erreur, annulation et redémarrage, et
+annulation idempotente vérifiée même quand le scope est gelé. Aucun endpoint ni
+paramètre `.env` fictif n’est ajouté; l’UI demeure fail-closed.
+
+| Source de comparaison | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| `.env.example`, contrat Peergos same-origin/Service Worker et `tools/preview_api.py` | Configuration et code internes; aucun code ou dépendance externe repris. Le mock de preview ne fournit ni identité, ni autorisation de grant, ni stockage de production. | Ne pas confondre limites par processus/fichier avec quota disque ou file durable; garder l’interface fermée jusqu’à une identité vérifiable et un cycle de job propriétaire-lié. |
+
+| Amélioration évaluée | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Concevoir puis implémenter un service de conversion avec identité Peergos vérifiée, registre/queue durable, quotas agrégés, TTL, annulation et restitution autorisée | 10 | 10 | 12 | 8,3 | Contrat à construire avant toute persistance ou réactivation UI; aucune nouvelle configuration dans ce cycle documentaire |
+
+L’effort élevé inclut l’authentification, les tests d’isolation par propriétaire,
+la gestion transactionnelle des transitions, les quotas physiques et la
+récupération après redémarrage. Cette phase apporte le contrat et l’audit
+seulement : aucun service, stockage ou test runtime n’est ajouté.

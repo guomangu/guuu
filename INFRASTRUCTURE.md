@@ -228,12 +228,12 @@ l’hôte.
 Les variables `MEDIA_FFMPEG_THREADS`, `MEDIA_FFMPEG_CPU_QUOTA_PERCENT`,
 `MEDIA_FFMPEG_TIMEOUT_SECONDS`, `MEDIA_MAX_INPUT_BYTES` et
 `MEDIA_MAX_OUTPUT_BYTES` bornent le traitement local par FFmpeg. L’exemple
-utilise un thread FFmpeg. `MEDIA_FFMPEG_CPU_QUOTA_PERCENT=50` est un plafond,
-pas une allocation fixe; sa plage est de 1 à 50 %. Le runner échantillonne la
+utilise un thread FFmpeg. `MEDIA_FFMPEG_CPU_QUOTA_PERCENT=30` est un plafond,
+pas une allocation fixe; sa plage est de 1 à 30 %. Le runner échantillonne la
 capacité CPU idle de l’hôte à intervalles d’au moins cinq secondes et limite
-la tâche à au plus la moitié de la capacité idle mesurée, sous ce plafond
-configuré. Il réduit le `CPUQuota` du cgroup selon l’échantillon; lorsque la
-capacité cible tombe à zéro, il gèle le scope jusqu’à un échantillon
+la tâche à au plus 30 % de la capacité idle mesurée, avec un plafond dur de
+30 % d’un cœur. Il réduit le `CPUQuota` du cgroup selon l’échantillon; lorsque
+la capacité cible tombe à zéro, il gèle le scope jusqu’à un échantillon
 utilisable. La vérification du quota ou de l’état gelé échoue en mode fermé si
 le contrôle effectif ne correspond pas à la cible. Le quota reste indépendant
 du nombre de threads. Il ne plafonne pas le conteneur Peergos ni les autres
@@ -247,12 +247,12 @@ de calcul et l’espace de travail. Un dépassement arrête le travail et suppri
 la sortie temporaire, sans modifier la source.
 
 La file d’import du Media Center conserve une seule tâche et un seul bloc en
-vol, limité à 1 Mio. `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` vise 50 % par défaut et
-est borné à 1–50 %; il s’agit d’un plafond par onglet que le contrôleur
+vol, limité à 1 Mio. `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` vise 30 % par défaut et
+est borné publiquement à 1–30 %; il s’agit d’un plafond par onglet que le contrôleur
 adaptatif peut seulement abaisser. Il utilise le retard des temporisateurs de
 la boucle événementielle comme signal indirect : plus de 50 ms divise le
-plafond par deux; 20 observations à 25 ms ou moins le remontent
-de 5 points, sans dépasser le plafond configuré de 50 %. La temporisation
+plafond par deux jusqu’à 1 %; il ne remonte que d’un point après 30 secondes
+cumulées de sommeil réactif, sans dépasser le plafond configuré de 30 %. La temporisation
 coopérative conserve pause/arrêt réactifs; la progression ne valide que les
 blocs confirmés par le serveur. Cette mesure ne lit pas la charge CPU globale
 ni l’utilisation CPU réelle de l’onglet. Elle peut aussi réagir au throttling
@@ -270,8 +270,9 @@ qu’un budget adaptatif soit conçu et testé. Les plafonds existants d’entr�
 sortie (32/64 Mio) et de durée ne bornent ni le CPU ni la mémoire totale du
 navigateur. `ffmpeg.exec` travaille de façon synchrone dans son worker; le code
 ne peut ni abaisser le quota ni suspendre ce calcul au milieu de l’appel.
-Jusqu’à la réactivation après le Cycle 33, utiliser le CLI local
-`ingest-media.py`, qui applique le quota natif adaptatif vérifié.
+Le Cycle 33 n’a pas réactivé la conversion depuis le navigateur. Les
+conversions Clip restent manuelles via le CLI local `ingest-media.py`, qui
+applique le quota natif adaptatif vérifié.
 
 Clip Studio et la file d’import du Media Center sont des applications statiques
 isolées dans Peergos et ne doivent jamais télécharger ni lire `.env`. Leurs
@@ -293,14 +294,70 @@ et ne copie aucune autre valeur de `.env`. Il continue d’accepter la valeur
 historique de bloc jusqu’à 5 Mio, mais borne la valeur publiée à 1 Mio; une
 ancienne configuration ne peut ainsi agrandir les blocs. Si une ancienne
 configuration n’a pas encore `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT`, le générateur
-utilise le défaut prudent de 50 %. Une valeur présente hors de 1–50 est
-refusée. Les deux fichiers générés sont
+utilise le défaut prudent de 30 %. Il accepte une valeur locale historique
+dans la plage 1–50, mais borne toujours la valeur publiée à 30 %; une valeur
+hors de 1–50 est refusée. Les deux fichiers générés sont
 ignorés par Git. Ils ne sont pas requis pour tester le contrat statique P3 ni
 pour lancer l'application en développement : le test vérifie que le HTML
 référence le chemin public attendu, mais ne confond pas cette référence avec
 un fichier source. Les valeurs codées par défaut côté interface restent
 prudentes si le fichier généré manque ou contient une configuration invalide;
 elles ne constituent pas une lecture dynamique de `.env`.
+
+## Cycle 35 — aucun contrat de jobs média persistant
+
+`.env.example` fixe des plafonds pour le conteneur Peergos et pour le processus
+FFmpeg local; il ne définit aucun chemin temporaire, quota de disque agrégé,
+réserve disque, nombre de jobs en attente, durée de rétention, base de jobs ou
+service HTTP de conversion. Les plafonds RAM/cgroup du CLI et les limites
+d’entrée/sortie par fichier ne bornent pas l’espace cumulé occupé par des jobs
+persistants. Les plafonds CPU/RAM du conteneur Peergos ne s’appliquent qu’à ce
+conteneur; ils ne créent pas un quota pour un service absent. La file Media
+Center est une file d’upload dans le navigateur, pas une file de traitement ou
+un registre de jobs sur le serveur.
+
+L’application cliente appelle `/peergos-api/v0/grants/` en same-origin, mais
+la spécification décrit cette route comme interceptée par le Service Worker;
+sa réponse `grantId/write/...` est un identifiant/chemin de grant, pas un
+credential signé. Aucun format de session/cookie, mécanisme d’introspection ou
+contrôle serveur du propriétaire et du droit d’écriture du grant n’est
+documenté. Caddy route le domaine vers Peergos uniquement. Ajouter un path
+matcher ou appeler directement `/peergos-api/v0/grants/` depuis un processus
+interne ne garantit pas la même interception par le Service Worker et ne
+fournit pas d’identité vérifiable. `Origin`, CORS et CSRF protègent des
+frontières de requête différentes; aucun ne prouve à lui seul l’identité, la
+propriété d’un job ou l’autorisation d’un grant.
+
+Sans principal vérifié, un service peut tout au plus compter globalement ses
+ressources : il ne peut pas attribuer une file par utilisateur, autoriser les
+lectures/annulations/résultats, ni relier sûrement le résultat au grant de son
+propriétaire. `grantId` fourni par le navigateur ne suffit pas. Le service doit
+rester absent et Clip Studio fail-closed jusqu’à ce qu’un contrat prouve :
+
+- une session Peergos vérifiée côté serveur ou une délégation courte liée à
+  l’identité, avec validation serveur du droit de lecture/écriture; l’identifiant
+  d’un job est aléatoire mais ne remplace jamais l’autorisation;
+- des transitions de job durables et atomiques, un propriétaire enregistré et
+  revérifié pour état, annulation et résultat, une seule conversion active,
+  une file bornée avec rejet `busy` et, après identification, des quotas par
+  principal;
+- un répertoire privé par job, streaming avec contre-pression et limite d’octets
+  sans tamponner tout le média en RAM, quota disque par job et global, réserve
+  d’espace libre, et une politique de TTL/nettoyage après état terminal, erreur,
+  redémarrage ou annulation; ces limites ne sont pas présentes dans
+  `.env.example` et ne sont donc pas configurées ici;
+- un cgroup vérifié par tâche, avec les plafonds natifs déjà documentés,
+  annulation idempotente qui confirme l’arrêt même si le scope est gelé, puis
+  suppression des temporaires;
+- un résultat livré uniquement à son propriétaire. Pour éviter de stocker une
+  capacité Peergos côté service, le premier contrat devrait renvoyer le flux au
+  client authentifié et laisser Peergos valider l’écriture via le Service
+  Worker/grant courant. Toute écriture directe du service doit vérifier la
+  même session et l’autorisation du grant côté Peergos, sans stocker de
+  credential réutilisable.
+
+Aucune variable de configuration, route, base ou modification Compose/Caddy
+n’est ajoutée pour une API qui n’existe pas.
 
 Les suites reproductibles ne dépendent ni d'un `.env` local ni d'un artefact
 ignoré. Depuis la racine du dépôt, le test P3 peut être lancé sur un checkout
