@@ -97,11 +97,11 @@ test('ignore dates invalides, dates non calendaires et titre manquant', async ()
 test('accepte les bornes calendaires du contrat et refuse les années sans borne sûre', async () => {
   const { parseMediaReleaseCatalog, expandMediaReleaseEvents } = await parser();
   const result = parseMediaReleaseCatalog({ items: [
-    item({ id: 'minimum', releaseDate: '0001-01-01' }),
-    item({ id: 'maximum', releaseDate: '9998-12-31' }),
-    item({ id: 'zero-year', releaseDate: '0000-01-01' }),
-    item({ id: 'year-9999', releaseDate: '9999-12-31' }),
-    item({ id: 'leap-day', releaseDate: '2024-02-29' }),
+    item({ id: 'minimum', releaseDate: '0001-01-01', mediaPath: 'Boundaries/minimum.mp4' }),
+    item({ id: 'maximum', releaseDate: '9998-12-31', mediaPath: 'Boundaries/maximum.mp4' }),
+    item({ id: 'zero-year', releaseDate: '0000-01-01', mediaPath: 'Boundaries/zero-year.mp4' }),
+    item({ id: 'year-9999', releaseDate: '9999-12-31', mediaPath: 'Boundaries/year-9999.mp4' }),
+    item({ id: 'leap-day', releaseDate: '2024-02-29', mediaPath: 'Boundaries/leap-day.mp4' }),
   ] });
 
   assert.deepEqual(result.events.map((entry) => entry.start), [

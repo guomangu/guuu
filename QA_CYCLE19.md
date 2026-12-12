@@ -1,24 +1,46 @@
-# QA — Cycle 19 : catalogue des sorties média dans Agenda
+# Rapport QA — Cycle 19
 
-## État provisoire
+## Couverture
 
-L’implémentation et sa couverture sont en cours d’intégration. Les tests ajoutés
-dans `peergos-calendar-view/tests/media-release-catalog.test.cjs` couvrent la
-normalisation des dates, la déduplication, les bornes, le chargement read-only
-du grant choisi, les erreurs API et l’isolation avec le calendrier privé.
+- Catalogue lu avec un grant choisi explicitement; annulation, grant absent,
+  obsolète ou ambigu, chemins dangereux, 404, JSON invalide et plafonds d’octets
+  sont couverts par des mocks. Les requêtes vérifiées sont des `GET` same-origin.
+- Dates ISO réelles, doublons, limites d’éléments, titres non interprétés comme
+  HTML, anniversaires annuels, épisodes ponctuels et 29 février sont testés.
+- Le contrat date accepte les années `0001` à `9998`, refuse `0000` et `9999`,
+  et conserve le jour bissextile. La plage finale
+  `[9998-12-31, 9999-01-01)` garde l’événement avec son `end` exclusif valide.
+- Agenda conserve les événements média séparés de `events` : persistence,
+  export ICS et édition privée ne les incluent pas. L’expansion reste limitée à
+  la plage visible.
+- Le scanner et l’ingester conservent les dates prises en charge et omettent ou
+  rejettent les années hors contrat avant conversion. Le schéma déclare les mêmes
+  bornes.
 
-Validation exécutée à ce stade : les deux assertions statiques d’intégration
-Agenda réussissent (persistence/export ICS basés sur `events` et clic média en
-lecture seule). Le parseur `media-catalog.mjs` n’est pas encore présent dans ce
-worktree; la suite complète est donc en attente de son intégration.
+Toutes les données de test sont synthétiques. Aucun compte Peergos, grant réel,
+bucket ou média utilisateur n’a été utilisé.
+
+## Suites exécutées après intégration du correctif DB
+
+| Suite | Résultat |
+| --- | ---: |
+| `node --test peergos-calendar-view/tests/media-release-catalog.test.cjs` | 23/23 |
+| `node --test peergos-phase4-tests/phase4.test.cjs` | 53/53 |
+| `node --test peergos-mediacenter/tests/phase3.test.cjs` | 32/32 |
+| `python3 -m unittest discover -s tests/phase5 -p 'test_ingest_media.py'` | 33/33 |
+
+**Total : 141 tests réussis, aucun échec.**
 
 ## Revue BrowserOS Neo
 
-`https://guuu.fr/` répond HTTP 200 et affiche le formulaire de connexion Peergos.
-La route `https://guuu.fr/apps/calendar-view/` retourne une page introuvable
-(HTTP 404). Le parcours Agenda est bloqué avant authentification et n’est pas
-déclaré passé. Aucun formulaire ni aucune donnée réelle n’a été touché.
+`https://guuu.fr/` répond HTTP 200 et affiche la connexion Peergos.
+`https://guuu.fr/apps/calendar-view/` retourne une page introuvable (HTTP 404).
+Le parcours Agenda est donc bloqué avant authentification; aucun formulaire n’a
+été utilisé. L’hôte répond, mais la route de prévisualisation testée n’est pas
+disponible.
 
-## Résultats finaux
+## Limites restantes
 
-À compléter après fusion sur `main` et exécution des suites pertinentes.
+La revue interactive Agenda n’a pas pu être menée à cause de cette route 404.
+Les suites automatisées et les contrats de lecture seule passent avec des
+fixtures synthétiques.
