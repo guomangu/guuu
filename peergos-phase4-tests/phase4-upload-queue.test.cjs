@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { ReadableStream } = require('node:stream/web');
 
 const repoRoot = path.resolve(__dirname, '..');
 const queuePath = path.join(repoRoot, 'peergos-mediacenter/assets/js/upload-queue.js');
@@ -65,6 +66,26 @@ function okResponse(status = 201, headers = {}) {
   };
 }
 
+function streamedResponse(status, headers, bytes, chunkBytes = bytes.byteLength) {
+  let offset = 0;
+  const metrics = { maxChunkBytes: 0, cancelCount: 0 };
+  const body = new ReadableStream({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      const end = Math.min(bytes.byteLength, offset + chunkBytes);
+      const chunk = bytes.subarray(offset, end);
+      metrics.maxChunkBytes = Math.max(metrics.maxChunkBytes, chunk.byteLength);
+      offset = end;
+      controller.enqueue(chunk);
+    },
+    cancel() { metrics.cancelCount += 1; },
+  }, { highWaterMark: 0 });
+  return { ...okResponse(status, headers), body, metrics };
+}
+
 function queueOptions(overrides = {}) {
   const calls = [];
   const client = {
@@ -110,13 +131,17 @@ test('Media Center presents the folder uploader without changing the existing ex
     'uploads do not trigger a scan for every file');
 });
 
-test('upload queue never reads complete File contents into an ArrayBuffer', () => {
+test('upload queue avoids full-file reads and range recovery uses bounded windows', () => {
   const source = fs.readFileSync(queuePath, 'utf8');
   assert.doesNotMatch(source, /(?:item|file)\.arrayBuffer\s*\(|readAsArrayBuffer|FileReader/i,
     'the complete File is never copied into an ArrayBuffer');
   assert.match(source, /\.slice\s*\(/, 'the transfer path slices file ranges before sending');
-  assert.match(source, /item\.file\.slice\(attempt\.start,\s*attempt\.end\)\.arrayBuffer\(\)/,
-    'only a bounded retry slice can be compared in memory');
+  assert.match(source, /function compareRangeStreams\(/,
+    'retry verification compares remote and local streams without materializing either complete buffer');
+  assert.match(source, /MAX_RANGE_COMPARE_PART_BYTES\s*=\s*1024\s*\*\s*1024/,
+    'local comparison reads are capped at one MiB');
+  assert.match(source, /file\.slice\(localWindowStart,\s*localWindowEnd\)[\s\S]{0,160}arrayBuffer\(\)/,
+    'only one bounded local file window is materialized at a time');
   assert.match(source, /blockLength\s*>\s*MAX_CHUNK_BYTES/);
   assert.match(source, /chunk\.size\s*>\s*MAX_CHUNK_BYTES/);
 });
@@ -355,6 +380,7 @@ test('duplicate paths are skipped by default and malformed or unsupported entrie
 test('default retry compares only the last confirmed range and never resends an uncertain append', async () => {
   let remoteBytes = new Uint8Array();
   const methods = [];
+  const rangeResponses = [];
   const { queue } = makeQueue({
     rangeProbe: null,
     fetchImpl: async (_url, request = {}) => {
@@ -368,14 +394,13 @@ test('default retry compares only the last confirmed range and never resends an 
       const start = Number(match[1]);
       const end = Math.min(Number(match[2]), remoteBytes.length - 1);
       const bytes = remoteBytes.slice(start, end + 1);
-      return {
-        ...okResponse(206, {
+      const headers = {
           'Content-Range': `bytes ${start}-${end}/${remoteBytes.length}`,
-          'Content-Length': String(bytes.length),
-        }),
-        body: { async cancel() {} },
-        async arrayBuffer() { return bytes.buffer; },
       };
+      // Omit Content-Length to prove that verification still remains bounded.
+      const response = streamedResponse(206, headers, bytes, 1);
+      rangeResponses.push(response);
+      return response;
     },
   });
   const file = fakeFile('Library/uncertain.mp4', 8, 'video/mp4');
@@ -390,6 +415,65 @@ test('default retry compares only the last confirmed range and never resends an 
     { method: 'GET', range: 'bytes=0-7' },
   ]);
   assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'done');
+  assert.ok(rangeResponses[0].metrics.cancelCount >= 1, 'the one-byte probe body is cancelled without reading it');
+  assert.ok(rangeResponses[1].metrics.maxChunkBytes <= 1, 'the missing-Content-Length response is consumed in bounded pieces');
+});
+
+test('default retry fails closed and cancels an oversized range stream without Content-Length', async () => {
+  let writes = 0;
+  let streamedRange;
+  const { queue } = makeQueue({
+    rangeProbe: null,
+    fetchImpl: async (_url, request = {}) => {
+      if (request.method === 'PUT') {
+        writes += 1;
+        return okResponse(503);
+      }
+      const requested = String(request.headers?.Range || '');
+      if (requested === 'bytes=0-0') {
+        return streamedResponse(206, { 'Content-Range': 'bytes 0-0/8' }, Uint8Array.of(0), 1);
+      }
+      const response = streamedResponse(206, { 'Content-Range': 'bytes 0-7/8' }, new Uint8Array(9), 9);
+      streamedRange = response;
+      return response;
+    },
+  });
+  const [entry] = queue.enqueue([fakeFile('Library/oversized-range.mkv', 8, 'video/x-matroska')]);
+  await queue.start(testGrant());
+  assert.equal(await queue.retry(entry.id), false);
+  assert.equal(writes, 1, 'no uncertain range is appended after verification fails');
+  assert.ok(streamedRange.metrics.cancelCount >= 1, 'the oversized remote body is cancelled immediately');
+  assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'needs-review');
+});
+
+test('range recovery compares a multi-MiB response using bounded local windows', async () => {
+  const fileSize = 3 * 1024 * 1024 + 17;
+  let remoteBytes = new Uint8Array();
+  const streamedParts = [];
+  const { queue } = makeQueue({
+    rangeProbe: null,
+    fetchImpl: async (_url, request = {}) => {
+      if (request.method === 'PUT') {
+        remoteBytes = new Uint8Array(await request.body.arrayBuffer());
+        return okResponse(503);
+      }
+      const match = String(request.headers?.Range || '').match(/^bytes=(\d+)-(\d+)$/);
+      if (!match) return okResponse(416);
+      const start = Number(match[1]);
+      const end = Math.min(Number(match[2]), remoteBytes.length - 1);
+      const bytes = remoteBytes.subarray(start, end + 1);
+      const response = streamedResponse(206, { 'Content-Range': `bytes ${start}-${end}/${remoteBytes.length}` }, bytes, fileSize);
+      streamedParts.push(response);
+      return response;
+    },
+  });
+  const [entry] = queue.enqueue([fakeFile('Library/multi-megabyte.mp4', fileSize, 'video/mp4')]);
+  await queue.start(testGrant());
+  assert.equal(await queue.retry(entry.id), true, JSON.stringify(queue.getItems()));
+  assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'done', JSON.stringify(queue.getItems()));
+  assert.ok(streamedParts.length >= 2);
+  assert.ok(streamedParts.every((response) => response.metrics.maxChunkBytes <= MAX_CHUNK));
+  assert.equal(streamedParts.at(-1).metrics.maxChunkBytes, fileSize, 'remote bytes stay bounded by the requested Peergos block');
 });
 
 test('an unverifiable Content-Range stays needs-review and blocks automatic retransmission', async () => {
