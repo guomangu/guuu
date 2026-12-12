@@ -115,6 +115,10 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
     def api_origin(self) -> str | None:
         return self.server.api_origin  # type: ignore[attr-defined]
 
+    @property
+    def upload_test_enabled(self) -> bool:
+        return self.server.upload_test_enabled  # type: ignore[attr-defined]
+
     def log_message(self, _format: str, *_args: Any) -> None:
         # Avoid logging query strings or user-provided request values.
         return
@@ -182,12 +186,19 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
         return target, 200 if target else 404
 
     @staticmethod
-    def _inject_api_base(content: bytes, api_base: str) -> bytes:
+    def _inject_api_base(content: bytes, api_base: str, upload_test_enabled: bool = False) -> bytes:
         try:
             html = content.decode("utf-8")
         except UnicodeDecodeError as error:
             raise ValueError("preview HTML must be UTF-8") from error
-        config_script = f"<script>window.PEERGOS_API_BASE={json.dumps(api_base)};</script>\n"
+        values = [f"window.PEERGOS_API_BASE={json.dumps(api_base)};"]
+        if upload_test_enabled:
+            # This variable is injected only by the static preview server. A
+            # packaged Peergos app therefore uses the official API endpoints.
+            values.append(
+                f"window.PEERGOS_UPLOAD_TEST_BASE={json.dumps(api_base.rstrip('/') + '/__preview_upload')};"
+            )
+        config_script = f"<script>{''.join(values)}</script>\n"
         match = _SCRIPT_TAG.search(html)
         if match:
             html = html[: match.start()] + config_script + html[match.start() :]
@@ -228,7 +239,7 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
                     connect_sources.append(self.api_origin)
                 extra_headers["Content-Security-Policy"] = "connect-src " + " ".join(connect_sources)
                 try:
-                    content = self._inject_api_base(content, self.api_base)
+                    content = self._inject_api_base(content, self.api_base, self.upload_test_enabled)
                 except ValueError:
                     self._send_text(500, "preview HTML could not be configured")
                     return
@@ -276,12 +287,20 @@ class PreviewStaticServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address: tuple[str, int], root: Path, apps: dict[str, Path], api_base: str | None) -> None:
+    def __init__(
+        self,
+        address: tuple[str, int],
+        root: Path,
+        apps: dict[str, Path],
+        api_base: str | None,
+        upload_test_enabled: bool,
+    ) -> None:
         super().__init__(address, PreviewStaticHandler)
         self.project_root = root
         self.app_roots = apps
         self.api_base = api_base
         self.api_origin = parse_api_base(api_base)[0] if api_base is not None else None
+        self.upload_test_enabled = upload_test_enabled
 
 
 def make_preview_server(
@@ -289,16 +308,19 @@ def make_preview_server(
     host: str = DEFAULT_STATIC_HOST,
     port: int = DEFAULT_STATIC_PORT,
     api_base: str | None = None,
+    upload_test_enabled: bool = False,
 ) -> PreviewStaticServer:
     """Build the static-only server for the project root and allowlisted apps."""
     if not isinstance(host, str) or not host.strip():
         raise ValueError("host must be a non-empty interface address")
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
+    if not isinstance(upload_test_enabled, bool):
+        raise ValueError("upload_test_enabled must be a bool")
     root = _project_root(project_root)
     apps = _asset_roots(root)
     validated_api_base = validate_api_base(api_base)
-    return PreviewStaticServer((host, port), root, apps, validated_api_base)
+    return PreviewStaticServer((host, port), root, apps, validated_api_base, upload_test_enabled)
 
 
 def config_from_env(
@@ -312,6 +334,7 @@ def config_from_env(
     parser.add_argument("--port", type=int)
     parser.add_argument("--project-root")
     parser.add_argument("--api-base")
+    parser.add_argument("--enable-upload-test", action="store_true")
     arguments = list(sys.argv[1:] if argv is None else argv)
     if "-h" in arguments or "--help" in arguments:
         return parser.parse_args(arguments)
@@ -321,13 +344,20 @@ def config_from_env(
         port=int(values["PREVIEW_STATIC_PORT"]),
         project_root=values["PREVIEW_STATIC_ROOT"],
         api_base=values["PREVIEW_API_BASE"] or None,
+        upload_test_enabled=values["PREVIEW_UPLOAD_TEST_ENABLED"] == "true",
     )
     return parser.parse_args(arguments)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = config_from_env(argv)
-    server = make_preview_server(args.project_root, args.host, args.port, args.api_base)
+    server = make_preview_server(
+        args.project_root,
+        args.host,
+        args.port,
+        args.api_base,
+        args.upload_test_enabled or args.enable_upload_test,
+    )
     print(f"Static preview listening on http://{args.host}:{server.server_port}/ (no API routes)", flush=True)
     try:
         server.serve_forever()

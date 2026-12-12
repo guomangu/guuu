@@ -12,8 +12,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,9 @@ DEFAULT_API_HOST = DEFAULTS["PREVIEW_API_HOST"]
 DEFAULT_API_PORT = int(DEFAULTS["PREVIEW_API_PORT"])
 MAX_JSON_BYTES = 1 * 1024 * 1024
 MAX_SAVE_BYTES = 64 * 1024 * 1024
+MAX_UPLOAD_BLOCK_BYTES = 5 * 1024 * 1024
+UPLOAD_TEST_ROUTE = "__preview_upload"
+UPLOAD_TEST_STORAGE_DIR = "upload_tests"
 
 DATA_DEFAULTS: dict[str, dict[str, Any]] = {
     "catalog.json": {"items": [], "grantIds": ["preview-readonly"], "scannedAt": 0},
@@ -64,6 +69,14 @@ PREVIEW_GRANT = {
     "path": "/Preview",
     "write": False,
     "persist": True,
+    "granted": 1,
+    "stale": False,
+}
+PREVIEW_UPLOAD_GRANT = {
+    "grantId": "preview-upload",
+    "path": "/PreviewUploadTest",
+    "write": True,
+    "persist": False,
     "granted": 1,
     "stale": False,
 }
@@ -124,6 +137,26 @@ def _validate_state_path(value: str | os.PathLike[str] | None) -> tuple[Path, te
     return directory, temporary
 
 
+def clear_upload_test_storage(state_dir: str | os.PathLike[str]) -> bool:
+    """Clear only the synthetic upload subdirectory below a configured state root."""
+    project_root = Path(__file__).resolve().parents[1]
+    root = Path(state_dir).expanduser().resolve()
+    if _is_relative_to(root, project_root):
+        raise ValueError("API preview state must be outside the repository")
+    if not root.is_dir():
+        return False
+    target = root / UPLOAD_TEST_STORAGE_DIR
+    if target.is_symlink():
+        raise ValueError("preview upload-test storage cannot be a symlink")
+    if not target.exists():
+        return False
+    resolved = target.resolve(strict=True)
+    if not _is_relative_to(resolved, root) or not resolved.is_dir():
+        raise ValueError("preview upload-test storage is outside its isolated state")
+    shutil.rmtree(resolved)
+    return True
+
+
 class PreviewState:
     """Allowlisted fixture and disposable storage used by the API handler."""
 
@@ -131,8 +164,13 @@ class PreviewState:
         self.root, self._temporary = _validate_state_path(state_dir)
         self.data_dir = self.root / "data"
         self.saves_dir = self.root / "saves"
+        self.upload_tests_dir = self.root / UPLOAD_TEST_STORAGE_DIR
+        self._upload_lock = threading.Lock()
         self._ensure_directory(self.data_dir)
         self._ensure_directory(self.saves_dir)
+        if self.upload_tests_dir.is_symlink():
+            raise ValueError("preview upload-test storage cannot be a symlink")
+        self._ensure_directory(self.upload_tests_dir)
 
     def _ensure_directory(self, directory: Path) -> None:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -187,6 +225,156 @@ class PreviewState:
         if not self._safe_filename(name) or name.lower().endswith(".mkv"):
             return False
         return self._atomic_write(self.saves_dir / name, content, MAX_SAVE_BYTES)
+
+    @classmethod
+    def _safe_upload_segments(cls, segments: list[str]) -> bool:
+        return bool(segments) and all(cls._safe_filename(segment) for segment in segments)
+
+    def upload_directory_path(self, relative_segments: list[str]) -> Path | None:
+        """Resolve an existing directory inside the synthetic upload store."""
+        if relative_segments and not self._safe_upload_segments(relative_segments):
+            return None
+        current = self.upload_tests_dir
+        for segment in relative_segments:
+            current = current / segment
+            if current.is_symlink() or not current.is_dir():
+                return None
+            try:
+                resolved = current.resolve(strict=True)
+            except OSError:
+                return None
+            if not _is_relative_to(resolved, self.upload_tests_dir.resolve()):
+                return None
+            current = resolved
+        return current
+
+    def upload_file_path(self, relative_segments: list[str]) -> Path | None:
+        """Resolve an existing regular fixture file inside the synthetic store."""
+        if not self._safe_upload_segments(relative_segments):
+            return None
+        parent = self.upload_directory_path(relative_segments[:-1])
+        if parent is None:
+            return None
+        target = parent / relative_segments[-1]
+        if target.is_symlink() or not target.is_file():
+            return None
+        try:
+            resolved = target.resolve(strict=True)
+        except OSError:
+            return None
+        if not _is_relative_to(resolved, self.upload_tests_dir.resolve()):
+            return None
+        return resolved
+
+    def list_upload_directory(self, relative_segments: list[str]) -> dict[str, list[str]] | None:
+        directory = self.upload_directory_path(relative_segments)
+        if directory is None:
+            return None
+        files: list[str] = []
+        subfolders: list[str] = []
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not self._safe_filename(entry.name) or entry.is_symlink():
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            subfolders.append(entry.name)
+                        elif entry.is_file(follow_symlinks=False):
+                            files.append(entry.name)
+                    except OSError:
+                        continue
+        except OSError:
+            return None
+        return {
+            "files": sorted(files, key=lambda value: (value.casefold(), value)),
+            "subFolders": sorted(subfolders, key=lambda value: (value.casefold(), value)),
+        }
+
+    def _upload_file_target(self, relative_segments: list[str], *, create_parents: bool) -> Path | None:
+        if not self._safe_upload_segments(relative_segments):
+            return None
+        current = self.upload_tests_dir
+        for segment in relative_segments[:-1]:
+            current = current / segment
+            if current.is_symlink():
+                return None
+            if not current.exists():
+                if not create_parents:
+                    return None
+                try:
+                    current.mkdir(mode=0o700)
+                except FileExistsError:
+                    pass
+                except OSError:
+                    return None
+            if current.is_symlink() or not current.is_dir():
+                return None
+            try:
+                current = current.resolve(strict=True)
+            except OSError:
+                return None
+            if not _is_relative_to(current, self.upload_tests_dir.resolve()):
+                return None
+        target = current / relative_segments[-1]
+        if target.is_symlink():
+            return None
+        try:
+            if target.exists() and not _is_relative_to(target.resolve(strict=True), self.upload_tests_dir.resolve()):
+                return None
+        except OSError:
+            return None
+        return target
+
+    def create_upload_block(self, relative_segments: list[str], content: bytes) -> str:
+        """Create the first block without ever replacing an existing file."""
+        if len(content) > MAX_UPLOAD_BLOCK_BYTES:
+            return "too-large"
+        with self._upload_lock:
+            target = self._upload_file_target(relative_segments, create_parents=True)
+            if target is None:
+                return "unsafe"
+            if target.exists():
+                return "exists"
+            try:
+                with target.open("xb") as handle:
+                    handle.write(content)
+                    handle.flush()
+            except FileExistsError:
+                return "exists"
+            except OSError:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return "error"
+        return "created"
+
+    def append_upload_block(self, relative_segments: list[str], content: bytes) -> str:
+        """Append one bounded block to a test file; callers must recover uncertain writes."""
+        if len(content) > MAX_UPLOAD_BLOCK_BYTES:
+            return "too-large"
+        with self._upload_lock:
+            target = self._upload_file_target(relative_segments, create_parents=False)
+            if target is None:
+                return "unsafe"
+            try:
+                if not target.is_file():
+                    return "missing"
+                with target.open("ab") as handle:
+                    handle.write(content)
+                    handle.flush()
+            except OSError:
+                # The append may have reached disk before an I/O failure; do
+                # not roll it back or claim that retrying the same block is safe.
+                return "uncertain"
+        return "appended"
+
+    def clear_upload_test_storage(self) -> None:
+        """Remove only the isolated upload fixtures, preserving data/ and saves/."""
+        with self._upload_lock:
+            clear_upload_test_storage(self.root)
+            self.upload_tests_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def read_preview_file(self, grant_id: str, relative_path: str) -> tuple[str, bytes] | None:
         if grant_id != PREVIEW_GRANT["grantId"]:
@@ -250,6 +438,10 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
     def api_base_path(self) -> str:
         return self.server.api_base_path  # type: ignore[attr-defined]
 
+    @property
+    def upload_test_enabled(self) -> bool:
+        return self.server.upload_test_enabled  # type: ignore[attr-defined]
+
     def log_message(self, _format: str, *_args: Any) -> None:
         # Do not log request bodies, names, or other preview data.
         return
@@ -289,6 +481,10 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             return None
         if re.search(r"%(?![0-9A-Fa-f]{2})", raw_path):
             return None
+        if re.search(r"%(?:2[fF]|5[cC])", raw_path):
+            # Slash and backslash must remain structural delimiters. Reject
+            # encoded variants so an upload path cannot change shape on decode.
+            return None
         try:
             path = unquote(raw_path, errors="strict")
         except (UnicodeDecodeError, ValueError):
@@ -322,8 +518,11 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             self._error(400, "chunked request bodies are unsupported")
             return None
         raw_length = self.headers.get("Content-Length")
-        if raw_length is None or not raw_length.isdigit():
+        if raw_length is None or not raw_length.isascii() or not raw_length.isdigit():
             self._error(411, "Content-Length is required")
+            return None
+        if len(raw_length) > 12:
+            self._error(413, "request body exceeds preview limit")
             return None
         length = int(raw_length)
         if length > limit:
@@ -339,6 +538,189 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             return None
         return body
 
+    def _send_upload_test_file(self, file_path: Path) -> None:
+        """Stream a synthetic upload file, supporting one standard byte range."""
+        try:
+            total = file_path.stat().st_size
+        except OSError:
+            self._error(404, "preview upload-test file not found")
+            return
+
+        content_type = {
+            ".mkv": "video/x-matroska",
+            ".mp4": "video/mp4",
+        }.get(file_path.suffix.lower(), "application/octet-stream")
+        range_header = self.headers.get("Range")
+        status = 200
+        start = 0
+        end = max(total - 1, -1)
+        extra: dict[str, str] = {"Accept-Ranges": "bytes"}
+
+        if range_header is not None:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+            if len(range_header) > 100 or not match or (not match.group(1) and not match.group(2)) or total == 0:
+                self._error(416, "requested byte range is not satisfiable", extra={"Content-Range": f"bytes */{total}"})
+                return
+            try:
+                if not match.group(1):
+                    suffix_length = int(match.group(2))
+                    if suffix_length <= 0:
+                        raise ValueError
+                    start = max(total - suffix_length, 0)
+                    end = total - 1
+                else:
+                    start = int(match.group(1))
+                    end = min(int(match.group(2)) if match.group(2) else total - 1, total - 1)
+            except ValueError:
+                self._error(416, "requested byte range is not satisfiable", extra={"Content-Range": f"bytes */{total}"})
+                return
+            if start >= total or end < start:
+                self._error(416, "requested byte range is not satisfiable", extra={"Content-Range": f"bytes */{total}"})
+                return
+            status = 206
+            extra["Content-Range"] = f"bytes {start}-{end}/{total}"
+
+        length = max(end - start + 1, 0)
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in extra.items():
+            self.send_header(name, value)
+        origin = self.headers.get("Origin")
+        if origin == self.allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", self.allowed_origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range")
+        self.end_headers()
+
+        if length == 0:
+            return
+        try:
+            with file_path.open("rb") as handle:
+                handle.seek(start)
+                remaining = length
+                while remaining:
+                    chunk = handle.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except OSError:
+            # The response is already committed; do not log file paths or data.
+            return
+
+    @staticmethod
+    def _test_upload_media_type(filename: str, supplied: str) -> bool:
+        extension = Path(filename).suffix.lower()
+        media_type = supplied.split(";", 1)[0].strip().lower()
+        if extension == ".mkv":
+            return media_type in {"", "application/octet-stream", "video/x-matroska", "video/mkv"}
+        if extension == ".mp4":
+            return media_type in {"", "application/octet-stream", "video/mp4"}
+        return False
+
+    def _route_upload_test(self, method: str, segments: list[str], query: dict[str, list[str]]) -> None:
+        if segments == ["folders"]:
+            if method != "GET":
+                self._error(405, "method is not allowed for this preview route", extra={"Allow": "GET"})
+                return
+            if set(query) != {"write"} or query.get("write") != ["true"]:
+                self._error(400, "upload-test folders requires write=true only")
+                return
+            self._json(200, [PREVIEW_UPLOAD_GRANT])
+            return
+
+        if segments[0:1] != ["folder"] or len(segments) < 2 or segments[1] != PREVIEW_UPLOAD_GRANT["grantId"]:
+            self._error(404, "preview upload-test route or grant not found")
+            return
+        if query:
+            self._error(400, "upload-test folder does not accept query parameters")
+            return
+
+        relative_segments = segments[2:]
+        if method == "GET":
+            listing = self.preview_state.list_upload_directory(relative_segments)
+            if listing is not None:
+                self._json(200, listing)
+                return
+            file_path = self.preview_state.upload_file_path(relative_segments)
+            if file_path is None:
+                self._error(404, "preview upload-test folder or file not found")
+                return
+            self._send_upload_test_file(file_path)
+            return
+
+        if method not in {"PUT", "PATCH"}:
+            self._error(405, "method is not allowed for this preview route", extra={"Allow": "GET, PATCH, PUT"})
+            return
+        if not relative_segments or not PreviewState._safe_upload_segments(relative_segments):
+            self._error(400, "upload-test path must contain safe relative segments")
+            return
+        filename = relative_segments[-1]
+        supplied_type = self.headers.get("Content-Type", "")
+        if not self._test_upload_media_type(filename, supplied_type):
+            self._error(415, "upload-test accepts only MKV or MP4 with a matching MIME type")
+            return
+        if self.headers.get("Content-Encoding", "identity").lower() not in {"", "identity"}:
+            self._error(415, "encoded request bodies are unsupported")
+            return
+
+        update_range = self.headers.get("X-Update-Range")
+        if method == "PUT":
+            if update_range is not None:
+                self._error(400, "PUT must not include X-Update-Range")
+                return
+            existing = self.preview_state._upload_file_target(relative_segments, create_parents=False)
+            if existing is not None and existing.exists():
+                self._error(409, "upload-test file already exists; overwrite is disabled")
+                return
+        else:
+            if update_range != "append":
+                self._error(400, "PATCH requires X-Update-Range: append")
+                return
+            existing = self.preview_state.upload_file_path(relative_segments)
+            if existing is None:
+                self._error(404, "upload-test append target does not exist")
+                return
+
+        raw = self._body(MAX_UPLOAD_BLOCK_BYTES)
+        if raw is None:
+            return
+        if method == "PUT":
+            result = self.preview_state.create_upload_block(relative_segments, raw)
+            if result == "exists":
+                self._error(409, "upload-test file already exists; overwrite is disabled")
+            elif result == "too-large":
+                self._error(413, "upload-test block exceeds 5 MiB")
+            elif result == "unsafe":
+                self._error(400, "upload-test path is unsafe")
+            elif result != "created":
+                self._error(500, "upload-test block could not be stored")
+            else:
+                self._json(201, {"created": True})
+            return
+
+        result = self.preview_state.append_upload_block(relative_segments, raw)
+        if result == "missing":
+            self._error(404, "upload-test append target does not exist")
+        elif result == "unsafe":
+            self._error(400, "upload-test path is unsafe")
+        elif result == "too-large":
+            self._error(413, "upload-test block exceeds 5 MiB")
+        elif result == "uncertain":
+            self._error(500, "upload-test append result may be partial; verify remote size before retrying")
+        else:
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            origin = self.headers.get("Origin")
+            if origin == self.allowed_origin:
+                self.send_header("Access-Control-Allow-Origin", self.allowed_origin)
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+
     def _route(self, method: str) -> None:
         if not self._origin_allowed(method):
             self._error(403, "origin is not allowed")
@@ -348,6 +730,13 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             self._error(400, "invalid API path or query")
             return
         _path, segments, query = parsed
+
+        if segments[:1] == [UPLOAD_TEST_ROUTE]:
+            if not self.upload_test_enabled:
+                self._error(404, "preview upload-test route is disabled")
+                return
+            self._route_upload_test(method, segments[1:], query)
+            return
 
         if method == "GET" and segments in (["grants"],):
             if query:
@@ -473,13 +862,25 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             return
         requested_method = self.headers.get("Access-Control-Request-Method", "").upper()
         requested_headers = {value.strip().lower() for value in self.headers.get("Access-Control-Request-Headers", "").split(",") if value.strip()}
-        if requested_method not in route_methods or not requested_headers.issubset({"accept", "content-type"}):
+        test_route = segments[:1] == [UPLOAD_TEST_ROUTE]
+        allowed_headers = {"accept", "content-type"}
+        if test_route:
+            allowed_headers.update({"range", "x-update-range"})
+        if (
+            requested_method not in route_methods
+            or not requested_headers.issubset(allowed_headers)
+            or ("x-update-range" in requested_headers and (not test_route or requested_method != "PATCH"))
+            or ("range" in requested_headers and (not test_route or requested_method != "GET"))
+        ):
             self._error(403, "CORS preflight request is not allowed")
             return
         allow_methods = ", ".join([*sorted(route_methods), "OPTIONS"])
+        allow_headers = ["Accept", "Content-Type"]
+        if test_route:
+            allow_headers.extend(["Range", "X-Update-Range"])
         headers = {
             "Access-Control-Allow-Methods": allow_methods,
-            "Access-Control-Allow-Headers": "Accept, Content-Type",
+            "Access-Control-Allow-Headers": ", ".join(allow_headers),
             "Access-Control-Max-Age": "300",
         }
         self.send_response(204)
@@ -492,9 +893,29 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    @staticmethod
-    def _preflight_methods(segments: list[str]) -> set[str] | None:
+    def _preflight_methods(self, segments: list[str]) -> set[str] | None:
         """Return methods only for complete, supported route shapes."""
+        if segments[:1] == [UPLOAD_TEST_ROUTE]:
+            if not self.upload_test_enabled:
+                return None
+            upload_segments = segments[1:]
+            if upload_segments == ["folders"]:
+                return {"GET"}
+            if (
+                len(upload_segments) >= 3
+                and upload_segments[0] == "folder"
+                and upload_segments[1] == PREVIEW_UPLOAD_GRANT["grantId"]
+            ):
+                relative = upload_segments[2:]
+                if not relative:
+                    return {"GET"}
+                if not PreviewState._safe_upload_segments(relative):
+                    return None
+                extension = Path(relative[-1]).suffix.lower()
+                if extension in {".mkv", ".mp4"}:
+                    return {"GET", "PUT", "PATCH"}
+                return {"GET"}
+            return None
         if segments in (["grants"], ["folders"], ["file-picker"]):
             return {"GET"}
         if len(segments) >= 2 and segments[0] == "folder":
@@ -530,7 +951,7 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
         self._unsupported_method()
 
     def do_PATCH(self) -> None:  # noqa: N802
-        self._unsupported_method()
+        self._route("PATCH")
 
     def do_HEAD(self) -> None:  # noqa: N802
         self._unsupported_method()
@@ -546,11 +967,13 @@ class PreviewAPIServer(ThreadingHTTPServer):
         state: PreviewState,
         allowed_origin: str,
         api_base_path: str,
+        upload_test_enabled: bool,
     ) -> None:
         super().__init__(address, PreviewAPIHandler)
         self.preview_state = state
         self.allowed_origin = allowed_origin
         self.api_base_path = api_base_path
+        self.upload_test_enabled = upload_test_enabled
 
     def server_close(self) -> None:
         try:
@@ -565,12 +988,15 @@ def make_api_server(
     state_dir: str | os.PathLike[str] | None = None,
     allowed_origin: str | None = None,
     api_base_path: str | None = None,
+    upload_test_enabled: bool = False,
 ) -> PreviewAPIServer:
     """Build an API-only server; tests should pass an explicit temporary state dir."""
     if not isinstance(host, str) or not host.strip():
         raise ValueError("host must be a non-empty interface address")
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
+    if not isinstance(upload_test_enabled, bool):
+        raise ValueError("upload_test_enabled must be a bool")
     configured_origin = validate_origin(
         DEFAULT_ALLOWED_ORIGIN if allowed_origin is None else allowed_origin,
         "API UI origin",
@@ -580,7 +1006,7 @@ def make_api_server(
     )
     state = PreviewState(state_dir)
     try:
-        return PreviewAPIServer((host, port), state, configured_origin, configured_path)
+        return PreviewAPIServer((host, port), state, configured_origin, configured_path, upload_test_enabled)
     except Exception:
         state.cleanup()
         raise
@@ -598,6 +1024,7 @@ def config_from_env(
     parser.add_argument("--state-dir")
     parser.add_argument("--allowed-origin")
     parser.add_argument("--base-path", dest="api_base_path")
+    parser.add_argument("--clear-upload-test-state", action="store_true")
     arguments = list(sys.argv[1:] if argv is None else argv)
     if "-h" in arguments or "--help" in arguments:
         return parser.parse_args(arguments)
@@ -608,13 +1035,32 @@ def config_from_env(
         state_dir=values["PREVIEW_API_STATE_DIR"] or None,
         allowed_origin=values["PREVIEW_UI_ORIGIN"],
         api_base_path=values["PREVIEW_API_BASE_PATH"],
+        upload_test_enabled=values["PREVIEW_UPLOAD_TEST_ENABLED"] == "true",
     )
     return parser.parse_args(arguments)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = config_from_env(argv)
-    server = make_api_server(args.host, args.port, args.state_dir, args.allowed_origin, args.api_base_path)
+    if args.clear_upload_test_state:
+        if not args.state_dir:
+            print("Cannot clear preview upload tests without PREVIEW_API_STATE_DIR or --state-dir.", file=sys.stderr)
+            return 2
+        try:
+            clear_upload_test_storage(args.state_dir)
+        except (OSError, ValueError) as error:
+            print(f"Cannot clear isolated preview upload-test storage: {error}", file=sys.stderr)
+            return 2
+        print("Isolated preview upload-test storage cleared.", flush=True)
+        return 0
+    server = make_api_server(
+        args.host,
+        args.port,
+        args.state_dir,
+        args.allowed_origin,
+        args.api_base_path,
+        args.upload_test_enabled,
+    )
     state_dir = server.preview_state.root
     print(f"Preview API listening on http://{args.host}:{server.server_port}{server.api_base_path} (isolated state: {state_dir})", flush=True)
     try:
