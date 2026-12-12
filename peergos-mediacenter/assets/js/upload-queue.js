@@ -478,9 +478,13 @@
 
     async function paceAfterUploadStep(activeDurationMs) {
       // Timer wake delay is an event-loop responsiveness signal, not CPU
-      // measurement. The effective duty change applies to the next block.
-      let remainingMs = activeDurationMs * (100 / effectiveUploadDutyCyclePercent - 1);
-      while (remainingMs > 0 && !pauseRequested) {
+      // measurement. Recompute the remaining target after every actual wake.
+      const paceStartedAt = now();
+      while (!pauseRequested) {
+        const desiredWaitMs = activeDurationMs * (100 / effectiveUploadDutyCyclePercent - 1);
+        const elapsedWaitMs = Math.max(0, now() - paceStartedAt);
+        const remainingMs = Math.max(0, desiredWaitMs - elapsedWaitMs);
+        if (remainingMs <= 0) break;
         const sliceMs = Math.min(PACING_SLICE_MS, remainingMs);
         const sleepStartedAt = now();
         await sleep(sliceMs);
@@ -508,7 +512,6 @@
         } else {
           emitProgress();
         }
-        remainingMs -= sliceMs;
       }
     }
 
