@@ -30,6 +30,10 @@ The mini-orchestrator ran these checks on `main` after integrating the test bran
 
 The mini-orchestrator confirms that the main-worktree checks used no user media.
 
+## Bounded real-music staging smoke (post-cycle)
+
+After the cycle completed, the root orchestrator used the explicitly supplied `Legelungo` folder to stage two MP3 files below 25 MiB each into a temporary local directory. Both tracks were appended to one album sidecar; the sidecar contained two track entries and retained the legacy first-track `audioFile` field. Source and staged SHA-256 values matched. The temporary directory was removed on exit. Total copied size was **6,975,209 bytes**. No transcoding, FFmpeg, network, Peergos service, API, or bucket was used. This confirms local staging and byte integrity only; it does not test authenticated playback or upload to Peergos.
+
 The ignored `peergos-mediacenter/assets/js/media-limits.generated.js` already existed in the main worktree; the mini-orchestrator did not run its generator for these checks. If it is absent in a future checkout, `python3 tools/build_public_media_config.py` from the project root deterministically generates it (and the corresponding Clip Studio config) using the explicitly allow-listed public integer settings in root `.env`. Do not commit the generated files.
 
 ## BrowserOS Neo
