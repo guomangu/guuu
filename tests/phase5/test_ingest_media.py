@@ -393,6 +393,16 @@ class FfmpegTests(unittest.TestCase):
 
 class StagingTests(unittest.TestCase):
     @staticmethod
+    def music_args(source, output, *, artist="Synthetic Artist", album="Synthetic Album",
+                   track_title=None, track_number=None, disc_number=None, year=None, overview=None):
+        return type("Args", (), {
+            "input": str(source), "output_dir": str(output), "category": "music",
+            "title": album, "artist": artist, "album": album, "track_title": track_title,
+            "track_number": track_number, "disc_number": disc_number, "year": year,
+            "overview": overview, "extract_chapters": False,
+        })()
+
+    @staticmethod
     def audiobook_args(source, output, *, extract_chapters=False, category="audiobooks"):
         return type("Args", (), {
             "input": str(source), "output_dir": str(output), "category": category,
@@ -439,6 +449,231 @@ class StagingTests(unittest.TestCase):
         }
         assert_schema_record(self, legacy)
         assert_schema_record(self, album)
+
+    def test_music_stage_appends_tracks_with_explicit_and_filename_titles(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "out"
+            first = root / "01-opening.mp3"
+            second = root / "02-theme.mp3"
+            first_bytes = b"tiny synthetic track one"
+            second_bytes = b"tiny synthetic track two"
+            first.write_bytes(first_bytes)
+            second.write_bytes(second_bytes)
+
+            ingest_media.stage_command(self.music_args(
+                first, output, track_title="Opening Theme", track_number=1, disc_number=1,
+                year=2024, overview="Synthetic album description",
+            ))
+            ingest_media.stage_command(self.music_args(
+                second, output, track_number=2, disc_number=1, year=2024,
+                overview="Synthetic album description",
+            ))
+
+            album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+            sidecar_path = album_dir / "metadata.json"
+            metadata = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            self.assertEqual(first_bytes, (album_dir / first.name).read_bytes())
+            self.assertEqual(second_bytes, (album_dir / second.name).read_bytes())
+            self.assertEqual(first_bytes, first.read_bytes())
+            self.assertEqual(second_bytes, second.read_bytes())
+            self.assertEqual(first.name, metadata["audioFile"], "the legacy root reference remains the first track")
+            self.assertEqual("Synthetic Artist", metadata["artist"])
+            self.assertEqual("Synthetic Album", metadata["album"])
+            self.assertEqual(2024, metadata["year"])
+            self.assertEqual("Synthetic album description", metadata["overview"])
+            self.assertEqual([
+                {"audioFile": first.name, "title": "Opening Theme", "trackNumber": 1, "discNumber": 1},
+                {"audioFile": second.name, "title": second.stem, "trackNumber": 2, "discNumber": 1},
+            ], metadata["tracks"])
+            self.assertEqual(2, len(metadata["tracks"]))
+            assert_schema_record(self, metadata)
+            sidecar_bytes = sidecar_path.read_bytes()
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.stage_command(self.music_args(
+                    second, output, track_number=2, disc_number=1,
+                    year=2024, overview="Synthetic album description",
+                ))
+            self.assertEqual(sidecar_bytes, sidecar_path.read_bytes(), "retrying a staged track must be idempotent")
+            self.assertEqual(second_bytes, (album_dir / second.name).read_bytes())
+
+    def test_music_stage_appends_to_legacy_sidecar_and_preserves_legacy_position(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "out"
+            album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+            album_dir.mkdir(parents=True)
+            first_name = "01-old-intro.mp3"
+            (album_dir / first_name).write_bytes(b"first tiny fixture")
+            sidecar_path = album_dir / "metadata.json"
+            legacy = {
+                "schemaVersion": 1, "type": "music", "title": "Synthetic Album",
+                "originalTitle": "Synthetic Album", "audioFile": first_name,
+                "artist": "Synthetic Artist", "album": "Synthetic Album",
+                "trackNumber": 1, "discNumber": 2, "source": {"provider": "manual"},
+            }
+            legacy_bytes = (json.dumps(legacy, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            sidecar_path.write_bytes(legacy_bytes)
+            second = root / "02-new-song.mp3"
+            second_bytes = b"second tiny fixture"
+            second.write_bytes(second_bytes)
+
+            ingest_media.stage_command(self.music_args(
+                second, output, track_title="New Song", track_number=2, disc_number=2,
+            ))
+
+            updated = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            self.assertEqual(first_name, updated["audioFile"])
+            self.assertEqual([
+                {"audioFile": first_name, "title": Path(first_name).stem, "trackNumber": 1, "discNumber": 2},
+                {"audioFile": second.name, "title": "New Song", "trackNumber": 2, "discNumber": 2},
+            ], updated["tracks"])
+            self.assertEqual(second_bytes, (album_dir / second.name).read_bytes())
+            assert_schema_record(self, updated)
+
+    def test_music_stage_rejects_malformed_unrelated_or_incompatible_sidecars_atomically(self):
+        sidecars = [
+            (b"{not json", "malformed JSON"),
+            (b'{"schemaVersion":1,"schemaVersion":1,"type":"music","title":"Synthetic Album","audioFile":"01.mp3"}',
+             "duplicate JSON keys"),
+            ((json.dumps({
+                "schemaVersion": 1, "type": "movie", "title": "Synthetic Album",
+                "videoFile": "movie.mp4", "source": {"provider": "manual"},
+            }) + "\n").encode(), "unrelated media type"),
+            ((json.dumps({
+                "schemaVersion": 1, "type": "music", "title": "Different Album",
+                "audioFile": "01.mp3", "artist": "Synthetic Artist", "album": "Different Album",
+            }) + "\n").encode(), "different album"),
+            ((json.dumps({
+                "schemaVersion": 1, "type": "music", "title": "Synthetic Album",
+                "audioFile": "01.mp3", "artist": "Different Artist", "album": "Synthetic Album",
+            }) + "\n").encode(), "different artist"),
+            ((json.dumps({
+                "schemaVersion": 1, "type": "music", "title": "Synthetic Album",
+                "audioFile": "01.mp3", "artist": "Synthetic Artist", "album": "Synthetic Album",
+                "tracks": [{"audioFile": "01.mp3", "title": "First"}, {"audioFile": "01.mp3", "title": "Duplicate"}],
+            }) + "\n").encode(), "invalid duplicate track references"),
+        ]
+        for sidecar_bytes, label in sidecars:
+            with self.subTest(sidecar=label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output = root / "out"
+                album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+                album_dir.mkdir(parents=True)
+                sidecar_path = album_dir / "metadata.json"
+                sidecar_path.write_bytes(sidecar_bytes)
+                source = root / "new-track.mp3"
+                source_bytes = b"tiny synthetic track"
+                source.write_bytes(source_bytes)
+
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media.stage_command(self.music_args(source, output))
+
+                self.assertEqual(sidecar_bytes, sidecar_path.read_bytes())
+                self.assertEqual(source_bytes, source.read_bytes())
+                self.assertFalse((album_dir / source.name).exists())
+                self.assertEqual([], list(album_dir.glob("*.part*")))
+
+    def test_music_stage_rejects_duplicate_destination_and_referenced_track_without_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "out"
+            album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+            album_dir.mkdir(parents=True)
+            sidecar_path = album_dir / "metadata.json"
+            metadata = {
+                "schemaVersion": 1, "type": "music", "title": "Synthetic Album",
+                "originalTitle": "Synthetic Album", "audioFile": "01-first.mp3",
+                "artist": "Synthetic Artist", "album": "Synthetic Album",
+                "source": {"provider": "manual"},
+                "tracks": [{"audioFile": "01-first.mp3", "title": "First", "trackNumber": 1}],
+            }
+            original_sidecar = (json.dumps(metadata, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            sidecar_path.write_bytes(original_sidecar)
+            source = root / "01-first.mp3"
+            source_bytes = b"another tiny synthetic track"
+            source.write_bytes(source_bytes)
+            destination = album_dir / source.name
+            existing_bytes = b"existing staged file"
+            destination.write_bytes(existing_bytes)
+
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.stage_command(self.music_args(source, output))
+
+            self.assertEqual(original_sidecar, sidecar_path.read_bytes())
+            self.assertEqual(existing_bytes, destination.read_bytes(), "a duplicate destination must not be overwritten")
+            self.assertEqual(source_bytes, source.read_bytes())
+
+            # A stale sidecar reference must also prevent the same output name
+            # from being copied, even when that file is no longer present.
+            destination.unlink()
+            with self.assertRaisesRegex(ingest_media.IngestError, "already listed"):
+                ingest_media.stage_command(self.music_args(source, output))
+            self.assertEqual(original_sidecar, sidecar_path.read_bytes())
+            self.assertFalse(destination.exists())
+            self.assertEqual([], list(album_dir.glob("*.part*")))
+
+    def test_music_stage_rolls_back_copied_track_when_sidecar_append_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "out"
+            first = root / "01-first.mp3"
+            second = root / "02-second.mp3"
+            first.write_bytes(b"first tiny fixture")
+            second_bytes = b"second tiny fixture"
+            second.write_bytes(second_bytes)
+            ingest_media.stage_command(self.music_args(first, output, track_number=1))
+            album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+            sidecar_path = album_dir / "metadata.json"
+            original_sidecar = sidecar_path.read_bytes()
+
+            with mock.patch.object(ingest_media, "write_json", side_effect=ingest_media.IngestError("synthetic write failure")):
+                with self.assertRaisesRegex(ingest_media.IngestError, "synthetic write failure"):
+                    ingest_media.stage_command(self.music_args(second, output, track_number=2))
+
+            self.assertEqual(original_sidecar, sidecar_path.read_bytes())
+            self.assertTrue((album_dir / first.name).is_file())
+            self.assertFalse((album_dir / second.name).exists())
+            self.assertEqual(second_bytes, second.read_bytes())
+            self.assertEqual([], list(album_dir.glob("*.part*")))
+
+    def test_music_stage_enforces_the_one_thousand_track_limit_before_copy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "out"
+            album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+            album_dir.mkdir(parents=True)
+            tracks = [
+                {"audioFile": f"track-{index:04d}.mp3", "title": f"Track {index}", "trackNumber": index}
+                for index in range(1, 1001)
+            ]
+            metadata = {
+                "schemaVersion": 1, "type": "music", "title": "Synthetic Album",
+                "originalTitle": "Synthetic Album", "audioFile": tracks[0]["audioFile"],
+                "artist": "Synthetic Artist", "album": "Synthetic Album",
+                "source": {"provider": "manual"}, "tracks": tracks,
+            }
+            sidecar_path = album_dir / "metadata.json"
+            original_sidecar = (json.dumps(metadata, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            sidecar_path.write_bytes(original_sidecar)
+            source = root / "track-1001.mp3"
+            source.write_bytes(b"one tiny synthetic fixture")
+
+            with self.assertRaisesRegex(ingest_media.IngestError, "maximum of 1000"):
+                ingest_media.stage_command(self.music_args(source, output, track_number=1001))
+
+            self.assertEqual(original_sidecar, sidecar_path.read_bytes())
+            self.assertFalse((album_dir / source.name).exists())
+            self.assertEqual(b"one tiny synthetic fixture", source.read_bytes())
+            self.assertEqual([], list(album_dir.glob("*.part*")))
+
+    def test_stage_parser_exposes_explicit_music_track_title(self):
+        parsed = ingest_media.build_parser().parse_args([
+            "stage", "--input", "/tmp/song.mp3", "--output-dir", "/tmp/staging",
+            "--category", "music", "--artist", "Synthetic Artist", "--album", "Synthetic Album",
+            "--track-title", "Song title",
+        ])
+        self.assertEqual("Song title", parsed.track_title)
 
     def test_stage_copies_synthetic_bytes_and_preserves_source(self):
         with tempfile.TemporaryDirectory() as temporary:
