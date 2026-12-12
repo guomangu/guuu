@@ -16,9 +16,9 @@ services:
       - -use-s3
       - "true"
       - -authed-s3-reads
-      - "true"
+      - ${PEERGOS_AUTHED_S3_READS:-true}
       - -direct-s3-writes
-      - "true"
+      - ${PEERGOS_DIRECT_S3_WRITES:-true}
       - -s3.bucket
       - ${S3_BUCKET:?Set S3_BUCKET}
       - -s3.region
