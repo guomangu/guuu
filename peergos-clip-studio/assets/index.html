@@ -46,11 +46,11 @@
         <label>Sortie<select id="operation"><option value="cut-mp4">Découper en MP4 sans recompression</option><option value="remux-mp4">Remuxer vers MP4</option><option value="audio-mp3">Extraire en MP3</option><option value="audio-aac">Extraire en AAC (M4A)</option></select></label>
         <label>Nom du fichier de sortie<input id="output-name" maxlength="90" value="extrait.mp4"></label>
       </div>
-      <div class="requirements"><strong>Limites locales</strong><span id="clip-resource-limits">Traitement mono-thread avec une limite de 32 MiB par source et 64 MiB par résultat. Web Locks coordonne les apps et onglets de cette origine dans ce profil, sans plafonner le RSS du navigateur; si indisponible, la protection se limite à cet onglet.</span></div>
-      <div class="progress-wrap"><div id="progress-bar" class="progress-bar"></div></div><p id="progress-text" class="progress-text">Prêt</p>
-      <button id="process" class="button primary process-button" type="button" disabled>Charger le moteur local et traiter</button>
+      <div class="requirements"><strong>Traitement suspendu</strong><span id="clip-resource-limits">La conversion navigateur attend un contrôle CPU adaptatif : FFmpeg WASM s’exécute dans un Worker que la page ne peut ni limiter ni mettre en pause. Utilisez ingest-media.py sous quota CPU adaptatif. Sans Web Locks, aucune tâche média ne démarre.</span></div>
+      <div class="progress-wrap"><div id="progress-bar" class="progress-bar"></div></div><p id="progress-text" class="progress-text">Traitement suspendu</p>
+      <button id="process" class="button primary process-button" type="button" disabled>Traitement navigateur suspendu</button>
     </section>
-    <section class="panel notes"><h2>À propos</h2><p>Clip Studio utilise une version mono-thread locale de FFmpeg WebAssembly. Le traitement peut être lent ou manquer de mémoire pour les vidéos longues. Les fichiers de sortie sont proposés dans le dialogue de sauvegarde Peergos.</p><p>Les pistes et conteneurs disponibles dépendent des composants compilés dans ce moteur; aucun test avec un serveur Peergos ou un fichier de production n’est déclaré réussi.</p></section>
+    <section class="panel notes"><h2>À propos</h2><p>La conversion FFmpeg WebAssembly dans le navigateur est suspendue : son Worker ne peut pas être interrompu ou limité par le parent quand le processeur est sous pression. Pour traiter un média, utilisez ingest-media.py sous quota CPU adaptatif.</p><p>La sélection du fichier reste disponible, mais aucune conversion ni sauvegarde depuis Clip Studio ne démarre.</p></section>
   </main>
   <footer>Peergos Clip Studio · Les URLs de traitement pointent uniquement vers les assets locaux et les APIs Peergos documentées.</footer>
     <script src="js/global-nav.js" defer></script>
