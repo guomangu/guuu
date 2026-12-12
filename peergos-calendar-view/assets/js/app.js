@@ -1,5 +1,6 @@
 import ICAL from '../vendor/ical.min.js';
 import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
+import { loadSharedMediaCatalog } from './media-catalog-client.mjs';
 
 (() => {
   'use strict';
@@ -20,6 +21,7 @@ import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
   const RECURRENCE_CHUNK_SIZE = 200;
   let calendar;
   let events = [];
+  let mediaEvents = [];
   let timezoneDefinitions = [];
   const timezoneCache = new Map();
   let refreshGeneration = 0;
@@ -390,7 +392,7 @@ import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
       const result = await expandEvents(events, range.activeStart, range.activeEnd, { isCancelled: () => generation !== refreshGeneration });
       if (result.cancelled || generation !== refreshGeneration) return;
       calendar.removeAllEvents();
-      calendar.addEventSource(result.events);
+      calendar.addEventSource([...result.events, ...mediaEvents]);
       if (result.truncated) {
         recurrenceNoticeShown = true;
         status('Certaines séries très anciennes ou très denses dépassent la limite de calcul pour cette vue. Réduisez la période affichée pour voir davantage d’occurrences.', 'warning');
@@ -564,6 +566,31 @@ import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
     }
   }
 
+  async function loadMediaCatalog() {
+    const button = byId('load-media-catalog');
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await loadSharedMediaCatalog(API_BASE);
+      if (!result || result.cancelled) {
+        status('Sélection du dossier annulée. Le catalogue déjà affiché est conservé.');
+        return;
+      }
+      mediaEvents = result.events;
+      await refreshCalendar();
+      const folder = result.folderLabel ? ` depuis « ${result.folderLabel} »` : '';
+      const skipped = Number.isFinite(result.skipped) ? result.skipped : 0;
+      const truncation = result.truncated ? ' Le catalogue a été limité au nombre maximal de sorties.' : '';
+      const skippedText = skipped ? ` ${skipped} entrée(s) invalide(s) ou en double ignorée(s).` : '';
+      status(`${result.accepted} sortie(s) affichée(s)${folder}, en lecture seule.${skippedText}${truncation}`, skipped || result.truncated ? 'warning' : 'info');
+    } catch (error) {
+      const message = String(error?.message || 'Une erreur inconnue est survenue.').slice(0, 240);
+      status(`Chargement du catalogue média impossible : ${message} Le catalogue précédent est conservé.`, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function start() {
     const params = new URLSearchParams(window.location.search);
     document.body.dataset.theme = (params.get('theme') || '').includes('dark') ? 'dark' : 'light';
@@ -579,6 +606,7 @@ import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
       height: 'auto',
       editable: false,
       selectable: true,
+      eventClassNames: (info) => info.event.extendedProps.readOnlySource === 'media-catalog' ? ['media-catalog-event'] : [],
       dateClick: (info) => {
         if (info.allDay) {
           const date = info.dateStr.slice(0, 10);
@@ -587,7 +615,14 @@ import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
           openEditor({ id: '', title: '', location: '', description: '', allDay: true, start: date, end: tomorrow.toISOString().slice(0, 10) });
         } else openEditor(null, info.date);
       },
-      eventClick: (info) => openEditor(events.find((item) => item.id === (info.event.extendedProps.sourceId || info.event.id))),
+      eventClick: (info) => {
+        if (info.event.extendedProps.readOnlySource === 'media-catalog') {
+          status('Cette sortie provient du catalogue partagé et ne peut pas être modifiée ici.');
+          return;
+        }
+        const item = events.find((entry) => entry.id === (info.event.extendedProps.sourceId || info.event.id));
+        if (item) openEditor(item);
+      },
       datesSet: () => {
         refreshGeneration += 1;
         setTimeout(refreshCalendar, 0);
@@ -615,6 +650,7 @@ import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
       await persist();
     });
     byId('export-ics').addEventListener('click', exportICS);
+    byId('load-media-catalog').addEventListener('click', loadMediaCatalog);
     byId('import-drive').addEventListener('click', async () => {
       try { const text = await readPickedICS(); if (text) await importText(text); }
       catch (error) { status(`Import Peergos impossible : ${error.message}`, 'error'); }

@@ -36,6 +36,7 @@
       <label class="button secondary" for="import-file">Importer .ics</label>
       <input id="import-file" type="file" accept=".ics,text/calendar" hidden>
       <button id="import-drive" class="button secondary" type="button">Depuis Peergos</button>
+      <button id="load-media-catalog" class="button secondary" type="button" aria-describedby="media-catalog-help">Choisir un catalogue média</button>
       <button id="export-ics" class="button secondary" type="button">Exporter .ics</button>
       <button id="new-event" class="button primary" type="button">＋ Événement</button>
     </div>
@@ -44,6 +45,7 @@
     <div id="status" class="status" role="status" aria-live="polite" hidden></div>
     <div class="calendar-shell">
       <div class="calendar-note">Vos événements sont enregistrés dans les données privées de cette application. L’export iCalendar peut être importé dans un client compatible.</div>
+      <p id="media-catalog-help" class="media-catalog-help">Vous pouvez choisir un dossier partagé contenant <code>catalog.json</code>. Ses dates de sortie seront affichées en lecture seule et resteront exclues des données privées et des exports .ics.</p>
       <div id="calendar" aria-label="Calendrier des événements"></div>
     </div>
   </main>
