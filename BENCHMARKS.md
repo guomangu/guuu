@@ -84,3 +84,25 @@ La référence [MDN sur `MediaError.code`](https://developer.mozilla.org/en-US/d
 | Embarquer VLC.js/WebAssembly comme second décodeur dans le Media Center | 8 | 8 | 8 | 8 | Rejetée pour ce cycle : accès anticipé, couche commerciale, poids/licences à auditer et chemin FUSE suffisant pour le besoin de lecture native |
 
 Les sources servent à vérifier disponibilité, licences et contraintes; aucun code ni bundle externe n'est repris.
+
+## Cycle 11 — Rendu Markdown sûr dans Kanban
+
+### Audit interne
+
+Le formulaire Kanban stocke une description prévue en Markdown, mais la carte l'affiche en texte brut. L'aperçu du Wiki construit déjà des éléments DOM avec `textContent`, ce qui protège son sous-ensemble actuel, mais ne rend pas les descriptions Kanban lisibles comme une mise en forme. Un parseur Markdown général peut inclure du HTML brut et produire du HTML à injecter; le dépôt préfère éviter un nouveau bundle et les sorties HTML non filtrées.
+
+### Comparaison et sources
+
+| Source | Licence / conditions examinées | Idée retenue |
+|---|---|---|
+| [CommonMark](https://spec.commonmark.org/current/) | Spécification de syntaxe; aucun code repris. Sa grammaire permet les blocs HTML bruts dans une sortie HTML. | Définir explicitement un sous-ensemble de Markdown utile dans les cartes et laisser le HTML brut comme texte. |
+| [OWASP DOM-based XSS Prevention](https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html) | Guide de prévention; aucune implémentation reprise. | Créer les nœuds DOM autorisés et insérer le contenu non fiable dans des nœuds texte; valider aussi les URL de liens. |
+| [Marked](https://marked.js.org/) et [sa licence MIT](https://github.com/markedjs/marked/blob/master/LICENSE) | Comparé comme parseur Markdown; le projet avertit que la sortie doit être assainie séparément. Aucun code ni bundle repris. | Éviter un parseur HTML de portée complète pour un besoin de formatage limité et garder les données Peergos indépendantes du rendu. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Rendre le sous-ensemble Markdown des descriptions de cartes lisible avec des nœuds DOM sûrs, tests de liens et de charges XSS | 6 | 10 | 2 | 30 | Jalon suivant |
+
+La revue est documentaire et fondée sur le comportement visible du code; aucune instance Peergos réelle n'est disponible ici. Les liens sources servent à comparer syntaxe, précautions DOM et coût de maintenance. Aucun code externe n'est copié.
