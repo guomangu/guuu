@@ -158,7 +158,8 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
         "--cpus", cpu,
         "--env", "PEERGOS_PATH=/opt/peergos/data",
         "--env", f"JAVA_TOOL_OPTIONS={java_options}",
-        "--volume", f"{data_path}:/opt/peergos/data:rw",
+        # `:Z` assigns a private SELinux MCS label for this container's volume.
+        "--volume", f"{data_path}:/opt/peergos/data:rw,Z",
         "--publish", f"{web_host}:{web_port}:8000/tcp",
         "--publish", f"{p2p_host}:{p2p_port}:4001/tcp",
         "--publish", f"{p2p_host}:{p2p_port}:4001/udp",
