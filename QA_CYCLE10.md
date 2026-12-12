@@ -20,7 +20,7 @@ Validations exécutées sur la branche intégrée :
 
 | Suite ou contrôle | Résultat |
 |---|---|
-| P4 — apps complémentaires | PASS, 33/33 |
+| P4 — apps complémentaires | PASS, 34/34 |
 | P3 — Media Center | PASS, 26/26 |
 | P5 — ingestion média | PASS, 29/29 |
 | Tests preview | PASS, 34/34, dont API preview 14/14 |
@@ -29,7 +29,10 @@ Validations exécutées sur la branche intégrée :
 
 P4 vérifie le sélecteur AAC/M4A, les arguments FFmpeg, l'extension et le MIME
 export, les contrats MP3/MP4, les plages et noms invalides, les extensions
-manuellement incohérentes et les erreurs d'encodeur/export.
+manuellement incohérentes, les erreurs d'encodeur/export et le contraste du
+thème clair. La régression calcule WCAG pour les couleurs CSS et vérifie que
+les règles clair sont limitées à `body[data-theme=light]`; les couleurs par
+défaut du thème sombre restent en place.
 
 ## Exécution du WASM sur fixture synthétique
 
@@ -67,6 +70,7 @@ par `https://api.guuu.fr`.
 | Opération et sortie | Le sélecteur « Extraire en AAC (M4A) » a été choisi et le nom est devenu `extrait.m4a`. |
 | Fixture et traitement | Une fixture MP4 locale synthétique de 24 299 octets a été chargée, puis traitée avec succès par l'interface. |
 | Export API mock | Le fichier de 17 061 octets a été envoyé à la route mock de sauvegarde via `api.guuu.fr`; `ffprobe` a confirmé le M4A AAC audio seul décrit ci-dessus. |
+| Contraste en thème clair | Après le correctif, la capture BrowserOS confirme les textes lisibles : bouton secondaire **12,82:1**, libellé d'opération **9,32:1**, notes **7,71:1**, pied de page **5,89:1**. Le test vérifie que les règles clair restent scopées et préservent les valeurs par défaut du thème sombre. |
 | Console | 0 erreur et 0 avertissement observés. |
 
 L'API preview accepte `.m4a`; ses tests dédiés passent 14/14, inclus dans les
