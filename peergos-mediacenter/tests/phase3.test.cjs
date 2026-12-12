@@ -33,8 +33,17 @@ test('entry point and styles use local assets only', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const css = fs.readFileSync(cssPath, 'utf8');
   const localRefs = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/gi)].map((match) => match[1]);
+  const generatedPublicRefs = new Set(['js/media-limits.generated.js']);
+  assert.equal(
+    localRefs.filter((ref) => generatedPublicRefs.has(ref)).length,
+    1,
+    'HTML must reference the expected generated public media config exactly once',
+  );
   for (const ref of localRefs) {
     assert.doesNotMatch(ref, /^(?:https?:)?\/\//i, `external HTML asset reference: ${ref}`);
+    // This allowlisted file is generated from .env during packaging and is ignored by Git.
+    // P3 checks that the stable public path is wired into HTML, not that local generation ran.
+    if (generatedPublicRefs.has(ref)) continue;
     if (ref.startsWith('/')) {
       assert.ok([
         '/', '/apps/pdf-studio/', '/apps/kanban/', '/apps/clip-studio/',
