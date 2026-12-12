@@ -46,6 +46,45 @@ valeur par défaut n’est fournie. Les accès S3 et le domaine Peergos sont aus
 valeurs obligatoires sont vides ou que les options Peergos n’ont pas été
 confirmées pour l’image sélectionnée.
 
+Avant Compose, générer le fichier de configuration Peergos local à partir de
+`.env`. Pour le chemin par défaut, vérifier ses permissions et son exclusion
+de Git sans lire son contenu :
+
+```sh
+python3 -B tools/build_peergos_config.py
+stat -c '%a %n' peergos-data/config
+git check-ignore -v peergos-data/config
+```
+
+Le générateur met à jour uniquement les cinq clés S3 et préserve les autres
+options déjà présentes dans `config`. Il rejette les clés dupliquées, les
+syntaxes ambiguës et les liens symboliques; il écrit atomiquement, synchronise
+le fichier et applique le mode `0600`. En cas de refus, ne pas démarrer
+Peergos. Ne jamais afficher le fichier ni l’ajouter à Git. Le chemin hôte est
+`PEERGOS_DATA_DIR/config` (par défaut
+`./peergos-data/config`). Avec un chemin hôte personnalisé, vérifier les
+permissions et l’exclusion Git de ce chemin de la même façon. Dans l’image
+épinglée `ghcr.io/peergos/web-ui` v1.45.0, le `Containerfile` fixe
+`PEERGOS_PATH=/opt/peergos/data`; le volume
+Compose monte le dossier hôte à cet emplacement et le service définit
+explicitement le même `PEERGOS_PATH`. Peergos charge sa configuration depuis
+`$PEERGOS_PATH/config`. Les paramètres S3, notamment l’access key et le secret
+key, sont ainsi lus depuis ce fichier, jamais passés comme arguments ou
+variables d’environnement du conteneur. Les options non secrètes comme le
+domaine, l’écoute, le mode d’accès S3, les quotas et les plafonds JVM restent
+des arguments ou variables Compose ordinaires. Relancer le générateur après
+toute modification des accès S3; en cas d’erreur, ne pas démarrer le service.
+
+Le contrat de chemin a été vérifié dans le [`Containerfile`](https://github.com/Peergos/web-ui/blob/v1.45.0/Containerfile)
+et le [`docker-entrypoint.sh`](https://github.com/Peergos/web-ui/blob/v1.45.0/docker-entrypoint.sh)
+du tag `v1.45.0`: l’image déclare `PEERGOS_PATH=/opt/peergos/data` et
+l’entrypoint transmet à Java les arguments Compose. Compose ne contient ici
+que des arguments non secrets. Le [`Args.java` du sous-module épinglé](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/util/Args.java)
+résout `config` sous `$PEERGOS_PATH` et applique l’ordre paramètres de
+commande, fichier, environnement. Son parseur de lignes exige exactement un
+`=`; le générateur refuse les identifiants contenant ce caractère au lieu de
+produire un fichier ambigu. Ne pas inventer un argument `-config`.
+
 Compose lit par défaut le `.env` à la racine du projet quand les commandes sont
 lancées depuis ce dossier. Le fichier fournit une seule source pour les valeurs
 d’interpolation utilisées par la stack et par les serveurs preview. Il est
@@ -158,14 +197,14 @@ preview prêtes à l’emploi de `.env.example` ne remplacent pas la configurati
 de production Peergos; l’état API par défaut reste hors du dépôt sous
 `/tmp/guuu-preview-api`.
 
-Le Compose transmet les identifiants S3 à Peergos sous forme d’arguments de
-commande. Des administrateurs ayant accès au moteur Docker peuvent donc les
-voir dans les métadonnées du conteneur (`docker inspect`) ou dans les arguments
-du processus. `.env` empêche leur inclusion accidentelle dans Git, mais ne les
-masque pas à ces utilisateurs. Restreindre l’accès à l’hôte et au socket/runtime
-Docker, ainsi que l’accès aux journaux et outils d’inspection. Une méthode de
-transmission moins exposée ne doit être adoptée qu’après vérification de sa
-prise en charge par la version Peergos retenue.
+Compose ne transmet pas les identifiants S3 dans `command:` ni dans
+`environment:`. Le générateur les écrit dans le fichier local
+`PEERGOS_DATA_DIR/config`, mode `0600`, ignoré par Git. Les utilisateurs ayant
+accès au compte système propriétaire, au volume monté ou au runtime peuvent
+toutefois lire ce fichier; restreindre l’accès à l’hôte et au socket/runtime
+Docker/Podman. Ne jamais afficher le contenu de `config`, les valeurs de `.env`
+ni le modèle complet de `docker compose config`. La validation recommandée
+reste `docker compose --env-file .env config --quiet`.
 
 Le fichier `.gitignore` exclut `.env` ainsi que les répertoires d’état. Vérifier
 `git status --ignored` avant chaque commit et ne jamais ajouter un fichier

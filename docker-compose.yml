@@ -19,21 +19,15 @@ services:
       - ${PEERGOS_AUTHED_S3_READS:-true}
       - -direct-s3-writes
       - ${PEERGOS_DIRECT_S3_WRITES:-true}
-      - -s3.bucket
-      - ${S3_BUCKET:?Set S3_BUCKET}
-      - -s3.region
-      - ${S3_REGION:?Set S3_REGION}
-      - -s3.region.endpoint
-      - ${S3_ENDPOINT:?Set S3_ENDPOINT}
-      - -s3.accessKey
-      - ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY}
-      - -s3.secretKey
-      - ${S3_SECRET_KEY:?Set S3_SECRET_KEY}
       - -max-users
       - ${PEERGOS_MAX_USERS:-5}
       - -default-quota
       - ${PEERGOS_DEFAULT_QUOTA:-2199023255552}
     environment:
+      # The pinned v1.45.0 image reads its configuration from
+      # $PEERGOS_PATH/config. S3 credentials are provisioned there by the
+      # host-side builder, never passed through argv or container environment.
+      PEERGOS_PATH: /opt/peergos/data
       JAVA_TOOL_OPTIONS: "${JAVA_TOOL_OPTIONS:?Set JAVA_TOOL_OPTIONS in .env}"
     # Keep Peergos within the host's configured resource budget. The JVM heap
     # must stay below this cgroup limit to leave room for native allocations.
