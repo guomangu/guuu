@@ -467,7 +467,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
             def wait(self, timeout=None):
                 self.wait_count += 1
                 monotonic[0] += timeout or 0
-                if self.wait_count < 4:
+                if monotonic[0] < 3 * ingest_media.CPU_BUDGET_SAMPLE_INTERVAL_SECONDS + 1:
                     raise ingest_media.subprocess.TimeoutExpired("synthetic-clip-child", timeout)
                 self.returncode = 0
                 return 0
@@ -510,8 +510,8 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         self.assertEqual(0, completed.returncode)
         self.assertIsNone(initial_wait_options.get("timeout_seconds"), "zero initial budget must have no wall deadline")
         self.assertEqual([0, 50, 0], requested_quotas)
-        self.assertEqual(4, process.wait_count)
-        self.assertEqual(4, len(headroom_checks), "memory reserve is checked on every timeout poll plus startup")
+        self.assertEqual(16, process.wait_count)
+        self.assertEqual(16, len(headroom_checks), "memory reserve is checked on every timeout poll plus startup")
 
 class NativeClipCommandTests(unittest.TestCase):
     def _parse_clip(self, source: Path, destination: Path, operation: str, *extra: str):
