@@ -16,6 +16,16 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
+function kanbanAppSource() {
+  const sourcePath = process.env.GUUU_KANBAN_APP_SOURCE || path.join(repoRoot, 'peergos-kanban/assets/js/app.js');
+  return fs.readFileSync(sourcePath, 'utf8');
+}
+
+function kanbanIndexHtml() {
+  const htmlPath = process.env.GUUU_KANBAN_INDEX_SOURCE || path.join(repoRoot, 'peergos-kanban/assets/index.html');
+  return fs.readFileSync(htmlPath, 'utf8');
+}
+
 function manifestFor(appName) {
   return JSON.parse(read(`${appName}/peergos-app.json`));
 }
@@ -153,6 +163,214 @@ function globalNavHarness({ historyLength = 1, referrer = '', origin = 'https://
       assert.notEqual(nav.getAttribute('aria-busy'), 'true', 'the navigation guard has settled');
     },
   };
+}
+
+function kanbanNode(tagName, nodeType = 1, initialText = '') {
+  const listeners = new Map();
+  const attributes = new Map();
+  const node = {
+    nodeType,
+    tagName: nodeType === 1 ? String(tagName).toUpperCase() : undefined,
+    nodeName: nodeType === 1 ? String(tagName).toUpperCase() : (nodeType === 3 ? '#text' : '#document-fragment'),
+    childNodes: [],
+    children: [],
+    parentNode: null,
+    dataset: {},
+    style: { setProperty() {} },
+    className: '',
+    value: '',
+    selected: false,
+    disabled: false,
+    hidden: false,
+    draggable: false,
+    attributes,
+    append(...items) {
+      for (const item of items) {
+        if (!item) continue;
+        const nodes = item.nodeType === 11 ? [...item.childNodes] : [item];
+        if (item.nodeType === 11) item.replaceChildren();
+        for (const child of nodes) {
+          child.parentNode = this;
+          this.childNodes.push(child);
+          if (child.nodeType === 1) this.children.push(child);
+        }
+      }
+    },
+    appendChild(item) { this.append(item); return item; },
+    replaceChildren(...items) {
+      for (const child of this.childNodes) child.parentNode = null;
+      this.childNodes = [];
+      this.children = [];
+      this.append(...items);
+      if (this.tagName === 'SELECT') {
+        const selected = this.children.find((child) => child.selected);
+        this.value = selected ? selected.value : (this.children[0]?.value || '');
+      }
+    },
+    addEventListener(type, callback) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(callback);
+    },
+    dispatch(type, event = {}) {
+      let result;
+      for (const callback of listeners.get(type) || []) result = callback(event);
+      return result;
+    },
+    setAttribute(name, value) { attributes.set(name, String(value)); },
+    getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; },
+    removeAttribute(name) { attributes.delete(name); },
+    focus() {},
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    contains(candidate) {
+      return this === candidate || this.childNodes.some((child) => child.contains && child.contains(candidate));
+    },
+    closest(selector) {
+      let current = this;
+      while (current) {
+        if (selector === '.column' && current.className === 'column') return current;
+        current = current.parentNode;
+      }
+      return null;
+    },
+  };
+  let text = String(initialText);
+  Object.defineProperty(node, 'textContent', {
+    get() { return text + node.childNodes.map((child) => child.textContent).join(''); },
+    set(value) {
+      text = String(value ?? '');
+      for (const child of node.childNodes) child.parentNode = null;
+      node.childNodes = [];
+      node.children = [];
+    },
+  });
+  Object.defineProperty(node, 'childElementCount', {
+    get() { return node.children.length; },
+  });
+  node.classList = {
+    add(...names) { node.className = [...new Set(`${node.className} ${names.join(' ')}`.trim().split(/\s+/))].join(' '); },
+    remove(...names) { node.className = node.className.split(/\s+/).filter((name) => name && !names.includes(name)).join(' '); },
+    contains(name) { return node.className.split(/\s+/).includes(name); },
+  };
+  node._listeners = listeners;
+  return node;
+}
+
+function kanbanFragmentDocument() {
+  const createdElements = [];
+  return {
+    createdElements,
+    createDocumentFragment() { return kanbanNode('#document-fragment', 11); },
+    createElement(tagName) {
+      const element = kanbanNode(tagName);
+      createdElements.push(element);
+      return element;
+    },
+    createTextNode(value) { return kanbanNode('#text', 3, value); },
+  };
+}
+
+function kanbanTreeNodes(root) {
+  const nodes = [];
+  const visit = (node) => {
+    nodes.push(node);
+    for (const child of node.childNodes || []) visit(child);
+  };
+  visit(root);
+  return nodes;
+}
+
+function kanbanRendererHarness() {
+  const document = kanbanFragmentDocument();
+  const window = { PEERGOS_API_BASE: 'https://api.guuu.test/peergos-api/v0', crypto: null };
+  const documentListeners = new Map();
+  document.addEventListener = (type, callback) => documentListeners.set(type, callback);
+  const fetchCalls = [];
+  const source = kanbanAppSource();
+  vm.runInNewContext(source, {
+    window,
+    document,
+    location: { search: '' },
+    URLSearchParams,
+    URL,
+    Date,
+    Math,
+    fetch: async (...args) => { fetchCalls.push(args); throw new Error('renderer must not make network requests'); },
+    console,
+  }, { filename: process.env.GUUU_KANBAN_APP_SOURCE || 'peergos-kanban/assets/js/app.js' });
+  return { document, documentListeners, fetchCalls, window };
+}
+
+function kanbanAppHarness({ search = '', fileStatus = 200, fileBoard = null, privateStatus = 404, privateBoard = null, confirmResponses = [], promptValue = 'Renommée' } = {}) {
+  const elements = new Map();
+  const documentListeners = new Map();
+  const fetchCalls = [];
+  const confirmMessages = [];
+  const promptCalls = [];
+  const document = kanbanFragmentDocument();
+  const tagForSelector = {
+    '#card-dialog': 'dialog',
+    '#card-form': 'form',
+    '#card-status': 'select',
+    '#card-title': 'input',
+    '#card-description': 'textarea',
+    '#card-label': 'input',
+    '#card-color': 'input',
+    '#card-due': 'input',
+    '#board': 'section',
+  };
+  document.querySelector = (selector) => {
+    if (!elements.has(selector)) {
+      const tagName = tagForSelector[selector] || (selector.startsWith('#') ? 'div' : 'span');
+      const element = document.createElement(tagName);
+      element.id = selector.startsWith('#') ? selector.slice(1) : selector;
+      elements.set(selector, element);
+    }
+    return elements.get(selector);
+  };
+  document.addEventListener = (type, callback) => documentListeners.set(type, callback);
+  const apiBase = 'https://api.guuu.test/peergos-api/v0';
+  const response = (status, value) => ({
+    status,
+    ok: status >= 200 && status < 300,
+    async json() { return value; },
+  });
+  const fetch = async (url, options = {}) => {
+    const request = { url: String(url), method: options.method || 'GET', body: options.body || null, headers: options.headers || {} };
+    fetchCalls.push(request);
+    if (request.method === 'GET' && request.url === `${apiBase}/data/boards.json`) return response(privateStatus, privateBoard);
+    if (request.method === 'GET') return response(fileStatus, fileBoard);
+    return response(200, {});
+  };
+  const confirm = (message) => {
+    confirmMessages.push(String(message));
+    return confirmResponses.length ? confirmResponses.shift() : false;
+  };
+  const prompt = (...args) => { promptCalls.push(args); return promptValue; };
+  const window = { PEERGOS_API_BASE: apiBase, crypto: null, confirm, prompt };
+  vm.runInNewContext(kanbanAppSource(), {
+    window,
+    document,
+    location: { search },
+    URLSearchParams,
+    URL,
+    Date,
+    Math,
+    fetch,
+    confirm,
+    prompt,
+    console,
+  }, { filename: process.env.GUUU_KANBAN_APP_SOURCE || 'peergos-kanban/assets/js/app.js' });
+
+  async function initialize() {
+    const onReady = documentListeners.get('DOMContentLoaded');
+    assert.equal(typeof onReady, 'function', 'Kanban registers its real DOMContentLoaded initializer');
+    onReady();
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  return { confirmMessages, document, documentListeners, elements, fetchCalls, initialize, promptCalls, window };
 }
 
 const calendarICAL = require(path.join(repoRoot, 'peergos-calendar-view/assets/vendor/ical.min.js')).default;
@@ -454,7 +672,7 @@ test('Peergos integrations use the documented picker, selected-path, app-data, a
   assert.match(pdf, /\$\{API_BASE\}\/save\//);
   assert.match(pdf, /200 \* 1024 \* 1024/, 'PDF memory limit is surfaced in code');
 
-  const kanban = read('peergos-kanban/assets/js/app.js');
+  const kanban = kanbanAppSource();
   assert.match(kanban, /\$\{API_BASE\}\/data\/boards\.json/);
   assert.match(kanban, /\$\{API_BASE\}\/save\//);
   assert.match(kanban, /API_BASE \+ '\/' \+ segments/);
@@ -486,10 +704,269 @@ test('all eight app clients normalize the injected API base and preserve same-or
 
 test('Kanban new-file placeholder is empty and the app validates persisted board shapes', () => {
   assert.equal(fs.statSync(path.join(repoRoot, 'peergos-kanban/assets/board.kanban')).size, 0);
-  const source = read('peergos-kanban/assets/js/app.js');
+  const source = kanbanAppSource();
   assert.match(source, /function validateBoard\(value\)/);
   assert.match(source, /columns\.length > 30/);
   assert.match(source, /cards\.slice\(0,500\)/);
+});
+
+test('Kanban Markdown editor exposes an accessible description of supported and refused syntax', () => {
+  const html = kanbanIndexHtml();
+  const textarea = htmlTagById(html, 'textarea', 'card-description');
+  assert.ok(textarea, 'the Markdown editor exists');
+  const helpId = htmlAttribute(textarea, 'aria-describedby');
+  assert.ok(helpId, 'the Markdown editor references its accessible help');
+  const escapedId = helpId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const helpMatch = new RegExp(`<([a-z][\\w-]*)\\b(?=[^>]*\\bid=["']${escapedId}["'])[^>]*>([\\s\\S]*?)<\\/\\1>`, 'i').exec(html);
+  assert.ok(helpMatch, `aria-describedby target #${helpId} exists`);
+  const helpText = helpMatch[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  for (const phrase of ['# Titre', '- élément', '1. élément', '**gras**', '*italique*', '[lien]', '[courriel]', 'HTML reste du texte', 'images Markdown sont refusées']) {
+    assert.ok(helpText.includes(phrase), `accessible Markdown help explains ${phrase}`);
+  }
+  assert.match(helpText, /http, https et mailto/i, 'help explains the allowed link protocols');
+});
+
+test('Kanban Markdown renders paragraphs, emphasis, code and safe HTTP/HTTPS/mailto links as DOM nodes', () => {
+  const { document, fetchCalls, window } = kanbanRendererHarness();
+  assert.equal(typeof window.KanbanMarkdown?.render, 'function', 'the Markdown renderer is exported before app initialization');
+  const source = 'Un **texte fort** et *emphase* avec `code`.\n\n[HTTP](http://example.test/a) [HTTPS](https://example.test/b) [courriel](mailto:qa@example.test)';
+  const fragment = window.KanbanMarkdown.render(source);
+  const nodes = kanbanTreeNodes(fragment);
+  const tags = nodes.filter((node) => node.nodeType === 1).map((node) => node.tagName.toLowerCase());
+
+  assert.equal(fragment.nodeType, 11, 'render returns a DocumentFragment');
+  assert.equal(tags.filter((tag) => tag === 'p').length, 2, 'blank lines separate paragraphs');
+  for (const tag of ['strong', 'em', 'code', 'a']) assert.ok(tags.includes(tag), `${tag} is rendered as a DOM element`);
+  const anchors = nodes.filter((node) => node.tagName === 'A');
+  assert.equal(anchors.length, 3);
+  assert.deepEqual(anchors.map((anchor) => anchor.href), [
+    'http://example.test/a',
+    'https://example.test/b',
+    'mailto:qa@example.test',
+  ]);
+  assert.deepEqual(fetchCalls, [], 'rendering does not load linked content');
+});
+
+test('Kanban Markdown maps headings to h4-h6 and bounds ordered and unordered lists to three levels', () => {
+  const { window } = kanbanRendererHarness();
+  const source = [
+    '# Premier titre',
+    '## Deuxième titre',
+    '### Troisième titre',
+    '###### Titre six',
+    '',
+    '- racine à puces',
+    '  * niveau deux',
+    '    + niveau trois',
+    '      - niveau quatre aplati',
+    '- racine mixte',
+    '  1. ordre imbriqué',
+    '    + puce imbriquée',
+    '1. premier ordonné',
+    '2) deuxième ordonné',
+  ].join('\n');
+  const fragment = window.KanbanMarkdown.render(source);
+  const nodes = kanbanTreeNodes(fragment);
+  const tags = nodes.filter((node) => node.nodeType === 1).map((node) => node.tagName.toLowerCase());
+
+  assert.ok(tags.includes('h4'));
+  assert.ok(tags.includes('h5'));
+  assert.ok(tags.includes('h6'));
+  assert.ok(tags.includes('ul'));
+  assert.ok(tags.includes('ol'));
+  assert.ok(tags.includes('li'));
+  assert.deepEqual(nodes.filter((node) => /^H[4-6]$/.test(node.tagName || '')).map((node) => [node.tagName, node.textContent]), [
+    ['H4', 'Premier titre'],
+    ['H5', 'Deuxième titre'],
+    ['H6', 'Troisième titre'],
+    ['H6', 'Titre six'],
+  ]);
+  assert.match(fragment.textContent, /niveau quatre aplati/);
+  assert.match(fragment.textContent, /puce imbriquée/);
+  function listDepth(node, depth = 0) {
+    const next = depth + (node.tagName === 'UL' || node.tagName === 'OL' ? 1 : 0);
+    return Math.max(next, ...(node.childNodes || []).map((child) => listDepth(child, next)), next);
+  }
+  assert.ok(listDepth(fragment) <= 3, 'nested lists never exceed the three-container limit');
+});
+
+test('Kanban Markdown keeps unsafe links and raw HTML literal and refuses image syntax without creating images', () => {
+  const { document, fetchCalls, window } = kanbanRendererHarness();
+  const unsafeSource = [
+    '[js](javascript:alert(1))',
+    '[data](data:text/html,unsafe)',
+    '[vbs](vbscript:msgbox(1))',
+    '[relative](//evil.example/path)',
+    '[userinfo](https://user:pass@trusted.example/path)',
+    '[malformed](https://[broken)',
+  ].join(' ');
+  const unsafe = window.KanbanMarkdown.render(unsafeSource);
+  const unsafeNodes = kanbanTreeNodes(unsafe);
+  assert.equal(unsafeNodes.filter((node) => node.tagName === 'A').length, 0);
+  assert.match(unsafe.textContent, /javascript:alert/);
+  assert.match(unsafe.textContent, /lien refusé/i);
+
+  const htmlSource = '<script>alert(1)</script><b>brut</b> &lt;entité&gt;';
+  const literalHtml = window.KanbanMarkdown.render(htmlSource);
+  const literalNodes = kanbanTreeNodes(literalHtml);
+  assert.equal(literalNodes.filter((node) => ['SCRIPT', 'B', 'IMG'].includes(node.tagName)).length, 0);
+  assert.match(literalHtml.textContent, /<script>alert\(1\)<\/script><b>brut<\/b>/);
+  assert.match(literalHtml.textContent, /&lt;entité&gt;/);
+
+  const image = window.KanbanMarkdown.render('![portrait](https://images.example/private.png)');
+  const imageNodes = kanbanTreeNodes(image);
+  assert.equal(imageNodes.filter((node) => node.tagName === 'IMG').length, 0);
+  assert.ok(image.textContent.includes('portrait'));
+  assert.match(image.textContent, /image refusée/i);
+  assert.equal(document.createdElements.some((element) => element.tagName === 'IMG'), false);
+  assert.deepEqual(fetchCalls, [], 'unsafe links and image syntax trigger no network requests');
+  assert.doesNotMatch(kanbanAppSource(), /\.innerHTML\s*=/);
+});
+
+test('Kanban Markdown bounds nesting and safely handles the 5,000-character limit and overlong source', () => {
+  const { window } = kanbanRendererHarness();
+  const render = window.KanbanMarkdown.render;
+  const exactlyAtLimit = 'k'.repeat(5000);
+  assert.doesNotThrow(() => render(exactlyAtLimit));
+  assert.equal(render(exactlyAtLimit).textContent.length, 5000);
+
+  const tooLong = 'k'.repeat(5000) + '[live](https://example.test/active)';
+  const overlongFragment = render(tooLong);
+  assert.equal(kanbanTreeNodes(overlongFragment).filter((node) => node.tagName === 'A').length, 0,
+    'links beyond the input limit do not become active elements');
+
+  const deeplyNestedLabel = '['.repeat(12) + 'label' + ']'.repeat(12) + '(https://example.test/nested)';
+  assert.doesNotThrow(() => render(deeplyNestedLabel));
+  assert.equal(kanbanTreeNodes(render(deeplyNestedLabel)).filter((node) => node.tagName === 'A').length, 0,
+    'deeply nested link labels are kept literal at the parser depth bound');
+});
+
+test('Kanban preserves raw Markdown through file import, card editing, save, export and re-import', async () => {
+  const originalMarkdown = '**Gras** et *italique*, `code`, [site](https://example.test) <b>littéral</b>';
+  const editedMarkdown = 'Liste brute\n\n![image](https://img.example/a.png) et [refus](javascript:alert(1))';
+  const board = {
+    schemaVersion: 1,
+    title: 'Cycle 11 Import',
+    columns: [{
+      id: 'todo', name: 'À faire', cards: [{ id: 'card-1', title: 'Notes', description: originalMarkdown, label: '', color: '#7c9cff', due: '' }],
+    }],
+  };
+  const first = kanbanAppHarness({ search: '?path=%2Fshare%2Fnotes.kanban', fileBoard: board });
+  await first.initialize();
+  assert.deepEqual(first.fetchCalls.map((request) => request.method), ['GET'], 'opening a shared .kanban file does not autosave it');
+
+  const card = kanbanTreeNodes(first.elements.get('#board')).find((node) => node.tagName === 'ARTICLE');
+  assert.ok(card, 'the imported card is rendered');
+  card.dispatch('click');
+  assert.equal(first.elements.get('#card-description').value, originalMarkdown, 'the editor receives the original Markdown source');
+  first.elements.get('#card-title').value = 'Notes éditées';
+  first.elements.get('#card-description').value = editedMarkdown;
+  first.elements.get('#save-card').dispatch('click', { preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const apiSave = first.fetchCalls.find((request) => request.method === 'PUT' && request.url.endsWith('/share/notes.kanban'));
+  assert.ok(apiSave, 'editing saves to the opened .kanban path');
+  assert.equal(JSON.parse(apiSave.body).columns[0].cards[0].description, editedMarkdown);
+
+  await first.elements.get('#export').dispatch('click');
+  const exported = first.fetchCalls.find((request) => request.method === 'PUT' && request.url.includes('/save/'));
+  assert.ok(exported, 'the board exports through the save route');
+  const exportedBoard = JSON.parse(exported.body);
+  assert.equal(exportedBoard.board, undefined, '.kanban export remains the raw board shape');
+  assert.equal(exportedBoard.columns[0].cards[0].description, editedMarkdown, 'export keeps the exact Markdown source');
+
+  const second = kanbanAppHarness({ search: '?path=%2Fexports%2Fcycle-11.kanban', fileBoard: exportedBoard });
+  await second.initialize();
+  const reimportedCard = kanbanTreeNodes(second.elements.get('#board')).find((node) => node.tagName === 'ARTICLE');
+  reimportedCard.dispatch('click');
+  assert.equal(second.elements.get('#card-description').value, editedMarkdown, 're-import keeps source Markdown editable');
+  await second.elements.get('#export').dispatch('click');
+  const reexport = second.fetchCalls.find((request) => request.method === 'PUT' && request.url.includes('/save/'));
+  assert.deepEqual(JSON.parse(reexport.body), exportedBoard, '.kanban import/export round-trip preserves the board and source text');
+});
+
+test('failed Kanban imports stay read-only, never autosave a blank board, and require confirmation to start private data', async () => {
+  const failed = kanbanAppHarness({
+    search: '?path=%2Fmissing%2Fbroken.kanban',
+    fileStatus: 500,
+    confirmResponses: [false, true],
+  });
+  await failed.initialize();
+  assert.deepEqual(failed.fetchCalls.map((request) => [request.method, request.url]), [
+    ['GET', 'https://api.guuu.test/peergos-api/v0/missing/broken.kanban'],
+  ], 'failed import leaves its path intact and does not autosave fallback data');
+  assert.match(failed.elements.get('#status').textContent, /Rien n’a été sauvegardé/i);
+
+  const board = failed.elements.get('#board');
+  const snapshot = JSON.stringify(kanbanTreeNodes(board).map((node) => ({
+    tagName: node.tagName || '',
+    textContent: node.textContent,
+    disabled: node.disabled,
+    dataset: node.dataset,
+  })));
+  assert.equal(failed.elements.get('#add-column').disabled, true);
+  assert.equal(failed.elements.get('#export').disabled, true);
+  assert.equal(failed.elements.get('#save-card').disabled, true);
+  assert.equal(failed.elements.get('#delete-card').disabled, true);
+  assert.equal(failed.elements.get('#new-board').disabled, false, 'only the explicit new-board recovery action stays enabled');
+
+  failed.document.querySelector('#card-title').value = 'Tentative interdite';
+  failed.document.querySelector('#card-description').value = 'Markdown tentative';
+  failed.document.querySelector('#card-status').value = board.children.find((node) => node.tagName === 'SECTION').dataset.column;
+  failed.elements.get('#add-column').dispatch('click');
+  await failed.elements.get('#export').dispatch('click');
+  failed.elements.get('#save-card').dispatch('click', { preventDefault() {} });
+  failed.elements.get('#delete-card').dispatch('click');
+  failed.elements.get('#card-form').dispatch('submit', { preventDefault() {} });
+  const firstColumn = board.children.find((node) => node.tagName === 'SECTION');
+  assert.ok(firstColumn);
+  const addCard = kanbanTreeNodes(firstColumn).find((node) => node.tagName === 'BUTTON' && node.className.includes('add-card'));
+  assert.ok(addCard);
+  assert.equal(addCard.disabled, true);
+  addCard.dispatch('click');
+  firstColumn.dispatch('drop', { preventDefault() {}, dataTransfer: { getData() { return 'missing-card'; } } });
+  const rename = kanbanTreeNodes(firstColumn).find((node) => node.tagName === 'BUTTON' && /Renommer/.test(node.getAttribute('aria-label') || ''));
+  const remove = kanbanTreeNodes(firstColumn).find((node) => node.tagName === 'BUTTON' && /Supprimer/.test(node.getAttribute('aria-label') || ''));
+  assert.ok(rename);
+  assert.ok(remove);
+  assert.equal(rename.disabled, true);
+  assert.equal(remove.disabled, true);
+  rename.dispatch('click');
+  remove.dispatch('click');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(failed.promptCalls.length, 0, 'programmatic rename is guarded in addition to the disabled control');
+  assert.equal(failed.fetchCalls.length, 1, 'programmatic mutation/export/save attempts make no PUT');
+  assert.equal(JSON.stringify(kanbanTreeNodes(board).map((node) => ({
+    tagName: node.tagName || '',
+    textContent: node.textContent,
+    disabled: node.disabled,
+    dataset: node.dataset,
+  }))), snapshot, 'programmatic attempts do not change the displayed board');
+
+  const beforeCancel = failed.elements.get('#board-title').textContent;
+  await failed.elements.get('#new-board').dispatch('click');
+  assert.equal(failed.fetchCalls.length, 1, 'canceling confirmation does not write private board data');
+  assert.equal(failed.elements.get('#board-title').textContent, beforeCancel);
+  assert.equal(failed.confirmMessages.length, 1);
+
+  await failed.elements.get('#new-board').dispatch('click');
+  assert.equal(failed.confirmMessages.length, 2);
+  assert.match(failed.confirmMessages[1], /Créer un tableau privé vide/i);
+  const privateWrite = failed.fetchCalls.find((request) => request.method === 'PUT');
+  assert.ok(privateWrite);
+  assert.equal(privateWrite.url, 'https://api.guuu.test/peergos-api/v0/data/boards.json');
+  const privatePayload = JSON.parse(privateWrite.body);
+  assert.equal(privatePayload.board.title, 'Mon tableau');
+  assert.ok(Array.isArray(privatePayload.board.columns));
+  assert.ok(Number.isFinite(privatePayload.updatedAt));
+});
+
+test('Kanban still creates an empty private board when boards.json is genuinely missing', async () => {
+  const privateBoard = kanbanAppHarness({ privateStatus: 404 });
+  await privateBoard.initialize();
+  assert.deepEqual(privateBoard.fetchCalls.map((request) => request.method), ['GET', 'PUT']);
+  assert.equal(privateBoard.fetchCalls[1].url, 'https://api.guuu.test/peergos-api/v0/data/boards.json');
+  assert.ok(JSON.parse(privateBoard.fetchCalls[1].body).board.columns.length > 0);
 });
 
 test('Podcaster exposes required audio controls and saves private progress/bookmarks periodically', () => {
