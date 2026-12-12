@@ -254,9 +254,24 @@
   function backdropPath(item) { return item.backdropPath || item.backdrop || ''; }
   function metaLine(item) {
     const parts = [];
-    if (item.year) parts.push(String(item.year));
-    if (item.durationMinutes) parts.push(`${item.durationMinutes} min`);
-    if (item.rating !== undefined && item.rating !== null && item.rating !== '') parts.push(`★ ${item.rating}`);
+    if (normalizeType(item) === 'music') {
+      const title = mediaTitle(item).trim().toLocaleLowerCase();
+      const album = String(item.album || '').trim();
+      if (item.artist) parts.push(String(item.artist));
+      if (album && album.toLocaleLowerCase() !== title) parts.push(album);
+      if (Number.isInteger(item.trackNumber)) {
+        parts.push(Number.isInteger(item.discNumber) && item.discNumber > 1
+          ? `Disque ${item.discNumber} · piste ${item.trackNumber}`
+          : `Piste ${item.trackNumber}`);
+      } else if (Number.isInteger(item.discNumber)) {
+        parts.push(`Disque ${item.discNumber}`);
+      }
+      if (item.year) parts.push(String(item.year));
+    } else {
+      if (item.year) parts.push(String(item.year));
+      if (item.durationMinutes) parts.push(`${item.durationMinutes} min`);
+      if (item.rating !== undefined && item.rating !== null && item.rating !== '') parts.push(`★ ${item.rating}`);
+    }
     return parts.join(' · ');
   }
 
@@ -406,7 +421,7 @@
     if (!q) return;
     $('#search-title').textContent = `Résultats pour « ${query.trim()} »`;
     const results = state.items.filter((item) => {
-      const haystack = [mediaTitle(item), item.year, item.overview, ...(item.genres || []), ...(item.cast || [])].join(' ').toLocaleLowerCase();
+      const haystack = [mediaTitle(item), item.artist, item.album, item.trackNumber, item.discNumber, item.year, item.overview, ...(item.genres || []), ...(item.cast || [])].join(' ').toLocaleLowerCase();
       return haystack.includes(q);
     });
     $('#search-results').replaceChildren(...results.map((item) => createCard(item)));

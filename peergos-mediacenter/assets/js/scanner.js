@@ -25,6 +25,16 @@
     return typeof value === "string" && value.trim() ? value.trim().slice(0, limit) : (fallback || "");
   }
 
+  function safeAudioFilename(value) {
+    return typeof value === "string"
+      && value.length > 0
+      && value.length <= 255
+      && value !== "."
+      && value !== ".."
+      && !/[\\/\u0000-\u001f\u007f]/.test(value)
+      && AUDIO.has(extension(value));
+  }
+
   function boundedNumber(value, minimum, maximum = Number.POSITIVE_INFINITY) {
     return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : null;
   }
@@ -58,6 +68,12 @@
       episodeNumber: null,
       cast: [],
       videoFile: "",
+      audioFile: "",
+      artist: "",
+      album: "",
+      trackNumber: null,
+      discNumber: null,
+      tracks: [],
       subtitles: [],
     };
   }
@@ -80,6 +96,26 @@
       episodeNumber: Number.isInteger(raw.episodeNumber) ? boundedNumber(raw.episodeNumber, 0, 9999) : null,
       cast: Array.isArray(raw.cast) ? raw.cast.filter((item) => typeof item === "string").slice(0, 50).map((item) => item.slice(0, 200)) : [],
       videoFile: cleanText(raw.videoFile),
+      audioFile: safeAudioFilename(raw.audioFile) ? raw.audioFile : "",
+      artist: cleanText(raw.artist, "", 300),
+      album: cleanText(raw.album, "", 300),
+      trackNumber: Number.isInteger(raw.trackNumber) ? boundedNumber(raw.trackNumber, 1, 9999) : null,
+      discNumber: Number.isInteger(raw.discNumber) ? boundedNumber(raw.discNumber, 1, 999) : null,
+      tracks: raw.type === "music" && Array.isArray(raw.tracks)
+        ? (() => {
+          const seen = new Set();
+          return raw.tracks.slice(0, 1000).filter((entry) => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry) || !safeAudioFilename(entry.audioFile) || seen.has(entry.audioFile)) return false;
+            seen.add(entry.audioFile);
+            return true;
+          }).map((entry) => ({
+            audioFile: entry.audioFile,
+            title: cleanText(entry.title, titleFromFilename(entry.audioFile), 300),
+            trackNumber: Number.isInteger(entry.trackNumber) ? boundedNumber(entry.trackNumber, 1, 9999) : null,
+            discNumber: Number.isInteger(entry.discNumber) ? boundedNumber(entry.discNumber, 1, 999) : null,
+          }));
+        })()
+        : [],
       subtitles: Array.isArray(raw.subtitles) ? raw.subtitles.filter((item) => item && typeof item === "object" && typeof item.file === "string").slice(0, 32).map((item) => ({
         file: cleanText(item.file, "", 255),
         lang: cleanText(item.lang, "und", 8),
@@ -134,9 +170,26 @@
       subtitles: kind === "music" ? [] : subtitleEntries(files, meta, path),
       children: [],
     };
+    if (kind === "music") {
+      record.artist = cleanText(meta.artist, "", 300);
+      record.album = cleanText(meta.album || meta.title, "", 300);
+      record.trackNumber = Number.isInteger(meta.trackNumber) ? boundedNumber(meta.trackNumber, 1, 9999) : null;
+      record.discNumber = Number.isInteger(meta.discNumber) ? boundedNumber(meta.discNumber, 1, 999) : null;
+    }
     if (kind === "movie" && meta.releaseDate) record.releaseDate = meta.releaseDate;
     if (kind === "episode" && meta.airDate) record.airDate = meta.airDate;
     return record;
+  }
+
+  function metadataForAudioFile(metadata, filename) {
+    if (metadata.type !== "music") return metadata;
+    const track = metadata.tracks.find((entry) => entry.audioFile === filename);
+    if (track) return { ...metadata, ...track };
+    if (metadata.tracks.length || !metadata.audioFile || metadata.audioFile !== filename) {
+      return { ...metadata, title: titleFromFilename(filename), trackNumber: null, discNumber: null };
+    }
+    // Legacy, single-track sidecars keep their original title and numbering.
+    return metadata;
   }
 
   async function readMetadata(client, grantId, path, files) {
@@ -236,7 +289,7 @@
           }
         }
         for (const file of audioFiles) {
-          current.push(makeRecord(grant.grantId, folderPath, file, "music", metadata, files));
+          current.push(makeRecord(grant.grantId, folderPath, file, "music", metadataForAudioFile(metadata, file), files));
           itemCount += 1;
           if (itemCount >= MAX_ITEMS) break;
         }
