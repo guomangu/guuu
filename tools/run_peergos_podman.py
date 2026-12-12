@@ -35,6 +35,9 @@ SIZE_RE = re.compile(r"^(\d+)([bBkKmMgGtT]?)$")
 HOST_RE = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\d{1,3}(?:\.\d{1,3}){3})$")
 IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$")
 SS_SCOPE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
+MIN_AVAILABLE_MEMORY_BYTES = 2 * 1024**3
+MAX_SWAP_RATE_KIB_PER_SECOND = 64
+MAX_SWAP_WINDOW_BYTES = 1024 * 1024
 
 
 class RunnerError(ValueError):
@@ -301,9 +304,12 @@ def _read_meminfo(path: Path) -> int:
 def _read_swap_pages(path: Path) -> tuple[int, int]:
     values = {}
     for row in path.read_text(encoding="ascii").splitlines():
-        key, _, value = row.partition(" ")
-        if key in {"pswpin", "pswpout"}:
-            values[key] = int(value)
+        parts = row.split()
+        if not parts or parts[0] not in {"pswpin", "pswpout"}:
+            continue
+        if len(parts) != 2 or not re.fullmatch(r"[0-9]+", parts[1]) or parts[0] in values:
+            raise RunnerError("Swap activity counters are invalid; refusing to start Peergos.")
+        values[parts[0]] = int(parts[1])
     if set(values) != {"pswpin", "pswpout"}:
         raise RunnerError("Swap activity counters are unavailable; refusing to start Peergos.")
     return values["pswpin"], values["pswpout"]
@@ -317,9 +323,11 @@ def check_resource_gate(
 ) -> None:
     """Gate launch on RAM and swap over ``samples`` intervals (default 10 s).
 
-    Each interval allows at most 64 KiB/s of swap-in, with at most 1 MiB total
-    over the window. Any swap-out or decreasing vmstat counter is rejected.
+    Each direction allows at most 64 KiB/s per interval and at most 1 MiB
+    cumulatively over the window. MemAvailable must stay at or above 2 GiB.
     ``pswpin``/``pswpout`` are page counts, converted using the host page size.
+    Small background swap-out is tolerated within those same strict bounds;
+    sustained pressure or counter anomalies still block startup.
     """
     if samples < 1 or interval <= 0:
         raise RunnerError("The resource preflight window must have positive intervals.")
@@ -340,12 +348,13 @@ def check_resource_gate(
     except (OSError, ValueError):
         raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
     total_swap_in_bytes = 0
-    per_interval_limit_bytes = 64 * 1024 * interval
+    total_swap_out_bytes = 0
+    per_interval_limit_bytes = MAX_SWAP_RATE_KIB_PER_SECOND * 1024 * interval
 
     # `samples` counts intervals, not readings: five 2 s intervals means six
     # observations spanning a real 10 s window, including both endpoints.
     for _ in range(samples):
-        if previous_mem < 2 * 1024**3:
+        if previous_mem < MIN_AVAILABLE_MEMORY_BYTES:
             raise RunnerError("MemAvailable fell below 2 GiB; refusing to start Peergos.")
         sleeper(interval)
         try:
@@ -355,22 +364,40 @@ def check_resource_gate(
             raise
         except (OSError, ValueError):
             raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
-        if current_mem < 2 * 1024**3:
+        if current_mem < MIN_AVAILABLE_MEMORY_BYTES:
             raise RunnerError("MemAvailable fell below 2 GiB; refusing to start Peergos.")
 
         swap_in_pages = current_swap[0] - previous_swap[0]
         swap_out_pages = current_swap[1] - previous_swap[1]
         if swap_in_pages < 0 or swap_out_pages < 0:
             raise RunnerError("Host swap counters decreased; refusing to start Peergos.")
-        if swap_out_pages:
-            raise RunnerError("Host swap-out was detected; refusing to start Peergos.")
 
         swap_in_bytes = swap_in_pages * page_size
+        swap_out_bytes = swap_out_pages * page_size
         total_swap_in_bytes += swap_in_bytes
+        total_swap_out_bytes += swap_out_bytes
         if swap_in_bytes > per_interval_limit_bytes:
-            raise RunnerError("Swap-in exceeded 64 KiB/s in an interval; refusing to start Peergos.")
-        if total_swap_in_bytes > 1024 * 1024:
-            raise RunnerError("Swap-in exceeded 1 MiB during preflight; refusing to start Peergos.")
+            rate_kib_per_second = swap_in_bytes / interval / 1024
+            raise RunnerError(
+                f"Swap-in reached {rate_kib_per_second:.1f} KiB/s, exceeding the "
+                f"{MAX_SWAP_RATE_KIB_PER_SECOND} KiB/s interval limit; refusing to start Peergos."
+            )
+        if swap_out_bytes > per_interval_limit_bytes:
+            rate_kib_per_second = swap_out_bytes / interval / 1024
+            raise RunnerError(
+                f"Swap-out reached {rate_kib_per_second:.1f} KiB/s, exceeding the "
+                f"{MAX_SWAP_RATE_KIB_PER_SECOND} KiB/s interval limit; refusing to start Peergos."
+            )
+        if total_swap_in_bytes > MAX_SWAP_WINDOW_BYTES:
+            raise RunnerError(
+                f"Swap-in reached {total_swap_in_bytes} bytes, exceeding the "
+                f"{MAX_SWAP_WINDOW_BYTES}-byte (1 MiB) window limit; refusing to start Peergos."
+            )
+        if total_swap_out_bytes > MAX_SWAP_WINDOW_BYTES:
+            raise RunnerError(
+                f"Swap-out reached {total_swap_out_bytes} bytes, exceeding the "
+                f"{MAX_SWAP_WINDOW_BYTES}-byte (1 MiB) window limit; refusing to start Peergos."
+            )
 
         previous_mem = current_mem
         previous_swap = current_swap
