@@ -115,16 +115,15 @@
 
   async function compareRangeStreams(response, file, start, end) {
     const expectedLength = end - start;
-    const localSlice = file.slice(start, end);
+    let localWindowStart = start;
     if (
       !response.body
       || typeof response.body.getReader !== "function"
-      || !localSlice
-      || typeof localSlice.stream !== "function"
+      || !file
+      || typeof file.slice !== "function"
     ) return false;
 
     const remoteReader = response.body.getReader();
-    const localReader = localSlice.stream().getReader();
     let remotePart = null;
     let localPart = null;
     let remoteOffset = 0;
@@ -140,14 +139,23 @@
           remoteDone = next.done === true;
           remotePart = remoteDone ? null : byteView(next.value);
           remoteOffset = 0;
-          if (!remoteDone && (!remotePart || remotePart.byteLength > MAX_RANGE_COMPARE_PART_BYTES || remotePart.byteLength > expectedLength)) return false;
+          if (!remoteDone && (!remotePart || remotePart.byteLength > MAX_CHUNK_BYTES || remotePart.byteLength > expectedLength)) return false;
         }
         if (!localPart || localOffset >= localPart.byteLength) {
-          const next = await localReader.read();
-          localDone = next.done === true;
-          localPart = localDone ? null : byteView(next.value);
+          if (localWindowStart >= end) {
+            localDone = true;
+            localPart = null;
+          } else {
+            const localWindowEnd = Math.min(end, localWindowStart + MAX_RANGE_COMPARE_PART_BYTES);
+            const localSlice = file.slice(localWindowStart, localWindowEnd);
+            if (!localSlice || typeof localSlice.arrayBuffer !== "function") return false;
+            const localBuffer = await localSlice.arrayBuffer();
+            if (localBuffer.byteLength !== localWindowEnd - localWindowStart) return false;
+            localPart = new Uint8Array(localBuffer);
+            localWindowStart = localWindowEnd;
+            localDone = false;
+          }
           localOffset = 0;
-          if (!localDone && (!localPart || localPart.byteLength > MAX_RANGE_COMPARE_PART_BYTES || localPart.byteLength > expectedLength)) return false;
         }
 
         if (remoteDone || localDone) {
@@ -168,11 +176,7 @@
       if (!remoteDone) {
         try { await remoteReader.cancel(); } catch (error) { /* Response stream is already closed. */ }
       }
-      if (!localDone) {
-        try { await localReader.cancel(); } catch (error) { /* File stream is already closed. */ }
-      }
       try { remoteReader.releaseLock(); } catch (error) { /* Reader may already be released. */ }
-      try { localReader.releaseLock(); } catch (error) { /* Reader may already be released. */ }
     }
   }
 
