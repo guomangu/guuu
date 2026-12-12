@@ -711,7 +711,7 @@ MAX_AUDIOBOOK_CHAPTER_TITLE_CHARS = 200
 def probe_m4b_chapters(source: Path, ffprobe: str, *, limits: dict[str, int]) -> tuple[list[dict[str, Any]], int]:
     """Read a bounded list of M4B chapter times/titles without retaining media bytes."""
     completed = run_program(
-        [ffprobe, "-nostdin", "-v", "error", "-show_chapters", "-show_entries",
+        [ffprobe, "-nostdin", "-v", "error", "-show_chapters", "-show_format", "-show_entries",
          "chapter=start_time:chapter_tags=title:format=duration", "-of", "json", str(source)],
         timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
         memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
