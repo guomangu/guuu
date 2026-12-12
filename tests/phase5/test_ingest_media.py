@@ -341,25 +341,51 @@ class FfmpegTests(unittest.TestCase):
 
     def test_run_program_applies_cgroup_limits_and_stops_timed_out_scope(self):
         self.assertTrue(sys.platform.startswith("linux"), "the native CLI intentionally fails closed outside Linux cgroup v2")
-        completed = ingest_media.run_program(
-            [sys.executable, "-c", "print('bounded child')"],
-            timeout=5,
-            memory_limit_bytes=256 * 1024**2,
-            cpu_cores=1,
-        )
+        units = []
+        build_command = ingest_media._systemd_media_command
+
+        def capture_unit(*args, **kwargs):
+            command, unit = build_command(*args, **kwargs)
+            units.append(unit)
+            return command, unit
+
+        common_limits = {
+            "memory_limit_bytes": 256 * 1024**2,
+            "cpu_cores": 1,
+            "host_min_available_bytes": 512 * 1024**2,
+        }
+        with (
+            mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=3 * 1024**3),
+            mock.patch.object(ingest_media, "_systemd_media_command", side_effect=capture_unit),
+        ):
+            completed = ingest_media.run_program(
+                [sys.executable, "-c", "print('bounded child')"],
+                timeout=5,
+                **common_limits,
+            )
         self.assertEqual("bounded child", completed.stdout.strip())
         self.assertEqual(0, completed.returncode)
+        self.assertEqual(1, len(units))
+        ingest_media._confirm_systemd_scope_inactive(units[0])
 
-        with self.assertRaisesRegex(ingest_media.IngestError, "timed out after 1 seconds"):
-            ingest_media.run_program(
-                [sys.executable, "-c", "import time; time.sleep(20)"],
-                timeout=1,
-                memory_limit_bytes=256 * 1024**2,
-                cpu_cores=1,
-            )
+        with (
+            mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=3 * 1024**3),
+            mock.patch.object(ingest_media, "_systemd_media_command", side_effect=capture_unit),
+        ):
+            with self.assertRaisesRegex(ingest_media.IngestError, "timed out after 1 seconds"):
+                ingest_media.run_program(
+                    [sys.executable, "-c", "import time; time.sleep(20)"],
+                    timeout=1,
+                    **common_limits,
+                )
+        self.assertEqual(2, len(units))
+        ingest_media._confirm_systemd_scope_inactive(units[1])
 
     def test_native_runner_fails_closed_when_systemd_cgroup_runner_is_unavailable(self):
-        with mock.patch.object(ingest_media.shutil, "which", return_value=None):
+        with (
+            mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=3 * 1024**3),
+            mock.patch.object(ingest_media.shutil, "which", return_value=None),
+        ):
             with self.assertRaisesRegex(ingest_media.IngestError, "systemd-run/systemctl est requis"):
                 ingest_media.run_program([sys.executable, "-c", "raise SystemExit(99)"])
 
