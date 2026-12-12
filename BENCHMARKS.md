@@ -106,3 +106,24 @@ Le formulaire Kanban stocke une description prévue en Markdown, mais la carte l
 | Rendre le sous-ensemble Markdown des descriptions de cartes lisible avec des nœuds DOM sûrs, tests de liens et de charges XSS | 6 | 10 | 2 | 30 | Jalon suivant |
 
 La revue est documentaire et fondée sur le comportement visible du code; aucune instance Peergos réelle n'est disponible ici. Les liens sources servent à comparer syntaxe, précautions DOM et coût de maintenance. Aucun code externe n'est copié.
+
+## Import en masse — file d’attente média pour MKV et MP4
+
+### Audit interne
+
+Le Media Center sait lire les médias depuis un dossier Peergos accordé, mais il n’offre pas d’import depuis un dossier local. Les autres écrans d’export appellent `/save/<nom>` et le simulateur de prévisualisation plafonne chaque corps à 64 Mio; ce chemin ne convient pas aux centaines de vidéos ni ne prouve un upload Peergos. La configuration locale n’a ni image Peergos ni endpoint S3 configurés.
+
+### Contrat comparé
+
+| Source | Licence / conditions examinées | Idée retenue |
+|---|---|---|
+| [Documentation officielle Peergos — Custom Apps](https://book.peergos.org/features/apps.html) | Contrat d’API officiel; aucun code repris. Demande de grant avec `write=true`, PUT pour créer/remplacer dans `/folder/:grantId/...`, PATCH avec `X-Update-Range: append`. | Demander explicitement l’accès en écriture, respecter le résultat réellement approuvé et écrire dans le grant relatif. Les chemins intermédiaires sont créés par Peergos. |
+| [Documentation officielle Peergos — Uploading a file](https://book.peergos.org/dev/upload.html) | Description de l’architecture officielle d’upload; aucune implémentation reprise. Le chiffrement traite des sections jusqu’à 5 MiB et les stocke en fragments. | Envoyer au plus une section à la fois, sans créer de copies complètes dans le heap du navigateur; garder l’interface réactive et ne lancer aucun transcodage automatique. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Importer des dossiers de centaines de films avec file d’attente séquentielle, progression et reprise récupérable | 10 | 10 | 7 | 14,3 | Priorité explicite utilisateur, avant le backlog Kanban |
+
+Approche à valider : sélectionner un dossier local MKV/MP4, conserver ses chemins relatifs, demander un grant Peergos inscriptible, envoyer les fichiers en ordre stable un par un et garder les données d’upload temporaires bornées à la taille d’un bloc. Les doublons ne seront pas écrasés sans choix explicite. Les essais de développement utilisent uniquement des fixtures synthétiques; l’upload MKV réel et la musique `Legelungo` restent réservés au test final. Le mock de prévisualisation ne sera jamais déclaré équivalent à un stockage Peergos réel.
