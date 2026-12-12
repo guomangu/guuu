@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -703,6 +704,76 @@ def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT,
     return result
 
 
+MAX_AUDIOBOOK_CHAPTERS = 100
+MAX_AUDIOBOOK_CHAPTER_TITLE_CHARS = 200
+
+
+def probe_m4b_chapters(source: Path, ffprobe: str, *, limits: dict[str, int]) -> tuple[list[dict[str, Any]], int]:
+    """Read a bounded list of M4B chapter times/titles without retaining media bytes."""
+    completed = run_program(
+        [ffprobe, "-nostdin", "-v", "error", "-show_chapters", "-show_entries",
+         "chapter=start_time:chapter_tags=title:format=duration", "-of", "json", str(source)],
+        timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
+        memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
+        cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+        host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"],
+    )
+    try:
+        result = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        raise IngestError("ffprobe returned invalid audiobook chapter JSON.") from None
+    if not isinstance(result, dict) or not isinstance(result.get("chapters"), list):
+        raise IngestError("ffprobe returned an unexpected audiobook chapter list.")
+    raw_chapters = result["chapters"]
+    if len(raw_chapters) > MAX_AUDIOBOOK_CHAPTERS:
+        raise IngestError(f"M4B contains more than {MAX_AUDIOBOOK_CHAPTERS} chapters; no partial sidecar was written.")
+
+    duration: float | None = None
+    format_data = result.get("format")
+    if isinstance(format_data, dict):
+        raw_duration = format_data.get("duration")
+        try:
+            parsed_duration = float(raw_duration) if isinstance(raw_duration, (str, int, float)) and not isinstance(raw_duration, bool) else math.nan
+        except (TypeError, ValueError, OverflowError):
+            parsed_duration = math.nan
+        if math.isfinite(parsed_duration) and parsed_duration > 0:
+            duration = parsed_duration
+
+    chapters: list[dict[str, Any]] = []
+    seen_starts: set[float] = set()
+    ignored = 0
+    for index, raw in enumerate(raw_chapters, start=1):
+        if not isinstance(raw, dict):
+            ignored += 1
+            continue
+        raw_start = raw.get("start_time")
+        try:
+            start_seconds = float(raw_start) if isinstance(raw_start, (str, int, float)) and not isinstance(raw_start, bool) else math.nan
+        except (TypeError, ValueError, OverflowError):
+            ignored += 1
+            continue
+        if not math.isfinite(start_seconds) or start_seconds < 0 or (duration is not None and start_seconds >= duration):
+            ignored += 1
+            continue
+        if start_seconds in seen_starts:
+            ignored += 1
+            continue
+        seen_starts.add(start_seconds)
+
+        tags = raw.get("tags")
+        title = tags.get("title") if isinstance(tags, dict) else ""
+        if not isinstance(title, str):
+            title = ""
+        title = "".join(" " if unicodedata.category(char) == "Cc" else char for char in title)
+        title = re.sub(r"\s+", " ", title).strip()[:MAX_AUDIOBOOK_CHAPTER_TITLE_CHARS].strip()
+        if not title:
+            title = f"Chapitre {index}"
+        chapters.append({"title": title, "startSeconds": 0 if start_seconds == 0 else start_seconds})
+
+    chapters.sort(key=lambda chapter: chapter["startSeconds"])
+    return chapters, ignored
+
+
 def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: str,
                     limits: dict[str, int] | None = None,
                     streams: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -798,7 +869,7 @@ def write_json(destination: Path, value: dict[str, Any]) -> None:
     allowed = {"schemaVersion", "type", "title", "originalTitle", "year", "releaseDate", "airDate", "overview", "genres", "rating", "durationMinutes", "cast",
                "videoFile", "audioFile", "comicFile", "coverFile", "posterFile", "backdropFile", "subtitles", "source",
                "seriesTitle", "seasonNumber", "episodeNumber", "artist", "album", "trackNumber", "discNumber",
-               "author", "narrator", "isbn", "volumeNumber", "pageCount", "language", "credits"}
+               "author", "narrator", "isbn", "volumeNumber", "pageCount", "language", "credits", "chapters"}
     if not isinstance(value, dict) or type(value.get("schemaVersion")) is not int or value.get("schemaVersion") != 1 or value.get("type") not in {"movie", "series", "episode", "music", "audiobook", "comic"} or not isinstance(value.get("title"), str) or not value.get("title"):
         raise IngestError("Metadata did not satisfy the phase 5 schema requirements.")
     unknown = set(value) - allowed
@@ -852,6 +923,27 @@ def write_json(destination: Path, value: dict[str, Any]) -> None:
             path = PurePosixPath(item["file"])
             if "\\" in item["file"] or path.is_absolute() or ".." in path.parts:
                 raise IngestError("Subtitle file path must be relative and safe.")
+    if "chapters" in normalized:
+        chapters = normalized["chapters"]
+        if media_type != "audiobook" or not isinstance(chapters, list) or not 1 <= len(chapters) <= MAX_AUDIOBOOK_CHAPTERS:
+            raise IngestError(f"Audiobook chapters must be a non-empty list of at most {MAX_AUDIOBOOK_CHAPTERS} entries.")
+        previous_start = -1.0
+        for chapter in chapters:
+            if not isinstance(chapter, dict) or set(chapter) != {"title", "startSeconds"}:
+                raise IngestError("Each audiobook chapter must provide only title and startSeconds.")
+            title = chapter["title"]
+            start = chapter["startSeconds"]
+            if not isinstance(title, str) or not title or len(title) > MAX_AUDIOBOOK_CHAPTER_TITLE_CHARS or any(unicodedata.category(char) == "Cc" for char in title):
+                raise IngestError("Audiobook chapter titles must be clean text of at most 200 characters.")
+            if isinstance(start, bool) or not isinstance(start, (int, float)):
+                raise IngestError("Audiobook chapter startSeconds values must be finite, non-negative and strictly increasing.")
+            try:
+                normalized_start = float(start)
+            except (TypeError, ValueError, OverflowError):
+                raise IngestError("Audiobook chapter startSeconds values must be finite, non-negative and strictly increasing.") from None
+            if not math.isfinite(normalized_start) or normalized_start < 0 or normalized_start <= previous_start:
+                raise IngestError("Audiobook chapter startSeconds values must be finite, non-negative and strictly increasing.")
+            previous_start = normalized_start
     if "source" in normalized:
         source = normalized["source"]
         source_allowed = {"provider", "id", "mediaType", "url", "retrievedAt"}
@@ -991,6 +1083,18 @@ def stage_command(args: argparse.Namespace) -> None:
     source = Path(args.input).expanduser().resolve()
     if not source.is_file():
         raise IngestError("Input must be an existing regular file.")
+    extract_chapters = bool(getattr(args, "extract_chapters", False))
+    extracted_chapters: list[dict[str, Any]] = []
+    ignored_chapters = 0
+    if extract_chapters:
+        if args.category != "audiobooks":
+            raise IngestError("--extract-chapters is available only with --category audiobooks.")
+        if source.suffix.lower() != ".m4b":
+            raise IngestError("--extract-chapters requires an input file with the .m4b extension.")
+        limits = load_media_limits()
+        check_input_size(source, limits["MEDIA_MAX_INPUT_BYTES"])
+        ffprobe = require_program("ffprobe")
+        extracted_chapters, ignored_chapters = probe_m4b_chapters(source, ffprobe, limits=limits)
     category_map = {"music": "Musique", "audiobooks": "Podcasts", "comics": "BD"}
     year = validate_year(args.year)
     title = safe_name(args.album if args.category == "music" and args.album else (args.title or source.stem))
@@ -1029,6 +1133,8 @@ def stage_command(args: argparse.Namespace) -> None:
             if value is not None:
                 output_field = {"track_number": "trackNumber", "disc_number": "discNumber", "volume_number": "volumeNumber", "page_count": "pageCount"}.get(field, field)
                 metadata[output_field] = {"text": value} if field == "credits" else value
+        if extracted_chapters:
+            metadata["chapters"] = extracted_chapters
         write_json(metadata_path, metadata)
     except Exception:
         if copied:
@@ -1036,6 +1142,10 @@ def stage_command(args: argparse.Namespace) -> None:
         raise
     finally:
         temporary.unlink(missing_ok=True)
+    if extract_chapters and not extracted_chapters:
+        print("No valid embedded chapters found; metadata.json omits chapters.")
+    if extract_chapters and ignored_chapters:
+        print(f"Warning: ignored {ignored_chapters} invalid or duplicate chapter entries.", file=sys.stderr)
     print(f"Staged {destination}")
 
 
@@ -1075,6 +1185,8 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--credits", help="Additional credits.")
     stage.add_argument("--year", type=int)
     stage.add_argument("--overview", help="Optional user-supplied description.")
+    stage.add_argument("--extract-chapters", action="store_true",
+                       help="Read embedded M4B chapters through resource-limited ffprobe into metadata.json (audiobooks only).")
     stage.set_defaults(run=stage_command)
     return parser
 
