@@ -718,8 +718,20 @@ test('HTML/CSS references resolve locally and do not point to CDNs', () => {
     assert.ok(fs.existsSync(cssPath), `${appName}: CSS exists`);
     const references = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/gi)].map((match) => match[1]);
     assert.ok(references.length, `${appName}: has local asset references`);
+    const generatedPublicAsset = appName === 'peergos-clip-studio'
+      ? 'js/media-limits.generated.js'
+      : null;
+    if (generatedPublicAsset) {
+      assert.equal(
+        references.filter((reference) => reference === generatedPublicAsset).length,
+        1,
+        `${appName}: HTML must reference the expected generated public media config exactly once`,
+      );
+    }
     for (const reference of references) {
       assert.doesNotMatch(reference, /^(?:https?:)?\/\//i, `${appName}: external reference ${reference}`);
+      // This allowlisted file is generated from .env at packaging time and ignored by Git.
+      if (reference === generatedPublicAsset) continue;
       if (reference.startsWith('/')) {
         assert.ok(globalAppRoutes.some((route) => route.href === reference),
           `${appName}: unknown same-origin route ${reference}`);
