@@ -118,17 +118,38 @@ interfaces et ports côté hôte. Les ports dans les conteneurs restent fixes
 service. Les chemins `PEERGOS_DATA_DIR`, `CADDY_DATA_DIR` et
 `CADDY_CONFIG_DIR` sont des chemins hôte relatifs à la racine Compose par
 défaut; les points de montage dans les conteneurs restent fixes.
-Le conteneur Peergos a deux plafonds cgroup configurables :
-`PEERGOS_MEMORY_LIMIT` (défaut `1536m`) et `PEERGOS_CPU_LIMIT` (défaut `2.0`).
-Ils bornent respectivement la mémoire et le temps CPU que Compose peut laisser
-au service. Le réglage JVM utilise `JAVA_TOOL_OPTIONS` (`-Xms128m -Xmx768m
+Le conteneur Peergos a trois plafonds cgroup configurables :
+`PEERGOS_MEMORY_LIMIT` (RAM, défaut `1536m`),
+`PEERGOS_MEMORY_SWAP_LIMIT` (RAM + swap, défaut `2g`) et
+`PEERGOS_CPU_LIMIT` (défaut `2.0`). Compose `memswap_limit` représente le total
+RAM plus swap, tandis que `mem_limit` représente la RAM seule; avec `1536m` de
+RAM et `2g` de total, le conteneur peut utiliser au plus `512m` de swap. Cette
+sémantique est celle de [Docker Compose](https://docs.docker.com/reference/compose-file/container-spec/#memswap_limit)
+et de [Podman `--memory-swap`](https://docs.podman.io/en/stable/markdown/podman-run.1.html#memory-swap-limit).
+Le support du plafond swap rootless requiert cgroups v2; Podman ne prend pas
+cette option en charge en rootless sur cgroups v1. Le poste indique cgroups v2
+avec le gestionnaire systemd, mais l’application effective de la limite n’a
+pas encore été vérifiée sur un conteneur Peergos réel.
+
+Avant tout upload de média volumineux, vérifier depuis le conteneur les limites
+cgroup v2 attendues (`memory.max=1610612736` et
+`memory.swap.max=536870912` avec les valeurs par défaut) :
+
+```sh
+podman exec <conteneur-peergos> sh -c 'cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max'
+```
+
+Si ces fichiers sont absents, indiquent `max` ou diffèrent des plafonds
+configurés, arrêter Peergos et refuser le test média jusqu’à ce que le runtime
+applique les limites. Le réglage JVM utilise `JAVA_TOOL_OPTIONS`
+(`-Xms128m -Xmx768m
 -XX:ActiveProcessorCount=2` par défaut) : le lanceur Java lit cette variable
 automatiquement, tandis que l’image Peergos épinglée ne consomme pas
 `JAVA_OPTS`. Garder `-Xmx` nettement sous `PEERGOS_MEMORY_LIMIT` réserve de la
 mémoire aux allocations natives de la JVM, au chiffrement et aux buffers
 réseau; si la limite hôte est modifiée, ajuster ces deux valeurs ensemble.
 
-Ces limites empêchent le conteneur de consommer sans borne les ressources de
+Ces limites empêchent le conteneur de consommer sans borne RAM et swap de
 l’hôte, mais ne garantissent pas qu’un transfert survive à une pression mémoire
 sur le reste du système. Si le plafond est atteint, la JVM ou le runtime peut
 interrompre le transfert et Peergos peut redémarrer; les données partielles
