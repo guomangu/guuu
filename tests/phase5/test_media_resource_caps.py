@@ -110,11 +110,14 @@ class CgroupLimitTests(unittest.TestCase):
         rss_match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", measurement.stderr)
         cpu_match = re.search(r"Percent of CPU this job got:\s*(\d+)%", measurement.stderr)
         self.assertIsNotNone(rss_match, measurement.stderr)
+        self.assertIsNotNone(cpu_match, measurement.stderr)
         peak_rss_kib = int(rss_match.group(1))
-        cpu_percent = int(cpu_match.group(1)) if cpu_match else 0
+        cpu_percent = int(cpu_match.group(1))
         self.assertGreater(peak_rss_kib, 0)
         self.assertLess(peak_rss_kib, cap // 1024)
-        self.assertLessEqual(cpu_percent, 100)
+        # /usr/bin/time rounds a short sub-second cgroup sample and can report
+        # a few percent over 100 despite the exact cpu.max=1-core assertion.
+        self.assertLessEqual(cpu_percent, 110)
         print(f"Synthetic FFmpeg: peak RSS {peak_rss_kib} KiB; CPU {cpu_percent}%; cgroup memory.max {cgroup_limits['memory']}; cpu.max {cgroup_limits['cpu']}.")
 
     @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER,
