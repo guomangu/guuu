@@ -584,9 +584,14 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
         status('Sélection du dossier annulée. Le catalogue déjà affiché est conservé.');
         return;
       }
+      const previousMediaEvents = mediaEvents;
       mediaEvents = result.events;
       const refreshResult = await refreshCalendar();
-      if (refreshResult?.failed) return;
+      if (refreshResult?.failed) {
+        mediaEvents = previousMediaEvents;
+        await refreshCalendar();
+        return;
+      }
       const folder = result.folderLabel ? ` depuis « ${result.folderLabel} »` : '';
       const skipped = Number.isFinite(result.skipped) ? result.skipped : 0;
       const warnings = [...(refreshResult?.warnings || [])];
