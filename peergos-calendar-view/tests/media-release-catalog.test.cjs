@@ -94,6 +94,31 @@ test('ignore dates invalides, dates non calendaires et titre manquant', async ()
   assert.equal(result.skipped, 5);
 });
 
+test('accepte les bornes calendaires du contrat et refuse les années sans borne sûre', async () => {
+  const { parseMediaReleaseCatalog, expandMediaReleaseEvents } = await parser();
+  const result = parseMediaReleaseCatalog({ items: [
+    item({ id: 'minimum', releaseDate: '0001-01-01' }),
+    item({ id: 'maximum', releaseDate: '9998-12-31' }),
+    item({ id: 'zero-year', releaseDate: '0000-01-01' }),
+    item({ id: 'year-9999', releaseDate: '9999-12-31' }),
+    item({ id: 'leap-day', releaseDate: '2024-02-29' }),
+  ] });
+
+  assert.deepEqual(result.events.map((entry) => entry.start), [
+    '0001-01-01', '9998-12-31', '2024-02-29',
+  ]);
+  assert.deepEqual(result.events.map((entry) => entry.end), [
+    '0001-01-02', '9999-01-01', '2024-03-01',
+  ]);
+  const lastSupportedDay = expandMediaReleaseEvents(
+    [result.events[1]], '9998-12-31', '9999-01-01',
+  );
+  assert.deepEqual(lastSupportedDay.events.map(({ start, end }) => ({ start, end })), [
+    { start: '9998-12-31', end: '9999-01-01' },
+  ], 'the exclusive range end may use the representable sentinel after the last supported date');
+  assert.equal(result.skipped, 2);
+});
+
 test('ignore les types de contenu non pris en charge', async () => {
   const { parseMediaReleaseCatalog } = await parser();
   const result = parseMediaReleaseCatalog({ items: [item({ type: 'music' })] });
