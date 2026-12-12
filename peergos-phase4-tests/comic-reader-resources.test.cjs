@@ -210,6 +210,73 @@ test('failed page inflation reports the error and does not occupy a resource slo
   assertWithinBounds(harness);
 });
 
+test('a failed image decode releases a resident slot and does not retry while the page remains active', async () => {
+  const harness = createHarness({ maxInflight: 1, maxResident: 1 });
+  harness.manager.activate('undecodable-page');
+  harness.manager.activate('next-good-page');
+  await flushPromises();
+  const broken = await harness.resolve('undecodable-page');
+
+  assert.equal(harness.live.size, 1);
+  assert.equal(harness.findRequest('next-good-page'), undefined, 'the resident ceiling queues the next page');
+  assert.equal(harness.manager.fail('undecodable-page'), true);
+  await flushPromises();
+
+  assert.ok(harness.released.includes(broken), 'decode failure releases the object URL immediately');
+  assert.equal(harness.live.has(broken.id), false);
+  assert.ok(harness.findRequest('next-good-page'), 'the queue advances after the failed image frees its slot');
+  const requestsAfterFailure = harness.requests.length;
+  harness.manager.activate('undecodable-page');
+  await flushPromises();
+  assert.equal(harness.requests.length, requestsAfterFailure, 'a visible failed page does not trigger an automatic retry loop');
+
+  await harness.resolve('next-good-page');
+  harness.manager.deactivate('next-good-page');
+  await flushPromises();
+  harness.manager.deactivate('undecodable-page');
+  harness.manager.activate('undecodable-page');
+  await flushPromises();
+  assert.equal(harness.requests.filter((request) => request.key === 'undecodable-page').length, 2,
+    'leaving and re-entering the window permits a deliberate retry');
+  await harness.reject('undecodable-page');
+  harness.manager.deactivate('undecodable-page');
+  harness.manager.dispose();
+  assert.equal(harness.live.size, 0);
+  assertWithinBounds(harness);
+});
+
+test('decode-failure handlers are attached to simple, double, and vertical page images', () => {
+  const source = fs.readFileSync(appPath, 'utf8');
+  const verticalStart = source.indexOf('function renderVertical(');
+  const renderStart = source.indexOf('async function render()', verticalStart);
+  const controlsStart = source.indexOf('function updateControls()', renderStart);
+  const verticalBody = source.slice(verticalStart, renderStart);
+  const pageBody = source.slice(renderStart, controlsStart);
+
+  assert.ok(verticalStart >= 0 && renderStart > verticalStart && controlsStart > renderStart,
+    'render mode boundaries remain available for focused source checks');
+  assert.match(source, /function unreadablePageStatus\(index\)/,
+    'decode failures use one user-facing explanation');
+  assert.match(source, /image corrompue ou format non pris en charge/,
+    'the explanation identifies corrupt or unsupported image data');
+  assert.match(source, /status\(unreadablePageStatus\(index\),\s*['"]error['"]\)/,
+    'decode failures are announced in the accessible status region');
+  assert.match(verticalBody, /addEventListener\(['"]error['"]/,
+    'vertical images handle native decode errors');
+  assert.match(verticalBody, /windowed\.fail\(index\)/,
+    'vertical decode errors release the current resident resource');
+  assert.match(verticalBody, /status\(unreadablePageStatus\(index\),\s*['"]error['"]\)/,
+    'vertical decode errors are announced through the status region');
+  assert.match(pageBody, /addEventListener\(['"]error['"]/,
+    'simple and double page images handle native decode errors');
+  assert.match(pageBody, /addEventListener\(['"]error['"],[\s\S]{0,600}?releaseUrl\(url\)/,
+    'simple/double decode errors revoke the object URL');
+  assert.match(pageBody, /addEventListener\(['"]error['"],[\s\S]{0,600}?image\.remove\(\)/,
+    'simple/double decode errors remove the failed image element');
+  assert.match(pageBody, /status\(unreadablePageStatus\(index\),\s*['"]error['"]\)/,
+    'simple/double decode errors are announced through the status region');
+});
+
 test('unsupported vertical mode falls back to one page and scroll tracking measures only nearby candidates', () => {
   const source = fs.readFileSync(appPath, 'utf8');
   const modeStart = source.indexOf('function changeMode()');
