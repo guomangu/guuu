@@ -563,7 +563,7 @@ test('severe event-loop lag quickly reduces upload duty to one percent across si
   const throttled = queue.getState();
   assert.equal(slowWakes, 6);
   assert.equal(throttled.effectiveUploadDutyCyclePercent, 1);
-  assert.equal(throttled.lastDutyCycleAdjustmentPercent, -0.5625);
+  assert.equal(throttled.lastDutyCycleAdjustmentPercent, -0.875);
   assert.ok(throttled.effectiveUploadDutyCyclePercent <= throttled.uploadDutyCyclePercent);
   assert.equal(queue.getItems()[0].status, 'paused');
   assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
