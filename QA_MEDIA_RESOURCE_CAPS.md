@@ -45,8 +45,8 @@ Couverture ajoutée ou vérifiée :
 - `python3 -B -c 'import yaml; yaml.safe_load(open("docker-compose.yml", encoding="utf-8")); print("docker-compose.yml: YAML parse OK")'` : réussi (PyYAML 6.0.3).
 - Le test Compose Phase 5 valide également les variables JVM/cgroups et leur relation.
 - `docker compose --env-file .env.example config --quiet` n’a pas pu être exécuté : la commande `docker` n’est pas installée dans cet environnement (code 127). Aucun conteneur n’a été lancé.
-- Le builder a généré les deux fichiers `media-limits.generated.js` depuis `.env.example`; `git check-ignore -v` confirme qu’ils sont ignorés. Ils exposent uniquement les plafonds entiers publics : 32 Mio, 64 Mio, 5 Mio, 1000 fichiers et 2 Tio. Aucun secret n’y figure.
-- Le mini-orchestrateur a vérifié sur `main` que `.env` est en mode `600` et ignoré par Git; aucun secret n’a été affiché. Les tests de parsing emploient des `.env` synthétiques.
+- Sur `main`, le mini-orchestrateur a exécuté `python3 -B tools/build_public_media_config.py`; les deux fichiers `media-limits.generated.js` ont donc été produits depuis le `.env` local ignoré. `git check-ignore -v` confirme que les sorties sont ignorées. Elles exposent uniquement les plafonds entiers publics : 32 Mio, 64 Mio, 5 Mio, 1000 fichiers et 2 Tio; aucun secret n’y figure.
+- Le mini-orchestrateur a vérifié que `.env` est en mode `600` et ignoré par Git; aucune valeur secrète n’a été affichée. Les tests du builder utilisent des fichiers `.env` synthétiques et valident les valeurs de `.env.example` séparément.
 
 ## Revue interface
 
