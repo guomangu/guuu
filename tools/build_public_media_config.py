@@ -26,16 +26,18 @@ PUBLIC_LIMITS = {
     "MEDIA_CLIP_TIMEOUT_SECONDS": ("clipTimeoutSeconds", 30, 900),
     # Keep accepting legacy local values up to 5 MiB, but publish at most 1 MiB.
     "MEDIA_UPLOAD_CHUNK_BYTES": ("uploadChunkBytes", 64 * 1024, 5 * MIB),
+    # Accept legacy .env values but clamp browser-visible output to 30%.
     "MEDIA_UPLOAD_DUTY_CYCLE_PERCENT": ("uploadDutyCyclePercent", 1, 50),
     "MEDIA_UPLOAD_MAX_FILES": ("uploadMaxFiles", 1, 1_000),
     "MEDIA_UPLOAD_MAX_BYTES": ("uploadMaxBytes", 1, 2 * 1024**4),
 }
 PUBLIC_DEFAULTS = {
-    # Backward compatibility for existing .env files created before Cycle 32.
-    "MEDIA_UPLOAD_DUTY_CYCLE_PERCENT": 50,
+    # Backward compatibility for old .env files; static output stays capped at 30%.
+    "MEDIA_UPLOAD_DUTY_CYCLE_PERCENT": 30,
 }
 PUBLIC_OUTPUT_MAXIMA = {
     "MEDIA_UPLOAD_CHUNK_BYTES": MIB,
+    "MEDIA_UPLOAD_DUTY_CYCLE_PERCENT": 30,
 }
 KEY_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 INTEGER_PATTERN = re.compile(r"^[0-9]+$")

@@ -405,16 +405,16 @@ socket réseau ou cgroup réel n'est nécessaire pour les tests hermétiques.
 
 Les valeurs de configuration sont des plafonds, pas une réservation fixe. Le
 runner natif échantillonne la capacité idle de l’hôte à au moins cinq secondes
-d’intervalle et cible au plus la moitié de la capacité observée, sans dépasser
-`MEDIA_FFMPEG_CPU_QUOTA_PERCENT`. Il réduit le quota cgroup; à capacité cible
-nulle, le scope est gelé. Une mesure ou vérification cgroup non disponible doit
-échouer fermé. Le changement de charge entre deux échantillons laisse une
-fenêtre de réaction où la valeur observée peut être en retard.
+d’intervalle et cible au plus la part configurée, sans dépasser
+`MEDIA_FFMPEG_CPU_QUOTA_PERCENT`. Le Cycle 34 resserre cette cible et ce plafond
+à 30 % d’un cœur pour FFmpeg natif. Le quota cgroup est réévalué; à cible nulle,
+le scope est gelé. Une mesure ou vérification cgroup non disponible doit échouer
+fermé. La charge peut évoluer entre deux échantillons.
 
 | Source | Licence / limites examinées | Idée retenue |
 |---|---|---|
 | [Documentation officielle Peergos — Uploading a file](https://book.peergos.org/dev/upload.html) | Source déjà documentée au Cycle 12 : Peergos décrit des sections chiffrées jusqu’à 5 Mio; la documentation ne mesure pas l’activité CPU du navigateur. Aucun code n’est repris. | Continuer à transférer les sections en série, mais plafonner les blocs de cette application à 1 Mio pour limiter les données et le travail non annulable par requête. |
-| Contrôleur de la file Media Center | Code interne; pas de dépendance ajoutée. Les retards de timer donnent un signal indirect d’encombrement de l’event loop, mais ne représentent ni l’usage CPU ni la charge globale de l’hôte. | Traiter `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` comme plafond par onglet : le diviser par deux après un retard supérieur à 50 ms, jusqu’à 1 %; ajouter 1 point seulement après 30 s cumulées de sommeil effectivement réactif (réveil retardé de 25 ms ou moins), sans dépasser le plafond configuré de 50 %. |
+| Contrôleur de la file Media Center | Code interne; pas de dépendance ajoutée. Les retards de timer donnent un signal indirect d’encombrement de l’event loop, mais ne représentent ni l’usage CPU ni la charge globale de l’hôte. | Traiter `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` comme plafond par onglet : le diviser par deux après un retard supérieur à 50 ms, jusqu’à 1 %; ajouter 1 point seulement après 30 s cumulées de sommeil effectivement réactif (réveil retardé de 25 ms ou moins), sans dépasser le plafond public de 30 %. |
 | `ingest-media.py` et `tools/run_limited_media_process.py` | Code interne; le quota cgroup natif et la temporisation JavaScript sont des contrôles distincts. Aucune dépendance externe n’est ajoutée. | Adapter le quota natif à l’idle échantillonné, le vérifier avant/après les changements et geler le scope si la cible est zéro. Ne pas traiter le quota comme une limite Chrome ou Peergos. |
 
 Le contrôleur navigateur réduit rapidement le duty cycle après un réveil
@@ -501,3 +501,45 @@ l’attente sans échéance et la régulation de duty cycle. Aucun code externe
 n’est copié et aucune dépendance n’est ajoutée. L’interface Clip Studio reste
 fail-closed et n’appelle pas le CLI; les anciennes validations FFmpeg/WASM ne
 réactivent pas le traitement dans le navigateur.
+
+## Cycle 34 — accès UI au traitement média natif
+
+L’audit ne trouve pas de service de conversion de production auquel l’UI ou le
+navigateur mobile puisse parler. `docker-compose.yml` ne déclare que Peergos et
+Caddy; le `Caddyfile` relaie les requêtes vers Peergos uniquement. Clip Studio
+appelle les routes Peergos same-origin avec les credentials du navigateur, mais
+le CLI `ingest-media.py clip` ne reçoit ni la session ni les grants de ce
+contexte et n’expose aucun endpoint, identifiant de job, état, annulation HTTP
+ou flux de résultat. Le navigateur ne peut pas exécuter directement le CLI de
+l’hôte.
+
+`tools/preview_api.py` est un simulateur isolé, sans authentification ni
+connexion Peergos; CORS à origine exacte filtre certains appels navigateur,
+mais ne prouve pas l’identité du demandeur. Sa route `/save` écrit des fixtures,
+est plafonnée à 64 Mio et refuse les MKV. Elle n’est pas une base sûre pour un
+service de conversion.
+
+Un futur service dédié devrait lier chaque job à une session Peergos validée et
+aux grants autorisés, ajouter un jeton CSRF et vérifier l’origine sans prendre
+CORS pour de l’authentification, streamer l’entrée et la sortie, borner la file
+et le stockage disque, suivre le cgroup par job, permettre l’annulation du scope
+même gelé, nettoyer les temporaires après interruption/redémarrage et renvoyer
+le résultat au navigateur pour sauvegarde avec le grant de l’utilisateur. Les
+octets complets ne doivent pas être conservés dans le heap du service. Le
+runner actuel fournit un cgroup et un verrou natif, mais pas de queue HTTP,
+d’espace disque agrégé ni de callback d’annulation par job.
+
+Le profil `.env.example` fixe maintenant `MEDIA_FFMPEG_CPU_QUOTA_PERCENT` à
+30 et le générateur public borne `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` à 30, y
+compris pour les valeurs héritées du `.env` local. Ce budget d’application ne
+modifie pas `PEERGOS_CPU_LIMIT=2.0` du conteneur Peergos dans `.env.example`;
+ce sont deux ressources et deux frontières différentes. La file navigateur
+reste une approximation de l’event loop par onglet, jamais un quota CPU global.
+
+| Option évaluée | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Ajouter une conversion UI/mobile via service natif authentifié, streaming, queue, quotas disque/RAM/CPU, annulation et retour Peergos | 10 | 10 | 12 | 8,3 | Bloquée : contrats d’identité/grant, stockage et cycle de job absents; conserver Clip UI fail-closed |
+
+Le blocage est un prérequis de sécurité et d’architecture, pas une limite CORS
+à contourner. Aucun service n’est ajouté, aucun accès navigateur ou réseau n’a
+été exercé, et l’UI Clip Studio ne peut pas être réactivée dans ce cycle.
