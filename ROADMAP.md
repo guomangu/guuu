@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-12T08:56:45+01:00_
+_Dernière mise à jour : 2026-12-12T09:06:02+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -52,3 +52,5 @@ _Dernière mise à jour : 2026-12-12T08:56:45+01:00_
   - Le gate live garde MemAvailable >=2 Gio à chaque mesure, limites de swap-in <=64 KiB/s par intervalle et <=1 MiB cumulée; il tolère uniquement les mêmes plafonds faibles pour swap-out, et rejette haut débit/cumul, compteurs invalides/manquants/décroissants. Messages d’échec donnent la mesure et le seuil. QA main : Phase 5 91/91, py_compile et git diff --check PASS; cas synthétiques couvrent seuil exact, +1 page, cumul >1 MiB, débit élevé, MemAvailable basse et données malformées/manquantes/décroissantes. Aucun Peergos, Podman, S3 ou média utilisateur lancé. Dépôt principal et quatre worktrees propres.
 - [x] **Cycle 14 — Label SELinux du volume Peergos** (`DONE` — 2026-12-12T08:56:33+01:00)
   - Le montage `peergos-data` du runner utilise `:rw,Z`, un label SELinux privé adapté au conteneur. Un test one-shot du même image, sans réseau ni secrets, a échoué sans relabel et réussi à créer/supprimer un fichier temporaire avec `:Z`; aucune donnée préexistante n’a été modifiée. Tests main : runner 37/37, Phase5 91/91, py_compile/diff-check PASS. Le quota cgroup effectif reste `cpu.max=100000 100000`; la mesure `/usr/bin/time` peut afficher jusqu’à 110 % pour son échantillonnage, sans changer le quota. Aucun Peergos long-running/S3/média utilisateur lancé dans le jalon.
+- [ ] **Cycle 15 — Plafonds RAM/CPU de l’upload et de la conversion de masse** (`IN_PROGRESS` — 2026-12-12T09:06:02+01:00)
+  - À partir du signalement utilisateur, auditer le trajet complet upload→Peergos/S3 et conversion native/WASM. Établir la cause mesurée des pics, puis renforcer les plafonds et la contre-pression sans perdre la prise en charge de centaines de fichiers; vérifier les échecs propres, la mémoire/CPU et le parcours navigateur.
