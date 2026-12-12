@@ -127,3 +127,24 @@ Le Media Center sait lire les médias depuis un dossier Peergos accordé, mais i
 | Importer des dossiers de centaines de films avec file d’attente séquentielle, progression et reprise récupérable | 10 | 10 | 7 | 14,3 | Priorité explicite utilisateur, avant le backlog Kanban |
 
 Approche à valider : sélectionner un dossier local MKV/MP4, conserver ses chemins relatifs, demander un grant Peergos inscriptible, envoyer les fichiers en ordre stable un par un et garder les données d’upload temporaires bornées à la taille d’un bloc. Les doublons ne seront pas écrasés sans choix explicite. Les essais de développement utilisent uniquement des fixtures synthétiques; l’upload MKV réel et la musique `Legelungo` restent réservés au test final. Le mock de prévisualisation ne sera jamais déclaré équivalent à un stockage Peergos réel.
+
+## Cycle 20 — Chapitres M4B vers le Podcaster
+
+### Audit interne
+
+Le Podcaster affiche déjà les chapitres d'un sidecar `metadata.json`, mais le chemin de préparation `ingest-media.py stage --category audiobooks` copie seulement le fichier et ne récupère pas ses marqueurs intégrés. Le schéma d'ingestion ne déclare pas encore `chapters`. La fonction existe donc à moitié : l'interface sait présenter une liste sûre, mais l'utilisateur doit créer les données à la main. Le cahier des charges §5.5 vise le chapitrage des livres audio.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [Documentation officielle FFmpeg — métadonnées et chapitres](https://ffmpeg.org/ffmpeg-formats.html#Metadata) | Documentation d'un outil système déjà requis pour les opérations vidéo; aucune commande ni code n'est repris. | Utiliser `ffprobe` pour lire les temps et titres de chapitres en JSON, puis produire le sidecar déjà consommé par l'app. Garder les sorties et les processus bornés. |
+| [GPAC MP4Box.js](https://github.com/gpac/mp4box.js/) et son [manifest de licence](https://github.com/gpac/mp4box.js/blob/main/package.json) | Bibliothèque navigateur BSD-3-Clause; son README décrit le parsing progressif, mais pas de contrat d'extraction de chapitres; il avertit que retenir `mdat` garde le contenu média en mémoire. Aucun code/bundle repris. | Ne pas ajouter de parseur MP4 au navigateur : l'outil local FFprobe existe déjà et le Podcaster consomme le sidecar sans charger une copie du livre en RAM. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Ajouter une extraction explicite et bornée des chapitres M4B vers le sidecar déjà lu par le Podcaster | 6 | 9 | 4 | 13,5 | Retenue; meilleur score restant dans `FUNCTIONAL_STATUS.md` |
+
+Approche : opt-in lors du staging d'un audiobook `.m4b`, appel à FFprobe dans le runner de processus déjà plafonné, validation et plafonnement des chapitres, puis écriture atomique dans `metadata.json`. L'app garde le rendu actuel, avec vérification des temps et titres et message clair si aucun chapitre n'existe. Pas de nouvelle dépendance navigateur; le fichier original et Peergos restent hors de portée du traitement. Les fichiers qui ne passent pas par ce staging conservent le comportement documenté de sidecar existant.
