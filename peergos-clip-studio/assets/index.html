@@ -30,11 +30,11 @@
       </details>
     </nav>
 
-  <header class="topbar"><div><p class="eyebrow">PEERGOS · TRAITEMENT LOCAL</p><h1>Clip Studio</h1></div><span class="offline-pill"><i></i> Moteur embarqué</span></header>
+  <header class="topbar"><div><p class="eyebrow">PEERGOS · TRAITEMENT LOCAL</p><h1>Clip Studio</h1></div><span class="offline-pill"><i></i> Conversion suspendue</span></header>
   <main id="main" tabindex="-1">
-    <div id="status" class="status" role="status" aria-live="polite">Sélectionnez une vidéo depuis Peergos ou votre appareil.</div>
+    <div id="status" class="status" role="status" aria-live="polite">Conversion navigateur suspendue pour sécurité. Le traitement natif suit un workflow CLI manuel séparé.</div>
     <section class="panel source-panel">
-      <div><p class="eyebrow">1 · SOURCE</p><h2>Choisir une vidéo</h2><p class="muted">Le fichier et le traitement restent dans ce navigateur. La lecture des formats dépend des codecs intégrés au moteur FFmpeg.</p></div>
+      <div><p class="eyebrow">1 · SOURCE</p><h2>Choisir une vidéo</h2><p class="muted">La sélection reste disponible, mais cette interface ne lance ni ne sauvegarde de conversion.</p></div>
       <div class="source-actions"><button id="drive-picker" class="button primary" type="button">Choisir dans Peergos</button><label class="button secondary" for="local-file">Depuis cet appareil</label><input id="local-file" type="file" accept="video/*,.mkv,.avi,.mov,.webm" hidden></div>
       <p id="source-name" class="source-name">Aucune vidéo sélectionnée</p>
     </section>
@@ -46,11 +46,11 @@
         <label>Sortie<select id="operation"><option value="cut-mp4">Découper en MP4 sans recompression</option><option value="remux-mp4">Remuxer vers MP4</option><option value="audio-mp3">Extraire en MP3</option><option value="audio-aac">Extraire en AAC (M4A)</option></select></label>
         <label>Nom du fichier de sortie<input id="output-name" maxlength="90" value="extrait.mp4"></label>
       </div>
-      <div class="requirements"><strong>Traitement suspendu</strong><span id="clip-resource-limits">La conversion navigateur attend un contrôle CPU adaptatif : FFmpeg WASM s’exécute dans un Worker que la page ne peut ni limiter ni mettre en pause. Utilisez ingest-media.py sous quota CPU adaptatif. Sans Web Locks, aucune tâche média ne démarre.</span></div>
+      <div class="requirements"><strong>Traitement suspendu pour sécurité</strong><span id="clip-resource-limits">La page ne mesure pas le CPU système et ne peut pas limiter ni mettre en pause FFmpeg WASM dans son Worker. Le chemin natif est distinct et manuel : python3 ingest-media.py clip --help. Le fichier choisi ici n’est pas transmis à la commande et son résultat n’est pas sauvegardé dans Peergos.</span></div>
       <div class="progress-wrap"><div id="progress-bar" class="progress-bar"></div></div><p id="progress-text" class="progress-text">Traitement suspendu</p>
       <button id="process" class="button primary process-button" type="button" disabled>Traitement navigateur suspendu</button>
     </section>
-    <section class="panel notes"><h2>À propos</h2><p>La conversion FFmpeg WebAssembly dans le navigateur est suspendue : son Worker ne peut pas être interrompu ou limité par le parent quand le processeur est sous pression. Pour traiter un média, utilisez ingest-media.py sous quota CPU adaptatif.</p><p>La sélection du fichier reste disponible, mais aucune conversion ni sauvegarde depuis Clip Studio ne démarre.</p></section>
+    <section class="panel notes"><h2>À propos</h2><p>La conversion FFmpeg WebAssembly dans le navigateur est suspendue pour sécurité : cette page ne peut ni limiter son CPU au niveau système ni mettre le Worker en pause. Pour le workflow local natif, lancez manuellement <code>python3 ingest-media.py clip --help</code>.</p><p>Ce workflow CLI est séparé : il ne reçoit pas le fichier choisi ici et ne l’enregistre pas automatiquement dans Peergos.</p></section>
   </main>
   <footer>Peergos Clip Studio · Les URLs de traitement pointent uniquement vers les assets locaux et les APIs Peergos documentées.</footer>
     <script src="js/global-nav.js" defer></script>
