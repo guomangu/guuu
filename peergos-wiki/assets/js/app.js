@@ -146,12 +146,25 @@
 
     // This small tokenizer recognizes only complete tokens. An unmatched delimiter
     // therefore remains part of a text node instead of being dropped or interpreted.
-    const tokens = /`([^`\r\n]+)`|\[([^\]\r\n]+)\]\(([^)\r\n]+)\)|\*\*([^*\r\n]+)\*\*|__([^_\r\n]+)__|\*([^*\r\n]+)\*|_([^_\r\n]+)_/g;
+    const tokens = /`([^`\r\n]+)`|\[([^\]\r\n]+)\]\(([^)\r\n]+)\)|\*\*([^*\r\n]+)\*\*|\*([^*\r\n]+)\*/g;
     let cursor = 0;
     let match;
     while ((match = tokens.exec(text))) {
+      if (match[2] !== undefined && match.index > 0 && text[match.index - 1] === '!') {
+        const imageStart = match.index - 1;
+        if (imageStart > cursor) parent.append(document.createTextNode(text.slice(cursor, imageStart)));
+        parent.append(document.createTextNode(`!${match[0]}`));
+        cursor = tokens.lastIndex;
+        continue;
+      }
       if (match.index > cursor) parent.append(document.createTextNode(text.slice(cursor, match.index)));
       const raw = match[0];
+      const formattedText = match[4] === undefined ? match[5] : match[4];
+      if (formattedText !== undefined && (/^\s|\s$/.test(formattedText))) {
+        parent.append(document.createTextNode(raw));
+        cursor = tokens.lastIndex;
+        continue;
+      }
       if (match[1] !== undefined) {
         const code = document.createElement('code'); code.textContent = match[1]; parent.append(code);
       } else if (match[2] !== undefined) {
@@ -162,12 +175,12 @@
           anchor.href = href; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer';
           appendInline(anchor, match[2], depth + 1); parent.append(anchor);
         }
-      } else if (match[4] !== undefined || match[5] !== undefined) {
+      } else if (match[4] !== undefined) {
         const strong = document.createElement('strong');
-        appendInline(strong, match[4] === undefined ? match[5] : match[4], depth + 1); parent.append(strong);
+        appendInline(strong, match[4], depth + 1); parent.append(strong);
       } else {
         const emphasis = document.createElement('em');
-        appendInline(emphasis, match[6] === undefined ? match[7] : match[6], depth + 1); parent.append(emphasis);
+        appendInline(emphasis, match[5], depth + 1); parent.append(emphasis);
       }
       cursor = tokens.lastIndex;
     }
@@ -210,13 +223,15 @@
 
       const heading = line.match(/^(#{1,6})\s+(.+)$/);
       const bullet = line.match(/^\s*[-*+]\s+(.+)$/);
-      const ordered = line.match(/^\s*\d{1,9}[.)]\s+(.+)$/);
+      const ordered = line.match(/^\s*(\d{1,9})[.)]\s+(.+)$/);
       if (bullet || ordered) {
         const nextType = bullet ? 'ul' : 'ol';
         if (!list || listType !== nextType) {
-          list = document.createElement(nextType); previewTarget.append(list); listType = nextType;
+          list = document.createElement(nextType);
+          if (ordered && Number(ordered[1]) !== 1) list.setAttribute('start', String(Number(ordered[1])));
+          previewTarget.append(list); listType = nextType;
         }
-        const item = document.createElement('li'); appendInline(item, (bullet || ordered)[1]); list.append(item); hasContent = true;
+        const item = document.createElement('li'); appendInline(item, bullet ? bullet[1] : ordered[2]); list.append(item); hasContent = true;
         continue;
       }
       list = null; listType = null;
