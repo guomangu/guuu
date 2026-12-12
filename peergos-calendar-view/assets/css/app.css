@@ -2,6 +2,29 @@
 /* A native checkbox remains compact inside the event editor. */
 .all-day-toggle{display:flex!important;align-items:center;gap:9px!important;margin:4px 0!important}.all-day-toggle input{width:auto;margin:0}
 
+/* A native select keeps the named ICS color palette keyboard-accessible. */
+.event-color-field { margin: 12px 0; }
+.event-color-field > label {
+  display: block;
+  margin: 0 0 6px;
+  color: #bfccd1;
+  font-size: .88rem;
+}
+.event-color-field select { min-height: 46px; }
+.event-color-field option { color: #fff; font-weight: 700; }
+.event-color-field option[value="teal"] { background: teal; }
+.event-color-field option[value="navy"] { background: navy; }
+.event-color-field option[value="firebrick"] { background: firebrick; }
+.event-color-field option[value="darkgreen"] { background: darkgreen; }
+.event-color-field option[value="darkmagenta"] { background: darkmagenta; }
+.event-color-field option[value="saddlebrown"] { background: saddlebrown; }
+.field-help {
+  margin: 6px 2px 0;
+  color: var(--muted);
+  font-size: .78rem;
+}
+body[data-theme="light"] .event-color-field > label { color: #33464d; }
+
 /* Shared, accessible navigation for the eight Peergos applications. */
 .global-nav {
   position: sticky;
