@@ -597,9 +597,9 @@ class PeergosResourceGateTests(unittest.TestCase):
             encoding="ascii",
         )
 
-    def make_sleeper(self, deltas, available_kib=None):
+    def make_sleeper(self, deltas, available_kib=None, initial_swap_in=0, initial_swap_out=0):
         available_samples = list(available_kib or [self.MEM_AVAILABLE_KIB] * len(deltas))
-        counters = {"in": 0, "out": 0, "index": 0}
+        counters = {"in": initial_swap_in, "out": initial_swap_out, "index": 0}
 
         def sleeper(duration):
             self.sleep_durations.append(duration)
@@ -629,7 +629,12 @@ class PeergosResourceGateTests(unittest.TestCase):
             initial_swap_in,
             initial_swap_out,
         )
-        sleeper = self.make_sleeper(deltas, available_kib)
+        sleeper = self.make_sleeper(
+            deltas,
+            available_kib,
+            initial_swap_in=initial_swap_in,
+            initial_swap_out=initial_swap_out,
+        )
         with mock.patch.object(runner.os, "sysconf", return_value=self.PAGE_SIZE):
             runner.check_resource_gate(
                 proc_root=self.proc_root,
@@ -663,7 +668,7 @@ class PeergosResourceGateTests(unittest.TestCase):
         # nine exact-rate intervals total 1.125 MiB, with zeros preventing the
         # sustained-input guard from firing first.
         deltas = [(32, 0), (32, 0), (0, 0)] * 4 + [(32, 0)]
-        with self.assertRaisesRegex(runner.RunnerError, "exceeded 1 MiB"):
+        with self.assertRaisesRegex(runner.RunnerError, "Swap-in.*exceeding.*1 MiB"):
             self.run_gate(runner, deltas, samples=len(deltas), interval=2.0)
         self.assertEqual(26.0, sum(self.sleep_durations))
 
@@ -675,10 +680,36 @@ class PeergosResourceGateTests(unittest.TestCase):
         self.assertEqual([2.0] * 5, self.sleep_durations)
         self.assertEqual(10.0, sum(self.sleep_durations))
 
-    def test_any_swap_out_is_rejected_even_with_no_swap_in(self):
+    def test_swap_out_at_per_interval_and_cumulative_limits_is_accepted(self):
         runner = load_runner()
-        with self.assertRaisesRegex(runner.RunnerError, "swap-out"):
-            self.run_gate(runner, [(0, 1), (0, 0), (0, 0), (0, 0), (0, 0)])
+        # 32 pages = 128 KiB over two seconds (exactly 64 KiB/s); eight
+        # intervals total exactly 1 MiB and are allowed at both boundaries.
+        self.run_gate(runner, [(0, 32)] * 8, samples=8)
+        self.assertEqual([2.0] * 8, self.sleep_durations)
+        self.assertEqual(16.0, sum(self.sleep_durations))
+
+    def test_swap_out_rate_above_64_kib_per_second_is_rejected_with_observed_rate(self):
+        runner = load_runner()
+        # 33 pages = 132 KiB in two seconds, or 66 KiB/s.
+        with self.assertRaisesRegex(runner.RunnerError, "66(?:\\.0)? KiB/s") as raised:
+            self.run_gate(runner, [(0, 33), (0, 0), (0, 0), (0, 0), (0, 0)])
+        self.assertIn("swap-out", str(raised.exception).lower())
+        self.assertIn("64 KiB/s", str(raised.exception))
+        self.assertEqual([2.0], self.sleep_durations)
+
+    def test_swap_out_cumulative_total_above_one_mibibyte_is_rejected(self):
+        runner = load_runner()
+        # Each active interval is exactly 64 KiB/s; the ninth interval pushes
+        # the cumulative total above 1 MiB without exceeding the rate cap.
+        deltas = [(0, 32), (0, 32), (0, 0)] * 4 + [(0, 32)]
+        with self.assertRaisesRegex(runner.RunnerError, "(?i)swap-out.*1 MiB"):
+            self.run_gate(runner, deltas, samples=len(deltas), interval=2.0)
+        self.assertEqual(26.0, sum(self.sleep_durations))
+
+    def test_large_swap_out_is_rejected_even_when_swap_in_is_zero(self):
+        runner = load_runner()
+        with self.assertRaisesRegex(runner.RunnerError, "(?i)swap-out"):
+            self.run_gate(runner, [(0, 256), (0, 0), (0, 0), (0, 0), (0, 0)])
         self.assertEqual([2.0], self.sleep_durations)
 
     def test_memavailable_below_two_gib_is_rejected_at_each_sample(self):
@@ -700,13 +731,34 @@ class PeergosResourceGateTests(unittest.TestCase):
 
     def test_decreasing_swap_counters_are_rejected(self):
         runner = load_runner()
-        with self.assertRaisesRegex(runner.RunnerError, "counters decreased"):
-            self.run_gate(
-                runner,
-                [(-1, 0), (0, 0), (0, 0), (0, 0), (0, 0)],
-                initial_swap_in=3,
-            )
-        self.assertEqual([2.0], self.sleep_durations)
+        for deltas, initial_swap_in, initial_swap_out in (
+            ([(-1, 0), (0, 0), (0, 0), (0, 0), (0, 0)], 3, 0),
+            ([(0, -1), (0, 0), (0, 0), (0, 0), (0, 0)], 0, 3),
+        ):
+            with self.subTest(initial_swap_in=initial_swap_in, initial_swap_out=initial_swap_out):
+                self.sleep_durations.clear()
+                with self.assertRaisesRegex(runner.RunnerError, "Host swap counters decreased"):
+                    self.run_gate(
+                        runner,
+                        deltas,
+                        initial_swap_in=initial_swap_in,
+                        initial_swap_out=initial_swap_out,
+                    )
+                self.assertEqual([2.0], self.sleep_durations)
+
+    def test_missing_swap_counter_is_rejected(self):
+        runner = load_runner()
+        self.vmstat.write_text("pswpin 0\n", encoding="ascii")
+        with mock.patch.object(runner.os, "sysconf", return_value=self.PAGE_SIZE):
+            with self.assertRaisesRegex(runner.RunnerError, "Swap activity counters are unavailable"):
+                runner.check_resource_gate(proc_root=self.proc_root, sleeper=lambda _duration: None, samples=1)
+
+    def test_malformed_swap_counter_is_rejected(self):
+        runner = load_runner()
+        self.vmstat.write_text("pswpin not-a-number\npswpout 0\n", encoding="ascii")
+        with mock.patch.object(runner.os, "sysconf", return_value=self.PAGE_SIZE):
+            with self.assertRaisesRegex(runner.RunnerError, "Swap activity counters are invalid"):
+                runner.check_resource_gate(proc_root=self.proc_root, sleeper=lambda _duration: None, samples=1)
 
 
 if __name__ == "__main__":
