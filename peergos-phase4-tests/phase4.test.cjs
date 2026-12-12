@@ -78,6 +78,72 @@ function calendarAppSource() {
   return fs.readFileSync(agendaSourcePath, 'utf8');
 }
 
+const globalAppRoutes = [
+  { appKey: 'media-center', directory: 'peergos-mediacenter', href: '/', label: 'Media Center' },
+  { appKey: 'pdf-studio', directory: 'peergos-pdf-studio', href: '/apps/pdf-studio/', label: 'PDF Studio' },
+  { appKey: 'kanban', directory: 'peergos-kanban', href: '/apps/kanban/', label: 'Kanban' },
+  { appKey: 'clip-studio', directory: 'peergos-clip-studio', href: '/apps/clip-studio/', label: 'Clip Studio' },
+  { appKey: 'calendar-view', directory: 'peergos-calendar-view', href: '/apps/calendar-view/', label: 'Agenda' },
+  { appKey: 'podcaster', directory: 'peergos-podcaster', href: '/apps/podcaster/', label: 'Podcaster' },
+  { appKey: 'comic-reader', directory: 'peergos-comic-reader', href: '/apps/comic-reader/', label: 'Comics & Manga' },
+  { appKey: 'wiki', directory: 'peergos-wiki', href: '/apps/wiki/', label: 'Wiki' },
+];
+
+function htmlTagWithAttribute(html, tagName, attributeName) {
+  const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escapedAttribute = attributeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`<${escapedTag}\\b(?=[^>]*\\b${escapedAttribute}(?:\\s|=|>))[^>]*>`, 'i').exec(html);
+  return match ? match[0] : null;
+}
+
+function globalNavHarness({ historyLength = 1, referrer = '', origin = 'https://preview.guuu.test' } = {}) {
+  const actions = { back: 0, assigned: [], resizeListeners: 0, heightUpdates: [] };
+  const buttonListeners = new Map();
+  const menuListeners = new Map();
+  const button = {
+    addEventListener(type, callback) { buttonListeners.set(type, callback); },
+  };
+  const menu = {
+    addEventListener(type, callback) { menuListeners.set(type, callback); },
+    getBoundingClientRect() { return { height: 56 }; },
+  };
+  const nav = {
+    querySelector(selector) {
+      if (selector === '.global-app-menu') return menu;
+      if (selector === '[data-global-back]') return button;
+      return null;
+    },
+    getBoundingClientRect() { return { height: 48 }; },
+  };
+  const document = {
+    referrer,
+    documentElement: { style: { setProperty(name, value) { actions.heightUpdates.push([name, value]); } } },
+    querySelector(selector) { return selector === '[data-global-nav]' ? nav : null; },
+  };
+  const window = {
+    location: { origin, assign(href) { actions.assigned.push(href); } },
+    history: { length: historyLength, back() { actions.back += 1; } },
+    addEventListener(type) { if (type === 'resize') actions.resizeListeners += 1; },
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(repoRoot, 'peergos-mediacenter/assets/js/global-nav.js'), 'utf8'), {
+    document,
+    window,
+    URL,
+  });
+
+  return {
+    actions,
+    buttonListeners,
+    menuListeners,
+    clickBack() {
+      const callback = buttonListeners.get('click');
+      assert.equal(typeof callback, 'function', 'the native back button has a click handler');
+      callback();
+    },
+  };
+}
+
 const calendarICAL = require(path.join(repoRoot, 'peergos-calendar-view/assets/vendor/ical.min.js')).default;
 
 function calendarRecurrenceApi() {
@@ -233,6 +299,11 @@ test('HTML/CSS references resolve locally and do not point to CDNs', () => {
     assert.ok(references.length, `${appName}: has local asset references`);
     for (const reference of references) {
       assert.doesNotMatch(reference, /^(?:https?:)?\/\//i, `${appName}: external reference ${reference}`);
+      if (reference.startsWith('/')) {
+        assert.ok(globalAppRoutes.some((route) => route.href === reference),
+          `${appName}: unknown same-origin route ${reference}`);
+        continue;
+      }
       if (!reference.startsWith('#') && !reference.startsWith('data:')) {
         assert.ok(fs.existsSync(path.resolve(path.dirname(htmlPath), reference)), `${appName}: missing ${reference}`);
       }
@@ -987,4 +1058,106 @@ test('Clip Studio reports AAC encoder and export failures without claiming compl
   await saveFailure.elements.get('process').dispatch('click');
   assert.match(saveFailure.elements.get('status').textContent, /dialogue de sauvegarde Peergos a répondu HTTP 500/);
   assert.equal(saveFailure.elements.get('progress-text').textContent, 'Échec');
+});
+
+test('all eight interfaces expose the same-origin global app menu and identify the current route', () => {
+  assert.equal(globalAppRoutes.length, 8);
+  const sharedNavigationScripts = [];
+
+  for (const currentApp of globalAppRoutes) {
+    const app = currentApp.directory;
+    const html = read(`${app}/assets/index.html`);
+    const navMatches = [...html.matchAll(/<nav\b[^>]*data-global-nav[^>]*>[\s\S]*?<\/nav>/gi)];
+    assert.equal(navMatches.length, 1, `${app} has exactly one global navigation landmark`);
+    const navMarkup = navMatches[0][0];
+    const navTag = navMarkup.slice(0, navMarkup.indexOf('>') + 1);
+    assert.equal(htmlAttribute(navTag, 'data-app-key'), currentApp.appKey, `${app} identifies its route`);
+    assert.ok(htmlAttribute(navTag, 'aria-label')?.trim(), `${app} names its navigation landmark`);
+
+    const detailsMatches = [...navMarkup.matchAll(/<details\b([^>]*)>([\s\S]*?)<\/details>/gi)];
+    assert.equal(detailsMatches.length, 1, `${app} has one native, reflowable app menu`);
+    assert.match(detailsMatches[0][1], /(?:^|\s)class=["'][^"']*\bglobal-app-menu\b/i);
+    assert.match(detailsMatches[0][2], /<summary\b[^>]*>\s*Applications\s*<\/summary>/i,
+      `${app} exposes a keyboard-operable native menu summary`);
+
+    const links = [...navMarkup.matchAll(/<a\b(?=[^>]*\bdata-app-link=["']([^"']+)["'])[^>]*>([\s\S]*?)<\/a>/gi)]
+      .map((match) => {
+        const tag = match[0].slice(0, match[0].indexOf('>') + 1);
+        return {
+          key: match[1],
+          href: htmlAttribute(tag, 'href'),
+          current: htmlAttribute(tag, 'aria-current'),
+          markup: match[0],
+          label: match[2].replace(/<[^>]*>/g, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim(),
+        };
+      });
+    assert.equal(links.length, globalAppRoutes.length, `${app} exposes each app exactly once`);
+    assert.deepEqual([...new Set(links.map((link) => link.key))].sort(),
+      globalAppRoutes.map((route) => route.appKey).sort(), `${app} app links are unique and complete`);
+    for (const route of globalAppRoutes) {
+      const link = links.find((candidate) => candidate.key === route.appKey);
+      assert.equal(link.href, route.href, `${app} link to ${route.appKey} uses its preview route`);
+      assert.equal(link.label, route.label, `${app} link to ${route.appKey} has a clear visible name`);
+      assert.doesNotMatch(link.markup, /(?:https?:)?\/\//i, `${app} link to ${route.appKey} stays relative`);
+      assert.ok(detailsMatches[0][2].includes(link.markup), `${app} keeps ${route.appKey} inside the details menu`);
+    }
+    assert.equal(links.filter((link) => link.current === 'page').length, 1,
+      `${app} marks exactly one menu link as current`);
+    const activeLink = links.find((link) => link.current === 'page');
+    assert.equal(activeLink.key, currentApp.appKey, `${app} marks the matching menu link current`);
+
+    const currentLabel = navMarkup.match(/<strong\b(?=[^>]*\bdata-current-app\b)(?=[^>]*\baria-current=["']page["'])[^>]*>([\s\S]*?)<\/strong>/i);
+    assert.ok(currentLabel, `${app} has a visible current-app label with aria-current=page`);
+    assert.ok(currentLabel[1].replace(/<[^>]*>/g, ' ').replace(/&amp;/gi, '&').trim().length,
+      `${app} current-app label is not empty`);
+
+    const backTag = htmlTagWithAttribute(navMarkup, 'button', 'data-global-back');
+    assert.ok(backTag, `${app} has a native return button`);
+    assert.equal(htmlAttribute(backTag, 'type'), 'button', `${app} return button does not submit app forms`);
+    assert.ok(htmlAttribute(backTag, 'aria-label')?.trim(), `${app} return button has an accessible name`);
+    const backMarkup = navMarkup.match(/<button\b(?=[^>]*\bdata-global-back\b)[^>]*>[\s\S]*?<\/button>/i)?.[0] || '';
+    assert.ok(backMarkup.replace(/<[^>]*>/g, ' ').trim(), `${app} return button has visible text`);
+
+    const skipLink = html.match(/<a\b(?=[^>]*\bhref=["']#main["'])[^>]*>([\s\S]*?)<\/a>/i);
+    assert.ok(skipLink, `${app} has a keyboard skip link to the main content`);
+    assert.ok(skipLink[1].replace(/<[^>]*>/g, ' ').trim());
+    const mainTag = htmlTagById(html, 'main', 'main');
+    assert.ok(mainTag, `${app} has the skip link's main landmark target`);
+    assert.equal(htmlAttribute(mainTag, 'tabindex'), '-1', `${app} main landmark can receive skip-link focus`);
+
+    const navScript = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']*global-nav\.js)["'][^>]*>/gi)];
+    assert.equal(navScript.length, 1, `${app} loads one local global-navigation controller`);
+    assert.doesNotMatch(navScript[0][1], /(?:https?:)?\/\//i, `${app} loads navigation from a relative path`);
+    sharedNavigationScripts.push(read(`${app}/assets/${navScript[0][1]}`));
+
+    const css = read(`${app}/assets/css/app.css`);
+    assert.match(css, /\.global-nav\s*\{/i, `${app} styles the global navigation`);
+    assert.match(css, /\.global-nav\s*:focus-visible/i, `${app} provides a visible keyboard focus indicator`);
+    assert.match(css, /@media\s*\(max-width:\s*440px\)/i, `${app} has a compact mobile navigation layout`);
+  }
+
+  assert.equal(new Set(sharedNavigationScripts).size, 1, 'all eight interfaces use the same local navigation behavior');
+  assert.doesNotMatch(sharedNavigationScripts[0], /https?:\/\//i, 'navigation code contains no hard-coded origin');
+});
+
+test('global Back uses same-origin history and falls back home for empty, external, or invalid referrers', () => {
+  const sameOrigin = globalNavHarness({
+    historyLength: 2,
+    referrer: 'https://preview.guuu.test/apps/kanban/',
+  });
+  sameOrigin.clickBack();
+  assert.equal(sameOrigin.actions.back, 1, 'same-origin deep-link history is traversed');
+  assert.deepEqual(sameOrigin.actions.assigned, []);
+
+  for (const scenario of [
+    { name: 'empty history', historyLength: 1, referrer: '' },
+    { name: 'zero reported history', historyLength: 0, referrer: '' },
+    { name: 'external referrer', historyLength: 5, referrer: 'https://outside.example/path' },
+    { name: 'malformed referrer', historyLength: 5, referrer: 'not an absolute URL' },
+  ]) {
+    const harness = globalNavHarness(scenario);
+    harness.clickBack();
+    assert.equal(harness.actions.back, 0, `${scenario.name} does not leave the preview origin`);
+    assert.deepEqual(harness.actions.assigned, ['/'], `${scenario.name} returns to Media Center`);
+  }
 });

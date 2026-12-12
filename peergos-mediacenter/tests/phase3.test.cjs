@@ -35,6 +35,13 @@ test('entry point and styles use local assets only', () => {
   const localRefs = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/gi)].map((match) => match[1]);
   for (const ref of localRefs) {
     assert.doesNotMatch(ref, /^(?:https?:)?\/\//i, `external HTML asset reference: ${ref}`);
+    if (ref.startsWith('/')) {
+      assert.ok([
+        '/', '/apps/pdf-studio/', '/apps/kanban/', '/apps/clip-studio/',
+        '/apps/calendar-view/', '/apps/podcaster/', '/apps/comic-reader/', '/apps/wiki/',
+      ].includes(ref), `unknown same-origin app route: ${ref}`);
+      continue;
+    }
     if (!ref.startsWith('#') && !ref.startsWith('data:')) {
       assert.ok(fs.existsSync(path.resolve(path.dirname(htmlPath), ref)), `local asset does not exist: ${ref}`);
     }
