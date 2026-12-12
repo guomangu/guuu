@@ -1103,8 +1103,8 @@
         ? ' Upload et conversion partagent un verrou exclusif Web Locks entre apps et onglets de cette origine dans ce profil; ce verrou ne plafonne pas le RSS du navigateur.'
         : ' Web Locks est indisponible : aucun upload ni traitement média ne démarre afin d’éviter les chevauchements. Utilisez un navigateur compatible avec Web Locks. Aucun plafond RSS du navigateur n’est imposé.';
       const dutyCycleCapPercent = Number.isFinite(queueState.uploadDutyCyclePercent)
-        ? Math.min(50, Math.max(1, queueState.uploadDutyCyclePercent))
-        : 50;
+        ? Math.min(30, Math.max(1, queueState.uploadDutyCyclePercent))
+        : 30;
       const effectiveDutyCyclePercent = Number.isFinite(queueState.effectiveUploadDutyCyclePercent)
         ? Math.min(dutyCycleCapPercent, Math.max(1, queueState.effectiveUploadDutyCyclePercent))
         : dutyCycleCapPercent;
@@ -1117,7 +1117,7 @@
       const adjustmentLabel = dutyAdjustmentPercent === 0
         ? 'aucun ajustement récent'
         : `${dutyAdjustmentPercent > 0 ? '+' : ''}${dutyAdjustmentPercent.toFixed(1)} points au dernier ajustement`;
-      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, un transfert à la fois par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum (plafond 1 Mio). Après chaque bloc confirmé, une pause coopérative vise un temps actif de ${effectiveDutyCyclePercent.toFixed(1)} % au plus (plafond configuré : ${dutyCycleCapPercent} %); ce ratio n’est pas un quota CPU. La régulation observe la durée des requêtes et le retard de réveil des timers (${eventLoopLagMs.toFixed(1)} ms; ${adjustmentLabel}), signal indirect de réactivité JavaScript qui ne mesure pas l’usage CPU global et ne garantit aucun plafond, notamment sur mobile ou quand l’onglet est en arrière-plan. La progression avance seulement après confirmation du bloc. La pause ou l’arrêt attend la fin de la requête en cours puis interrompt l’attente de régulation; la navigation via le menu attend le fichier actif. La progression est actualisée au plus chaque seconde; 100 lignes sont affichées par page. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête; au rechargement, la sélection locale disparaît et aucun offset ne peut être repris automatiquement. Vérifiez tout fichier partiel dans Peergos avant de relancer.${coordination}`;
+      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, un transfert à la fois par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum (plafond 1 Mio). Après chaque bloc confirmé, une pause coopérative vise un temps actif de ${effectiveDutyCyclePercent.toFixed(1)} % au plus (plafond effectif : ${dutyCycleCapPercent} %, maximum absolu : 30 %); ce ratio n’est pas un quota CPU. La régulation observe la durée des requêtes et le retard de réveil des timers (${eventLoopLagMs.toFixed(1)} ms; ${adjustmentLabel}), signal indirect de réactivité JavaScript qui ne mesure pas l’usage CPU global et ne garantit aucun plafond, notamment sur mobile ou quand l’onglet est en arrière-plan. La progression avance seulement après confirmation du bloc. La pause ou l’arrêt attend la fin de la requête en cours puis interrompt l’attente de régulation; la navigation via le menu attend le fichier actif. La progression est actualisée au plus chaque seconde; 100 lignes sont affichées par page. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête; au rechargement, la sélection locale disparaît et aucun offset ne peut être repris automatiquement. Vérifiez tout fichier partiel dans Peergos avant de relancer.${coordination}`;
       if (queueNote.textContent !== note) queueNote.textContent = note;
     }
     if (!items.length) {
