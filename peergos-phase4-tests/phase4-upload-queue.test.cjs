@@ -232,6 +232,27 @@ test('the cumulative upload byte cap rejects only files that would exceed the re
   assert.equal(queue.getState().queuedFiles, 2);
 });
 
+test('public cumulative byte configuration cannot raise the hard two TiB queue ceiling', () => {
+  const { queue } = makeQueue({}, { uploadMaxBytes: 2 * 1024 ** 4 + 1 });
+  assert.equal(queue.getState().maxBytes, 2 * 1024 ** 4);
+});
+
+test('completed uploads release their File reference and queue rendering coalesces progress updates', () => {
+  const queueSource = fs.readFileSync(queuePath, 'utf8');
+  assert.match(queueSource, /item\.status = "done";[\s\S]{0,100}item\.file = null;/,
+    'a completed item no longer retains the browser File object');
+
+  const appSource = read('peergos-mediacenter/assets/js/app.js');
+  const renderScheduler = /function scheduleUploadQueueRender\(\)\s*\{([\s\S]*?)\n  \}/.exec(appSource)?.[1];
+  assert.ok(renderScheduler, 'the upload renderer has a dedicated scheduler');
+  assert.match(renderScheduler, /if \(state\.uploadRenderTimer !== null\) return;/,
+    'updates arriving inside a scheduled window share one render');
+  assert.match(renderScheduler, /window\.setTimeout\([\s\S]*?,\s*250\);/,
+    'bulk progress renders are limited to at most four per second');
+  assert.match(renderScheduler, /state\.uploadRenderTimer = null;\s*renderUploadQueue\(\);/,
+    'the next update can schedule a fresh render after the timer fires');
+});
+
 test('the queue requires an explicit current write grant and accepts temporary grants', async () => {
   const { queue, calls } = makeQueue();
   queue.enqueue([fakeFile('Films/valid.mp4', 2, 'video/mp4')]);
