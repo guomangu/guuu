@@ -285,7 +285,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
   .top-actions { margin-left: 0; }
   .search-box { width: min(46vw,230px); }
   .button-label { display: none; }
-  .button-quiet { width: 38px; padding: 0; }
+  .top-actions .button-quiet { width: 38px; padding: 0; }
   .page-shell { padding: 20px 17px 48px; }
   .hero { min-height: 420px; margin-bottom: 39px; }
   .hero-content { padding: 30px 24px; }
@@ -532,6 +532,10 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 @media (max-width: 600px) {
   .upload-heading { flex-direction: column; }
   .upload-source-grid { grid-template-columns: 1fr; }
+  .upload-source-card .button { width: 100%; min-width: 0; min-height: 44px; padding: 9px 12px; white-space: normal; line-height: 1.25; text-align: center; }
+  .upload-queue-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+  .upload-queue-actions .button { width: 100%; min-width: 0; min-height: 46px; padding: 8px 9px; white-space: normal; line-height: 1.25; text-align: center; overflow-wrap: anywhere; }
+  .upload-queue-actions .button[hidden] { display: none; }
   .upload-item { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 8px; }
   .upload-item-actions { justify-content: flex-start; }
 }
