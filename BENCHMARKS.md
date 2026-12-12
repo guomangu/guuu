@@ -286,3 +286,24 @@ Approche retenue : installer les handlers avant d'affecter `src`, annoncer un me
 Approche retenue : conserver `audioFile` à la racine pour l'album (première piste, compatibilité historique), et ajouter `tracks`, de 1 à 1 000 objets bornés `{audioFile, title, trackNumber?, discNumber?}`. Les commandes de staging successives peuvent ajouter un fichier distinct si le type du sidecar et l'artiste/l'album correspondent. Le scanner associe par nom exact, choisit le titre de piste, expose artiste/album/position; les fichiers qui ne figurent pas dans `tracks` retombent sur leur nom de fichier. Une piste déjà référencée, un dossier d'album incompatible ou un JSON invalide échoue sans toucher aux anciens fichiers ni au sidecar. La mise à jour est locale, séquentielle et atomique; elle n'ajoute ni base de données, ni dépendance, ni appel réseau ou transcodage. Le benchmark beets sert uniquement à confirmer la distinction album/piste; ses composants ne sont pas repris.
 
 Les suites utiliseront de petits fichiers arbitraires synthétiques, sans décodage. La revue BrowserOS est limitée à la racine `https://guuu.fr/` en lecture seule; si elle n'affiche que la connexion Peergos, l'application musicale authentifiée restera explicitement NON EXÉCUTÉE. Aucun morceau de `Legelungo`, donnée Peergos ou stockage distant n'est utilisé dans ce jalon.
+
+## Cycle 27 — Tests reproductibles du Media Center sans configuration générée
+
+### Audit interne
+
+Le test statique P3 contrôlait l'existence de chaque fichier référencé dans le HTML. Il traitait ainsi `media-limits.generated.js`, pourtant ignoré par Git et produit seulement au packaging, comme un fichier source obligatoire. Un worktree fraîchement créé sans `.env` échouait donc avant même d'atteindre les assertions fonctionnelles. Le générateur de limites publiques lit par défaut `.env`; un test qui l'appellerait tel quel pourrait dépendre de secrets ou modifier des assets ignorés.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [Documentation Node.js — test runner](https://nodejs.org/api/test.html) et [licence du projet Node.js](https://github.com/nodejs/node/blob/main/LICENSE) | La documentation présente les hooks de fin de test (`after`) et le projet Node.js est sous licence MIT. Source consultée comme comparaison de pratique seulement. Aucun code, hook ou dépendance Node.js n'est repris. | Isoler chaque test et garantir le nettoyage de ses sorties temporaires. La suite Python utilise `TemporaryDirectory` et écrit hors des assets; elle n'ajoute pas de dépendance. |
+| `tools/build_public_media_config.py`, `peergos-mediacenter/tests/phase3.test.cjs` | Code interne; aucune licence externe en jeu. Le générateur filtre six clés entières publiques; les deux sorties générées sont ignorées par Git. | Tester le générateur avec `.env.example` et des sorties temporaires; faire vérifier au test P3 la référence HTML attendue sans exiger la sortie de packaging. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Rendre P3 et le test du générateur répétables dans un checkout vierge, sans `.env`, artefact ignoré ou changement d'asset | 8 | 9 | 3 | 24 | Retenue |
+
+Approche: conserver l'assertion sur le chemin public attendu dans le HTML, distinguer ce fichier généré des ressources source, et appeler la fonction Python `build` avec `.env.example` et des destinations `TemporaryDirectory`. Les cas couvrent le rendu numérique allowlisté, sa stabilité et le rejet de toute interpolation de valeurs étrangères à la liste blanche. Le nettoyage est lié au cycle de vie du répertoire temporaire; aucune dépendance ni logique de production n'est ajoutée. La génération vers les dossiers d'applications ne reste nécessaire qu'avant la création du paquet lorsque les limites publiques locales changent.
