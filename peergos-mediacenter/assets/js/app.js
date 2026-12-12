@@ -18,7 +18,8 @@
     progressTimer: null,
     uploadQueue: null,
     uploadGrant: null,
-    uploadRenderFrame: null,
+    uploadRenderTimer: null,
+    uploadOrderRevision: null,
     uploadScanPromptVisible: false,
     uploadScanPromptDismissed: false,
     uploadScanRunning: false,
@@ -867,11 +868,16 @@
   }
 
   function renderUploadQueue() {
+    if (state.uploadRenderTimer !== null) {
+      window.clearTimeout(state.uploadRenderTimer);
+      state.uploadRenderTimer = null;
+    }
     const queue = state.uploadQueue;
     if (!queue) return;
     const items = queue.getItems();
     const queueState = queue.getState();
     const list = $('#upload-queue');
+    const reorderRows = state.uploadOrderRevision !== queueState.orderRevision;
     const liveIds = new Set(items.map((item) => item.id));
     const statuses = {
       done: 0,
@@ -890,7 +896,8 @@
     let hasSuccessfulUpload = false;
     let hasQueuedWork = false;
 
-    for (const item of items) {
+    for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+      const item = items[itemIndex];
       statuses[item.status] = (statuses[item.status] || 0) + 1;
       if (item.status !== 'duplicate' && item.status !== 'rejected') {
         totalBytes += item.size;
@@ -904,21 +911,32 @@
         parts = createUploadRow(item);
         uploadRowNodes.set(item.id, parts);
       }
-      parts.row.dataset.state = item.status;
-      parts.path.textContent = item.relativePath || 'Chemin non valide';
-      parts.size.textContent = formatUploadBytes(item.size);
-      parts.status.textContent = uploadStatusLabel(item.status);
-      parts.progress.max = item.size || 1;
-      parts.progress.value = item.size ? Math.min(item.size, item.offset) : (item.status === 'done' ? 1 : 0);
-      parts.progressText.textContent = item.size
+      if (parts.row.dataset.state !== item.status) parts.row.dataset.state = item.status;
+      const pathText = item.relativePath || 'Chemin non valide';
+      if (parts.path.textContent !== pathText) parts.path.textContent = pathText;
+      const sizeText = formatUploadBytes(item.size);
+      if (parts.size.textContent !== sizeText) parts.size.textContent = sizeText;
+      const statusText = uploadStatusLabel(item.status);
+      if (parts.status.textContent !== statusText) parts.status.textContent = statusText;
+      const progressValue = item.size ? Math.min(item.size, item.offset) : (item.status === 'done' ? 1 : 0);
+      if (parts.progress.max !== (item.size || 1)) parts.progress.max = item.size || 1;
+      if (parts.progress.value !== progressValue) parts.progress.value = progressValue;
+      const progressText = item.size
         ? formatUploadBytes(item.offset) + ' / ' + formatUploadBytes(item.size)
         : (item.status === 'done' ? 'Fichier vide envoyé' : '0 o');
-      parts.remove.hidden = item.status !== 'queued' || item.offset !== 0;
-      parts.retry.hidden = !['failed', 'needs-review', 'paused'].includes(item.status);
-      parts.retry.textContent = item.status === 'paused' ? 'Reprendre' : 'Vérifier et réessayer';
-      parts.error.textContent = item.error || '';
-      parts.error.hidden = !item.error;
-      list.appendChild(parts.row);
+      if (parts.progressText.textContent !== progressText) parts.progressText.textContent = progressText;
+      const canRemove = item.status === 'done'
+        || (item.offset === 0 && ['queued', 'rejected', 'duplicate', 'failed'].includes(item.status));
+      if (parts.remove.hidden !== !canRemove) parts.remove.hidden = !canRemove;
+      const removeDisabled = queueState.running && item.status !== 'queued';
+      if (parts.remove.disabled !== removeDisabled) parts.remove.disabled = removeDisabled;
+      const retryHidden = !['failed', 'needs-review', 'paused'].includes(item.status);
+      if (parts.retry.hidden !== retryHidden) parts.retry.hidden = retryHidden;
+      const retryText = item.status === 'paused' ? 'Reprendre' : 'Vérifier et réessayer';
+      if (parts.retry.textContent !== retryText) parts.retry.textContent = retryText;
+      if (parts.error.textContent !== (item.error || '')) parts.error.textContent = item.error || '';
+      if (parts.error.hidden !== !item.error) parts.error.hidden = !item.error;
+      if (reorderRows && list.children[itemIndex] !== parts.row) list.insertBefore(parts.row, list.children[itemIndex] || null);
     }
 
     for (const [id, parts] of uploadRowNodes.entries()) {
@@ -927,6 +945,7 @@
         uploadRowNodes.delete(id);
       }
     }
+    state.uploadOrderRevision = queueState.orderRevision;
 
     const completed = statuses.done;
     const considered = items.filter((item) => item.status !== 'duplicate' && item.status !== 'rejected').length;
@@ -937,6 +956,11 @@
       ? Math.min(totalBytes, transferredBytes)
       : (considered > 0 && completed === considered ? 1 : 0);
     const summary = $('#upload-progress-summary');
+    const queueNote = $('#upload-queue-note');
+    if (queueNote) {
+      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, transferts séquentiels par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum. La pause et l’arrêt attendent la fin du bloc réseau; la navigation via le menu attend le fichier actif. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête, et la sélection locale ne peut pas être reprise après rechargement. Vérifiez tout fichier partiel dans Peergos avant de relancer.`;
+      if (queueNote.textContent !== note) queueNote.textContent = note;
+    }
     if (!items.length) {
       summary.textContent = 'La file est vide.';
     } else if (queueState.running) {
@@ -963,11 +987,11 @@
   }
 
   function scheduleUploadQueueRender() {
-    if (state.uploadRenderFrame !== null) return;
-    state.uploadRenderFrame = window.requestAnimationFrame(() => {
-      state.uploadRenderFrame = null;
+    if (state.uploadRenderTimer !== null) return;
+    state.uploadRenderTimer = window.setTimeout(() => {
+      state.uploadRenderTimer = null;
       renderUploadQueue();
-    });
+    }, 250);
   }
 
   function initializeUploadQueue() {
@@ -1027,23 +1051,29 @@
 
   function handleUploadFolderSelection(event) {
     const input = event.currentTarget;
-    const files = Array.from(input.files || []);
-    input.value = '';
+    const files = input.files || [];
     if (!state.uploadQueue) {
+      input.value = '';
       $('#upload-selection-summary').textContent = 'La file d’import locale n’est pas disponible.';
       return;
     }
     if (!files.length) {
+      input.value = '';
       $('#upload-selection-summary').textContent = 'Aucun fichier sélectionné.';
       return;
     }
     state.uploadScanPromptVisible = false;
     state.uploadScanPromptDismissed = false;
     const added = state.uploadQueue.enqueue(files);
+    input.value = '';
     const accepted = added.filter((item) => item.status === 'queued').length;
     const duplicates = added.filter((item) => item.status === 'duplicate').length;
     const rejected = added.filter((item) => item.status === 'rejected').length;
-    $('#upload-selection-summary').textContent = added.length + ' entrée(s) ajoutée(s) · ' + accepted + ' prête(s), ' + duplicates + ' doublon(s), ' + rejected + ' refusée(s).';
+    const limitInfo = added.limitInfo || {};
+    const limitMessage = [];
+    if (limitInfo.rejectedByByteLimit) limitMessage.push(limitInfo.rejectedByByteLimit + ' fichier(s) refusé(s) car le plafond cumulatif de ' + formatUploadBytes(limitInfo.maxBytes) + ' serait dépassé');
+    if (limitInfo.omittedByFileLimit) limitMessage.push(limitInfo.omittedByFileLimit + ' fichier(s) non ajouté(s), la limite de ' + limitInfo.maxFiles + ' entrées est atteinte');
+    $('#upload-selection-summary').textContent = added.length + ' entrée(s) ajoutée(s) · ' + accepted + ' prête(s), ' + duplicates + ' doublon(s), ' + rejected + ' refusée(s).' + (limitMessage.length ? ' ' + limitMessage.join('. ') + '.' : '');
     renderUploadQueue();
   }
 

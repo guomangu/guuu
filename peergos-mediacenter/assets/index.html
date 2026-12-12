@@ -91,7 +91,7 @@
           </div>
         </div>
         <ol id="upload-queue" class="upload-queue" aria-label="File d’import des médias"></ol>
-        <p class="upload-queue-note">La pause et l’arrêt attendent la fin du bloc réseau en cours. La navigation via ce menu attend la fin du fichier actif. Le retour navigateur, le rechargement et la fermeture affichent une confirmation native; si vous confirmez le départ, le navigateur peut interrompre une requête. La sélection locale disparaît et aucun offset ne peut être restauré automatiquement; vérifiez tout fichier partiel dans Peergos.</p>
+        <p id="upload-queue-note" class="upload-queue-note">Limites de la file configurables. Les fichiers restent sélectionnés en attente, sans lecture intégrale en mémoire; un seul bloc réseau est envoyé à la fois.</p>
       </section>
       <section id="home-view" class="view is-visible" aria-labelledby="page-title">
         <h1 id="page-title" class="sr-only">Votre bibliothèque</h1>
@@ -194,6 +194,7 @@
 
     <script src="js/peergos-client.js" defer></script>
     <script src="js/scanner.js" defer></script>
+    <script src="js/media-limits.generated.js" defer></script>
     <script src="js/upload-queue.js" defer></script>
     <script src="js/app.js" defer></script>
       <script src="js/global-nav.js" defer></script>
