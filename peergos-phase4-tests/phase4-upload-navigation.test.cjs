@@ -250,8 +250,11 @@ test('beforeunload requests only the browser warning and never claims the queue 
 
   assert.equal(event.defaultPrevented, true);
   assert.equal(event.returnValue, '', 'the app requests the native browser warning without promising resumability');
-  const html = read('peergos-mediacenter/assets/index.html');
-  assert.match(html, /sélection locale disparaît/i);
-  assert.match(html, /aucun offset ne peut être restauré automatiquement/i);
-  assert.doesNotMatch(html, /\b(?:reprendra|repartira) automatiquement\b/i);
+  // The upload warning is populated by renderUploadQueue(), not static HTML.
+  const app = read('peergos-mediacenter/assets/js/app.js');
+  assert.match(app, /function renderUploadQueue\(/);
+  assert.match(app, /au rechargement, la sélection locale disparaît/i);
+  assert.match(app, /aucun offset ne peut être repris automatiquement/i);
+  assert.match(app, /queueNote\.textContent\s*=\s*note/);
+  assert.doesNotMatch(app, /\b(?:reprendra|repartira) automatiquement\b/i);
 });
