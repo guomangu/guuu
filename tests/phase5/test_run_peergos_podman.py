@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import importlib.util
 import io
 import subprocess
@@ -77,6 +76,38 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
     def completed(returncode=0, stdout="", stderr=""):
         return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
 
+    def port_values(self, replacements=None):
+        values = {
+            "PEERGOS_WEB_PUBLISHED_HOST": "192.0.2.10",
+            "PEERGOS_WEB_PUBLISHED_PORT": "18888",
+            "PUBLIC_BIND_HOST": "127.0.0.1",
+            "PEERGOS_P2P_PUBLISHED_PORT": "14001",
+        }
+        values.update(replacements or {})
+        return values
+
+    def run_mocked_port_check(self, tcp_output="", udp_output="", values=None, command_runner=None, runner=None):
+        runner = runner or load_runner()
+        calls = []
+
+        if command_runner is None:
+            def fake_command_runner(args, **kwargs):
+                calls.append((list(args), kwargs))
+                if args == ["ss", "-H", "-ltn"]:
+                    return self.completed(stdout=tcp_output)
+                if args == ["ss", "-H", "-lun"]:
+                    return self.completed(stdout=udp_output)
+                self.fail(f"Unexpected command in mocked port check: {args!r}")
+
+            command_runner = fake_command_runner
+
+        def fake_getaddrinfo(host, *_args, **_kwargs):
+            return [(runner.socket.AF_INET, runner.socket.SOCK_STREAM, runner.socket.IPPROTO_TCP, "", (host, 0))]
+
+        with mock.patch.object(runner.socket, "getaddrinfo", side_effect=fake_getaddrinfo):
+            runner._assert_ports_free(values or self.port_values(), command_runner=command_runner)
+        return calls
+
     def test_parse_size_accepts_binary_units_and_rejects_ambiguous_values(self):
         runner = load_runner()
         self.assertEqual(1536 * 1024**2, runner.parse_size("1536m"))
@@ -86,77 +117,60 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(runner.RunnerError):
                 runner.parse_size(value)
 
-    def test_port_check_rejects_an_active_tcp_listener(self):
+    def test_port_check_rejects_an_active_tcp_listener_on_requested_host_and_port(self):
         runner = load_runner()
-        tcp_probe = mock.MagicMock()
-        tcp_probe.__enter__.return_value = tcp_probe
-        tcp_probe.connect_ex.return_value = 0
-        values = {
-            "PEERGOS_WEB_PUBLISHED_HOST": "192.0.2.10",
-            "PEERGOS_WEB_PUBLISHED_PORT": "18888",
-            "PUBLIC_BIND_HOST": "127.0.0.1",
-            "PEERGOS_P2P_PUBLISHED_PORT": "14001",
-        }
+        tcp_output = "LISTEN 0 128 192.0.2.10:18888 0.0.0.0:*\n"
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(tcp_output=tcp_output, runner=runner)
 
-        with (
-            mock.patch.object(runner.socket, "gethostbyname", side_effect=lambda host: host),
-            mock.patch.object(runner.socket, "socket", return_value=tcp_probe) as socket_factory,
-            self.assertRaises(runner.RunnerError),
-        ):
-            runner._assert_ports_free(values)
+    def test_port_check_ignores_time_wait_and_accepts_a_closed_port(self):
+        # TIME_WAIT is not a listener. The `ss -l` query normally omits it;
+        # this synthetic row ensures the parser does not treat it as occupied.
+        tcp_output = "TIME-WAIT 0 0 192.0.2.10:18888 192.0.2.20:40000\n"
+        calls = self.run_mocked_port_check(tcp_output=tcp_output)
+        self.assertEqual(
+            {("ss", "-H", "-ltn"), ("ss", "-H", "-lun")},
+            {tuple(args) for args, _kwargs in calls},
+        )
 
-        socket_factory.assert_called_once_with(runner.socket.AF_INET, runner.socket.SOCK_STREAM)
-        tcp_probe.settimeout.assert_called_once_with(0.5)
-        tcp_probe.connect_ex.assert_called_once_with(("192.0.2.10", 18888))
-
-    def test_port_check_accepts_closed_tcp_port_even_if_prior_connection_is_in_time_wait(self):
+    def test_port_check_rejects_wildcard_listener_for_specific_host_binding(self):
         runner = load_runner()
-        tcp_probes = []
-        for _ in range(2):
-            probe = mock.MagicMock()
-            probe.__enter__.return_value = probe
-            probe.connect_ex.return_value = errno.ECONNREFUSED
-            tcp_probes.append(probe)
-        udp_probe = mock.MagicMock()
-        udp_probe.__enter__.return_value = udp_probe
-        values = {
-            "PEERGOS_WEB_PUBLISHED_HOST": "192.0.2.10",
-            "PEERGOS_WEB_PUBLISHED_PORT": "18888",
-            "PUBLIC_BIND_HOST": "127.0.0.1",
-            "PEERGOS_P2P_PUBLISHED_PORT": "14001",
-        }
+        tcp_output = "LISTEN 0 128 0.0.0.0:18888 0.0.0.0:*\n"
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(tcp_output=tcp_output, runner=runner)
 
-        with (
-            mock.patch.object(runner.socket, "gethostbyname", side_effect=lambda host: host),
-            mock.patch.object(runner.socket, "socket", side_effect=[*tcp_probes, udp_probe]) as socket_factory,
-        ):
-            runner._assert_ports_free(values)
-
-        self.assertEqual(3, socket_factory.call_count)
-        tcp_probes[0].connect_ex.assert_called_once_with(("192.0.2.10", 18888))
-        tcp_probes[1].connect_ex.assert_called_once_with(("127.0.0.1", 14001))
-        udp_probe.bind.assert_called_once_with(("127.0.0.1", 14001))
-
-    def test_port_check_fails_closed_on_ambiguous_tcp_probe_error(self):
+    def test_port_check_rejects_specific_listener_when_requested_binding_is_wildcard(self):
         runner = load_runner()
-        tcp_probe = mock.MagicMock()
-        tcp_probe.__enter__.return_value = tcp_probe
-        tcp_probe.connect_ex.return_value = errno.ETIMEDOUT
-        values = {
-            "PEERGOS_WEB_PUBLISHED_HOST": "192.0.2.10",
-            "PEERGOS_WEB_PUBLISHED_PORT": "18888",
-            "PUBLIC_BIND_HOST": "127.0.0.1",
-            "PEERGOS_P2P_PUBLISHED_PORT": "14001",
-        }
+        values = self.port_values({"PUBLIC_BIND_HOST": "0.0.0.0"})
+        tcp_output = "LISTEN 0 128 198.51.100.20:14001 0.0.0.0:*\n"
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(tcp_output=tcp_output, values=values, runner=runner)
 
-        with (
-            mock.patch.object(runner.socket, "gethostbyname", side_effect=lambda host: host),
-            mock.patch.object(runner.socket, "socket", return_value=tcp_probe),
-            self.assertRaises(runner.RunnerError),
-        ):
-            runner._assert_ports_free(values)
+    def test_port_check_ignores_listener_on_different_specific_address(self):
+        tcp_output = "LISTEN 0 128 198.51.100.20:18888 0.0.0.0:*\n"
+        self.run_mocked_port_check(tcp_output=tcp_output)
 
-        tcp_probe.connect_ex.assert_called_once_with(("192.0.2.10", 18888))
+    def test_port_check_rejects_udp_listener_from_ss_udp_table(self):
+        runner = load_runner()
+        udp_output = "UNCONN 0 0 0.0.0.0:14001 0.0.0.0:*\n"
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(udp_output=udp_output, runner=runner)
+
+    def test_port_check_fails_closed_if_ss_is_missing_or_returns_error(self):
+        runner = load_runner()
+        for failure in (FileNotFoundError("ss missing"), self.completed(returncode=1)):
+            with self.subTest(failure=type(failure).__name__), self.assertRaises(runner.RunnerError):
+                def command_runner(_args, **_kwargs):
+                    if isinstance(failure, BaseException):
+                        raise failure
+                    return failure
+
+                self.run_mocked_port_check(command_runner=command_runner, runner=runner)
+
+    def test_port_check_fails_closed_on_malformed_ss_output(self):
+        runner = load_runner()
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(tcp_output="LISTEN malformed output\n", runner=runner)
 
     def test_run_argv_contains_only_allowlisted_runtime_values_and_resource_caps(self):
         runner = load_runner()
