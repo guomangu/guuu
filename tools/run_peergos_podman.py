@@ -9,6 +9,7 @@ or Podman inspect metadata.
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib.util
 import os
 import re
@@ -411,8 +412,39 @@ def _assert_ports_free(values: Mapping[str, str]) -> None:
     for host, port, socktype in bindings:
         try:
             address = socket.gethostbyname(host)
-            with socket.socket(socket.AF_INET, socktype) as probe:
-                probe.bind((address, port))
+            if socktype == socket.SOCK_DGRAM:
+                # UDP has no connection handshake, so retain the direct bind
+                # probe to detect an existing UDP listener/reservation.
+                with socket.socket(socket.AF_INET, socktype) as probe:
+                    probe.bind((address, port))
+                continue
+
+            # A TCP bind can fail for a recently closed socket in TIME_WAIT,
+            # even though no process is listening. Confirm an actual listener
+            # with a connection attempt instead. A wildcard bind also covers
+            # loopback and the host's resolved local addresses, so probe those
+            # addresses rather than connecting to 0.0.0.0 itself.
+            targets = [address]
+            if address == "0.0.0.0":
+                targets = ["127.0.0.1"]
+                try:
+                    _, _, local_addresses = socket.gethostbyname_ex(socket.gethostname())
+                    targets.extend(local_addresses)
+                except OSError:
+                    # The loopback probe still detects wildcard listeners. If
+                    # a candidate target itself is ambiguous below, fail closed.
+                    pass
+
+            for target in dict.fromkeys(targets):
+                if target == "0.0.0.0":
+                    continue
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.5)
+                    result = probe.connect_ex((target, port))
+                if result == 0:
+                    raise RunnerError("A required Peergos host port is unavailable; refusing to start.")
+                if result != errno.ECONNREFUSED:
+                    raise RunnerError("Could not safely check a required Peergos TCP host port.")
         except OSError:
             raise RunnerError("A required Peergos host port is unavailable; refusing to start.") from None
 
