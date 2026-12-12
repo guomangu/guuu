@@ -349,8 +349,10 @@ def year_from_date(value: Any) -> int | None:
 
 
 def normalized_iso_date(value: Any) -> str | None:
-    """Return a real calendar date in YYYY-MM-DD form, otherwise None."""
+    """Return a bounded real calendar date in YYYY-MM-DD form, otherwise None."""
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return None
+    if value < "0001-01-01" or value > "9998-12-31":
         return None
     try:
         parsed = date.fromisoformat(value)
