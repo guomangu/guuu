@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - cgroup MemoryMax remains authoritative
     resource = None
 
 SECONDARY_ADDRESS_SPACE_LIMIT_BYTES = 4 * 1024**3
-MAX_CPU_QUOTA_PERCENT = 50
+MAX_CPU_QUOTA_PERCENT = 30
 
 
 def _unescape_mount_path(value: str) -> str:

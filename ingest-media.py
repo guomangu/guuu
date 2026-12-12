@@ -44,8 +44,8 @@ PROCESS_TIMEOUT = 60 * 60 * 2
 DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES = 1024 * 1024**2
 MIN_FFMPEG_MEMORY_LIMIT_BYTES = 256 * 1024**2
 MAX_FFMPEG_MEMORY_LIMIT_BYTES = 2 * 1024**3
-DEFAULT_FFMPEG_CPU_QUOTA_PERCENT = 50
-MAX_FFMPEG_CPU_QUOTA_PERCENT = 50
+DEFAULT_FFMPEG_CPU_QUOTA_PERCENT = 30
+MAX_FFMPEG_CPU_QUOTA_PERCENT = 30
 CPU_BUDGET_SAMPLE_INTERVAL_SECONDS = 5.0
 CPU_BUDGET_START_WAIT_SECONDS = 30.0
 CPU_BUDGET_PAUSE_QUOTA_PERCENT = 1
@@ -239,7 +239,7 @@ def available_cpu_count() -> int:
 
 def compute_cpu_quota_percent(idle_fraction: float, available_cpus: int,
                               hard_cap_percent: int = DEFAULT_FFMPEG_CPU_QUOTA_PERCENT) -> int:
-    """Use at most half of sampled free host CPU, capped by the configured ceiling."""
+    """Use at most 30% of sampled free CPU, capped at 30% of one core."""
     if (isinstance(idle_fraction, bool) or not isinstance(idle_fraction, (int, float))
             or not math.isfinite(idle_fraction) or not 0 <= idle_fraction <= 1):
         raise ValueError("idle_fraction must be finite and between zero and one")
@@ -248,7 +248,7 @@ def compute_cpu_quota_percent(idle_fraction: float, available_cpus: int,
     if (isinstance(hard_cap_percent, bool) or not isinstance(hard_cap_percent, int)
             or not 1 <= hard_cap_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT):
         raise ValueError("hard_cap_percent is outside the safe range")
-    return max(0, min(hard_cap_percent, math.floor(idle_fraction * available_cpus * 50)))
+    return max(0, min(hard_cap_percent, math.floor(idle_fraction * available_cpus * 30)))
 
 
 def wait_for_initial_cpu_budget(
