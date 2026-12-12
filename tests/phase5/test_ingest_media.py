@@ -238,6 +238,8 @@ class TmdbTests(unittest.TestCase):
 class FfmpegTests(unittest.TestCase):
     def _run_transcode(self, streams):
         with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "input.mkv"
+            source.write_bytes(b"synthetic-media-fixture")
             output = Path(temporary) / "output.mp4"
             calls = []
 
@@ -249,7 +251,7 @@ class FfmpegTests(unittest.TestCase):
             with mock.patch.object(ingest_media, "probe_media", return_value={"streams": streams}), mock.patch.object(
                 ingest_media, "run_program", side_effect=run
             ):
-                strategy = ingest_media.transcode_video(Path("input.mkv"), output, ffmpeg="ffmpeg", ffprobe="ffprobe")
+                strategy = ingest_media.transcode_video(source, output, ffmpeg="ffmpeg", ffprobe="ffprobe")
             output_bytes = output.read_bytes()
             return strategy, calls, output_bytes
 
@@ -272,7 +274,9 @@ class FfmpegTests(unittest.TestCase):
         ])
         argv = calls[0][0]
         self.assertEqual("copy-video-aac-audio", strategy["strategy"])
-        self.assertEqual(["-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ac", "2"], argv[argv.index("-c:v"):argv.index("-movflags")])
+        output_audio_threads = len(argv) - 1 - argv[::-1].index("-threads:a")
+        self.assertEqual(["-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ac", "2"], argv[argv.index("-c:v"):output_audio_threads])
+        self.assertEqual("1", argv[output_audio_threads + 1])
 
     def test_hevc_and_av1_transcode_to_h264_aac(self):
         for codec in ("hevc", "av1"):
@@ -290,24 +294,28 @@ class FfmpegTests(unittest.TestCase):
 
     def test_unknown_codec_fails_before_invoking_ffmpeg(self):
         with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "input.mkv"
+            source.write_bytes(b"synthetic-media-fixture")
             with mock.patch.object(ingest_media, "probe_media", return_value={"streams": [
                 {"codec_type": "video", "codec_name": "mpeg4"}
             ]}), mock.patch.object(ingest_media, "run_program") as run:
                 with self.assertRaises(ingest_media.IngestError):
-                    ingest_media.transcode_video(Path("input.mkv"), Path(temporary) / "out.mp4", ffmpeg="ffmpeg", ffprobe="ffprobe")
+                    ingest_media.transcode_video(source, Path(temporary) / "out.mp4", ffmpeg="ffmpeg", ffprobe="ffprobe")
                 run.assert_not_called()
 
     def test_failed_transcode_removes_temporary_output(self):
         with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "input.mkv"
+            source.write_bytes(b"synthetic-media-fixture")
             output = Path(temporary) / "out.mp4"
             with mock.patch.object(ingest_media, "probe_media", return_value={"streams": [
                 {"codec_type": "video", "codec_name": "h264"},
                 {"codec_type": "audio", "codec_name": "aac"},
             ]}), mock.patch.object(ingest_media, "run_program", side_effect=ingest_media.IngestError("mock ffmpeg failure")):
                 with self.assertRaises(ingest_media.IngestError):
-                    ingest_media.transcode_video(Path("input.mkv"), output, ffmpeg="ffmpeg", ffprobe="ffprobe")
+                    ingest_media.transcode_video(source, output, ffmpeg="ffmpeg", ffprobe="ffprobe")
             self.assertFalse(output.exists())
-            self.assertEqual([], list(Path(temporary).iterdir()))
+            self.assertEqual([source], list(Path(temporary).iterdir()))
 
     def test_srt_streams_are_exported_as_webvtt_and_other_subtitles_skipped(self):
         with tempfile.TemporaryDirectory() as temporary:

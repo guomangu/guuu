@@ -406,7 +406,13 @@ function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid, allDay =
   ].join('\r\n');
 }
 
-function clipStudioHarness({ ffmpegExitCode = 0, saveStatus = 200, apiBase = 'https://api.guuu.fr/peergos-api/v0' } = {}) {
+function clipStudioHarness({
+  ffmpegExitCode = 0,
+  saveStatus = 200,
+  apiBase = 'https://api.guuu.fr/peergos-api/v0',
+  mediaLimits = {},
+  resultBytes = [0x4d, 0x34, 0x41],
+} = {}) {
   const appRoot = path.join(repoRoot, 'peergos-clip-studio');
   const source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
   const ids = ['status', 'drive-picker', 'local-file', 'source-name', 'start-time', 'end-time',
@@ -437,14 +443,18 @@ function clipStudioHarness({ ffmpegExitCode = 0, saveStatus = 200, apiBase = 'ht
       this.execCalls = [];
       this.writes = [];
       this.reads = [];
+      this.deletedFiles = [];
+      this.listeners = new Map();
+      this.terminated = false;
       ffmpegInstances.push(this);
     }
-    on() {}
+    on(name, callback) { this.listeners.set(name, callback); }
     async load() {}
     async writeFile(name, bytes) { this.writes.push({ name, bytes: Array.from(bytes) }); }
     async exec(args) { this.execCalls.push([...args]); return ffmpegExitCode; }
-    async readFile(name) { this.reads.push(name); return Uint8Array.from([0x4d, 0x34, 0x41]); }
-    async deleteFile() {}
+    async readFile(name) { this.reads.push(name); return Uint8Array.from(resultBytes); }
+    async deleteFile(name) { this.deletedFiles.push(name); }
+    terminate() { this.terminated = true; }
   }
 
   const requests = [];
@@ -462,6 +472,7 @@ function clipStudioHarness({ ffmpegExitCode = 0, saveStatus = 200, apiBase = 'ht
   const window = {
     location: { search: '' },
     PEERGOS_API_BASE: apiBase,
+    PEERGOS_MEDIA_LIMITS: mediaLimits,
     FFmpegWASM: { FFmpeg: FFmpegStub },
   };
   vm.runInNewContext(source, {
@@ -474,10 +485,20 @@ function clipStudioHarness({ ffmpegExitCode = 0, saveStatus = 200, apiBase = 'ht
     elements,
     ffmpegInstances,
     requests,
-    async selectSyntheticSource(name = 'synthetic-short.mp4') {
+    async selectSyntheticSource(name = 'synthetic-short.mp4', size = 1024) {
       const input = elements.get('local-file');
-      input.files = [{ name, size: 1024, arrayBuffer: async () => Uint8Array.from([0, 1, 2, 3]).buffer }];
+      const file = {
+        name,
+        size,
+        arrayBufferCalls: 0,
+        async arrayBuffer() {
+          this.arrayBufferCalls += 1;
+          return Uint8Array.from([0, 1, 2, 3]).buffer;
+        },
+      };
+      input.files = [file];
       await input.dispatch('change');
+      return file;
     },
   };
 }
@@ -1450,13 +1471,16 @@ test('Clip Studio builds an audio-only AAC M4A command and sends the M4A to the 
   await harness.elements.get('process').dispatch('click');
 
   assert.deepEqual(harness.ffmpegInstances[0].execCalls, [[
-    '-i', 'source.mp4', '-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', 'episode.m4a',
+    '-i', 'source.mp4', '-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-fs', '67108864', 'episode.m4a',
   ]]);
   assert.equal(harness.requests.length, 1);
   assert.equal(harness.requests[0].url, 'https://api.guuu.fr/peergos-api/v0/save/episode.m4a');
   assert.equal(harness.requests[0].options.method, 'POST');
-  assert.equal(harness.requests[0].options.body.type, 'audio/mp4');
+  assert.equal(harness.requests[0].options.headers['Content-Type'], 'audio/mp4');
+  assert.ok(harness.requests[0].options.body instanceof Uint8Array, 'the output bytes are sent without wrapping them in an extra Blob');
   assert.match(harness.elements.get('status').textContent, /Export terminé/);
+  assert.deepEqual(harness.ffmpegInstances[0].deletedFiles, ['source.mp4', 'episode.m4a']);
+  assert.equal(harness.ffmpegInstances[0].terminated, true, 'the FFmpeg worker is terminated after export');
 });
 
 test('Clip Studio keeps MP3 extraction and MP4 cut/remux argument contracts', async () => {
@@ -1468,9 +1492,10 @@ test('Clip Studio keeps MP3 extraction and MP4 cut/remux argument contracts', as
   assert.equal(mp3.elements.get('output-name').value, 'episode.mp3');
   await mp3.elements.get('process').dispatch('click');
   assert.deepEqual(mp3.ffmpegInstances[0].execCalls, [[
-    '-i', 'source.mp4', '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', 'episode.mp3',
+    '-i', 'source.mp4', '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-fs', '67108864', 'episode.mp3',
   ]]);
-  assert.equal(mp3.requests[0].options.body.type, 'audio/mpeg');
+  assert.equal(mp3.requests[0].options.headers['Content-Type'], 'audio/mpeg');
+  assert.ok(mp3.requests[0].options.body instanceof Uint8Array, 'the MP3 bytes are sent without an extra Blob copy');
 
   const cut = clipStudioHarness();
   await cut.selectSyntheticSource();
@@ -1478,7 +1503,7 @@ test('Clip Studio keeps MP3 extraction and MP4 cut/remux argument contracts', as
   cut.elements.get('end-time').value = '4';
   await cut.elements.get('process').dispatch('click');
   assert.deepEqual(cut.ffmpegInstances[0].execCalls, [[
-    '-ss', '1.5', '-i', 'source.mp4', '-t', '2.5', '-c', 'copy', '-movflags', '+faststart', 'extrait.mp4',
+    '-ss', '1.5', '-i', 'source.mp4', '-t', '2.5', '-c', 'copy', '-movflags', '+faststart', '-fs', '67108864', 'extrait.mp4',
   ]]);
 
   const remux = clipStudioHarness();
@@ -1487,7 +1512,7 @@ test('Clip Studio keeps MP3 extraction and MP4 cut/remux argument contracts', as
   remux.elements.get('operation').dispatch('change');
   await remux.elements.get('process').dispatch('click');
   assert.deepEqual(remux.ffmpegInstances[0].execCalls, [[
-    '-i', 'source.mp4', '-c', 'copy', '-movflags', '+faststart', 'extrait.mp4',
+    '-i', 'source.mp4', '-c', 'copy', '-movflags', '+faststart', '-fs', '67108864', 'extrait.mp4',
   ]]);
 });
 
@@ -1508,6 +1533,53 @@ test('Clip Studio rejects invalid ranges and output names before starting FFmpeg
   await name.elements.get('process').dispatch('click');
   assert.equal(name.ffmpegInstances.length, 0);
   assert.match(name.elements.get('status').textContent, /nom de sortie simple/);
+});
+
+test('Clip Studio rejects oversized local inputs before reading or starting FFmpeg', async () => {
+  const defaultCap = clipStudioHarness();
+  const tooLarge = await defaultCap.selectSyntheticSource('oversized.mkv', 32 * 1024 * 1024 + 1);
+  assert.equal(tooLarge.arrayBufferCalls, 0, 'a rejected File is not loaded into an ArrayBuffer');
+  assert.equal(defaultCap.ffmpegInstances.length, 0, 'the WASM worker is not initialized for an oversized input');
+  assert.equal(defaultCap.elements.get('process').disabled, true, 'the rejected input is cleared');
+  assert.match(defaultCap.elements.get('status').textContent, /32 MiB/);
+
+  const configuredLowerCap = clipStudioHarness({ mediaLimits: { clipInputMaxBytes: 1024 } });
+  const lowerRejected = await configuredLowerCap.selectSyntheticSource('over-configured-limit.mp4', 1025);
+  assert.equal(lowerRejected.arrayBufferCalls, 0);
+  assert.equal(configuredLowerCap.ffmpegInstances.length, 0);
+
+  const attemptedRaise = clipStudioHarness({ mediaLimits: { clipInputMaxBytes: 64 * 1024 * 1024 } });
+  const hardCapRejected = await attemptedRaise.selectSyntheticSource('over-hard-limit.mp4', 32 * 1024 * 1024 + 1);
+  assert.equal(hardCapRejected.arrayBufferCalls, 0, 'public configuration cannot raise the hard 32 MiB ceiling');
+  assert.equal(attemptedRaise.ffmpegInstances.length, 0);
+});
+
+test('Clip Studio enforces output size and frees the WASM worker and files on failure', async () => {
+  const outputLimit = 1024 * 1024;
+  const overLimitBytes = new Uint8Array(outputLimit + 1);
+  const harness = clipStudioHarness({
+    mediaLimits: { clipOutputMaxBytes: outputLimit },
+    resultBytes: overLimitBytes,
+  });
+  await harness.selectSyntheticSource();
+  await harness.elements.get('process').dispatch('click');
+
+  assert.deepEqual(harness.ffmpegInstances[0].execCalls, [[
+    '-i', 'source.mp4', '-c', 'copy', '-movflags', '+faststart', '-fs', String(outputLimit), 'extrait.mp4',
+  ]]);
+  assert.equal(harness.ffmpegInstances[0].reads.length, 1);
+  assert.equal(harness.requests.length, 0, 'an output above the configured limit is never sent to Peergos');
+  assert.match(harness.elements.get('status').textContent, /1 MiB/);
+  assert.equal(harness.elements.get('progress-text').textContent, 'Échec');
+  assert.deepEqual(harness.ffmpegInstances[0].deletedFiles, ['source.mp4', 'extrait.mp4']);
+  assert.equal(harness.ffmpegInstances[0].terminated, true, 'the worker is terminated after an over-limit output');
+
+  const attemptedRaise = clipStudioHarness({ mediaLimits: { clipOutputMaxBytes: 128 * 1024 * 1024 } });
+  await attemptedRaise.selectSyntheticSource();
+  await attemptedRaise.elements.get('process').dispatch('click');
+  assert.equal(attemptedRaise.ffmpegInstances[0].execCalls[0].at(-2), '67108864',
+    'a public config value cannot raise the hard 64 MiB output ceiling');
+  assert.equal(attemptedRaise.requests.length, 1, 'a small result below the hard limit still exports normally');
 });
 
 test('Clip Studio rejects a manually selected output extension that does not match the operation', async () => {

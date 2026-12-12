@@ -13,9 +13,9 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
-function loadQueueFactory() {
+function loadQueueFactory(mediaLimits = {}) {
   const source = fs.readFileSync(queuePath, 'utf8');
-  const window = {};
+  const window = { PEERGOS_MEDIA_LIMITS: mediaLimits };
   vm.runInNewContext(source, {
     window,
     Blob,
@@ -87,15 +87,14 @@ function queueOptions(overrides = {}) {
         calls.push({ url, method: request.method ?? 'GET', bodySize, headers: request.headers ?? {} });
         return okResponse(request.method === 'PATCH' ? 204 : 201);
       },
-      chunkSize: MAX_CHUNK,
       ...overrides,
     },
   };
 }
 
-function makeQueue(overrides = {}) {
+function makeQueue(overrides = {}, mediaLimits = {}) {
   const { calls, options } = queueOptions(overrides);
-  return { calls, queue: loadQueueFactory()(options) };
+  return { calls, queue: loadQueueFactory(mediaLimits)(options) };
 }
 
 test('Media Center presents the folder uploader without changing the existing explicit library scan', () => {
@@ -180,6 +179,57 @@ test('large videos are sent through Blob slices no larger than five MiB', async 
   assert.deepEqual(calls.map((call) => call.method), ['PUT', 'PATCH', 'PATCH']);
   assert.ok(calls.every((call) => call.bodySize <= MAX_CHUNK));
   assert.equal(calls.reduce((total, call) => total + call.bodySize, 0), file.size);
+});
+
+test('public chunk configuration can lower transfers but never raise the hard five MiB ceiling', async () => {
+  const lowered = makeQueue({}, { uploadChunkBytes: 1024 });
+  assert.equal(lowered.queue.getState().chunkSize, 1024);
+  const smallFile = fakeFile('Films/lowered.mkv', 2049, 'video/x-matroska');
+  await lowered.queue.enqueue([smallFile]);
+  await lowered.queue.start(testGrant());
+  assert.deepEqual(smallFile.slices.map((part) => part.size), [1024, 1024, 1]);
+
+  const attemptedRaise = makeQueue({}, { uploadChunkBytes: MAX_CHUNK * 2 });
+  assert.equal(attemptedRaise.queue.getState().chunkSize, MAX_CHUNK);
+  const largeFile = fakeFile('Films/hard-cap.mp4', MAX_CHUNK + 1, 'video/mp4');
+  await attemptedRaise.queue.enqueue([largeFile]);
+  await attemptedRaise.queue.start(testGrant());
+  assert.deepEqual(largeFile.slices.map((part) => part.size), [MAX_CHUNK, 1]);
+});
+
+test('the queue accepts hundreds of File references without reading their content and caps entries at 1000', () => {
+  const { queue } = makeQueue({}, { uploadMaxFiles: 5000 });
+  const files = Array.from({ length: 1002 }, (_value, index) => {
+    const file = fakeFile(`Films/Bulk/film-${String(index).padStart(4, '0')}.mkv`, 1, 'video/x-matroska');
+    file.arrayBuffer = () => { throw new Error('bulk enqueue must not read complete File contents'); };
+    return file;
+  });
+
+  const added = queue.enqueue(files);
+  assert.equal(added.length, 1000);
+  assert.equal(added.limitInfo.omittedByFileLimit, 2);
+  assert.equal(queue.getItems().length, 1000, 'entries and corresponding DOM rows remain bounded');
+  assert.equal(queue.getState().queuedFiles, 1000);
+  assert.equal(queue.getState().queuedBytes, 1000);
+});
+
+test('the cumulative upload byte cap rejects only files that would exceed the remaining allowance', () => {
+  const { queue } = makeQueue({}, { uploadMaxBytes: 16 });
+  const files = [
+    fakeFile('Films/first.mkv', 10, 'video/x-matroska'),
+    fakeFile('Films/too-large.mp4', 7, 'video/mp4'),
+    fakeFile('Films/last.mp4', 6, 'video/mp4'),
+  ];
+  for (const file of files) file.arrayBuffer = () => { throw new Error('queue limits must be checked without reading File contents'); };
+
+  const added = queue.enqueue(files);
+  const statuses = new Map(added.map((item) => [item.relativePath, item.status]));
+  assert.equal(statuses.get('first.mkv'), 'queued');
+  assert.equal(statuses.get('too-large.mp4'), 'rejected');
+  assert.equal(statuses.get('last.mp4'), 'queued');
+  assert.equal(added.limitInfo.rejectedByByteLimit, 1);
+  assert.equal(queue.getState().queuedBytes, 16);
+  assert.equal(queue.getState().queuedFiles, 2);
 });
 
 test('the queue requires an explicit current write grant and accepts temporary grants', async () => {
