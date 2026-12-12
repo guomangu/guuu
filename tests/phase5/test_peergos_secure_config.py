@@ -207,8 +207,8 @@ class PeergosComposeSecureConfigTests(unittest.TestCase):
         normalized = []
         for volume in volumes:
             if isinstance(volume, str):
-                source, separator, target = volume.partition(":")
-                self.assertTrue(separator)
+                self.assertIn(":", volume)
+                source, target = volume.rsplit(":", 1)
                 normalized.append((source, target))
             else:
                 normalized.append((volume.get("source"), volume.get("target")))
