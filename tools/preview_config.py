@@ -21,6 +21,9 @@ DEFAULTS: dict[str, str] = {
     "PREVIEW_API_ORIGIN": "https://api.guuu.fr",
     "PREVIEW_API_BASE_PATH": "/peergos-api/v0",
     "PREVIEW_API_STATE_DIR": "",
+    # The disposable upload endpoint is disabled unless explicitly enabled for
+    # a synthetic UI/API test. It is never required by a real Peergos app.
+    "PREVIEW_UPLOAD_TEST_ENABLED": "false",
 }
 ALLOWED_KEYS = frozenset(DEFAULTS)
 
@@ -38,6 +41,11 @@ def _validate(key: str, value: str) -> str:
         if not re.fullmatch(r"\d{1,5}", value) or not 0 <= int(value) <= 65535:
             raise ValueError(f"invalid port in {key}")
         return str(int(value))
+    if key == "PREVIEW_UPLOAD_TEST_ENABLED":
+        lowered = value.lower()
+        if lowered not in {"true", "false"}:
+            raise ValueError("PREVIEW_UPLOAD_TEST_ENABLED must be true or false")
+        return lowered
     if key.endswith("_HOST"):
         if not re.fullmatch(r"[A-Za-z0-9.:-]+", value):
             raise ValueError(f"invalid host in {key}")
