@@ -56,14 +56,35 @@ Les suites ciblées et simulées passent :
 - tests Python de configuration et quota : **8/8**;
 - tests natifs adaptatifs : **9/9**.
 
-Ces comptes couvrent les mocks, les limites et transitions synthétiques; ils ne
-valident ni un quota cgroup réellement appliqué, ni une conversion, ni le
-partage CPU sur l’hôte. L’exécution Clip Studio WASM reste suspendue fail-closed
-et ne fait pas partie des tests autorisés pour ce cycle.
+La suspension Clip Studio est vérifiée par cette commande exacte :
+
+```sh
+node --test --test-name-pattern='Clip Studio disables browser processing|Clip Studio handler fails closed|Clip Studio rejects oversized local inputs' peergos-phase4-tests/phase4.test.cjs
+```
+
+Résultat : **3/3 PASS**. Le bouton reste désactivé; un appel direct au handler
+échoue avant la création du worker/WASM; les assertions couvrent aussi la
+lecture `ArrayBuffer` et les chemins fetch/save synthétiques. Aucun WASM réel
+n’est exécuté.
+
+`node --check` passe pour `peergos-clip-studio/assets/js/app.js`,
+`peergos-phase4-tests/phase4.test.cjs`, `peergos-mediacenter/assets/js/app.js`,
+`peergos-mediacenter/assets/js/upload-queue.js` et
+`peergos-mediacenter/tests/phase3.test.cjs`. `git diff --check` passe.
+
+Ces suites couvrent des mocks et transitions synthétiques; elles ne valident ni
+un quota cgroup réellement appliqué, ni une conversion, ni le partage CPU sur
+l’hôte. Le jalon Cycle 32 peut être marqué **DONE** après intégration du gate
+fail-closed Clip Studio. Le Cycle 33 reste très prioritaire : concevoir et
+prouver un vrai budget CPU/mémoire adaptatif, interrompable et testable avant
+toute réactivation des conversions WASM.
 
 La revue BrowserOS est **NON EXÉCUTÉE** par instruction de l’utilisateur; le
-navigateur avait été fermé. Aucun BrowserOS, Chrome, Peergos, service, réseau,
-`.env` local, clé S3, asset généré ignoré, média, conversion, FFmpeg/ffprobe,
-mutation cgroup ou Podman n’a été utilisé. L’unique accès système read-only est
-la sonde décrite ci-dessus. Les validations CPU réelles demeurent hors du scope
-en raison de la pression mémoire signalée sur l’hôte.
+navigateur avait été fermé. Aucun BrowserOS, Chrome, service, média, conversion,
+API, bucket, Peergos réel, réseau, `.env` local, clé S3 ou asset généré ignoré
+n’a été consulté/utilisé. Aucun FFmpeg/ffprobe réel, `systemd-run`, Podman ou
+quota cgroup n’a été lancé/modifié. L’unique accès système read-only est la
+sonde décrite ci-dessus (`shutil.which`, lecture du contrôleur cgroup, et
+`systemctl --user show-environment`); aucun service n’a démarré. Les validations
+CPU réelles restent hors scope en raison de la pression mémoire signalée sur
+l’hôte.
