@@ -153,7 +153,9 @@ test('100 synthetic files are queued in stable relative-path order and only one 
   });
   const queued = queue.enqueue(files);
   assert.equal(queued.length, 100);
-  assert.deepEqual(queued.map((entry) => entry.relativePath), [...queued.map((entry) => entry.relativePath)].sort());
+  const queueView = queue.getItems();
+  const queuePaths = Array.from(queueView, (entry) => entry.relativePath);
+  assert.deepEqual(queuePaths, [...queuePaths].sort());
 
   const run = queue.start(testGrant());
   await firstStarted;
@@ -283,6 +285,7 @@ test('default retry compares only the last confirmed range and never resends an 
   let remoteBytes = new Uint8Array();
   const methods = [];
   const { queue } = makeQueue({
+    rangeProbe: null,
     fetchImpl: async (_url, request = {}) => {
       methods.push({ method: request.method, range: request.headers?.Range });
       if (request.method === 'PUT') {
@@ -308,7 +311,7 @@ test('default retry compares only the last confirmed range and never resends an 
   const [entry] = queue.enqueue([file]);
   await queue.start(testGrant());
   assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'needs-review');
-  assert.equal(await queue.retry(entry.id), true);
+  assert.equal(await queue.retry(entry.id), true, JSON.stringify(queue.getItems()));
 
   assert.deepEqual(methods, [
     { method: 'PUT', range: undefined },
