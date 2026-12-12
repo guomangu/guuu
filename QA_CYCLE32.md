@@ -8,6 +8,12 @@ onglet à 50 % au plus. `MEDIA_FFMPEG_CPU_QUOTA_PERCENT=50` borne le processus
 natif; le contrôleur calcule une cible au plus égale à la moitié de la capacité
 idle observée sur l’hôte, sans dépasser ce plafond configuré.
 
+L’exécution FFmpeg WASM de Clip Studio est suspendue fail-closed jusqu’au
+Cycle 33. Les limites 32/64 Mio et le timeout ne plafonnent ni CPU ni mémoire
+totale du navigateur, et `ffmpeg.exec` ne peut pas être throttlé ou mis en pause
+au milieu de son exécution synchrone dans le worker. Pour les conversions
+locales, le chemin actuel est `ingest-media.py` avec quota natif adaptatif.
+
 ## Contrôleurs et limites
 
 - **Navigateur / Media Center :** l’adaptation est par onglet et emploie le
@@ -27,8 +33,8 @@ idle observée sur l’hôte, sans dépasser ce plafond configuré.
 - **Limites externes :** le téléverseur natif intégré de Peergos s’exécute dans
   le Chrome utilisateur et n’utilise ni la file Media Center ni le cgroup du
   CLI. Les valeurs `.env` du projet ne peuvent pas le plafonner. Clip Studio
-  FFmpeg WASM reste côté navigateur sans quota OS; les limites de taille et de
-  durée sont seulement applicatives.
+  WASM reste suspendu; son ancienne configuration de taille et de durée ne
+  serait pas une limite CPU ou mémoire totale.
 
 ## Sonde hôte déclenchée par erreur
 
@@ -42,17 +48,18 @@ d’intégration qui exigent ces prérequis sont désormais isolées/exclues des
 tests synthétiques ciblés. Aucune valeur de l’environnement du gestionnaire
 n’est reproduite dans ce rapport.
 
-## Vérifications
+## Vérifications sur main
 
-Résultats précis à renseigner par le mini-orchestrateur après les tests mock
-légers et la fusion — **EN ATTENTE** :
+Les suites ciblées et simulées passent :
 
-- tests navigateur : retard de timer, baisse de moitié, remontée après 20
-  observations, plafond 50 %, temporisation/pause/reprise et progression;
-- tests natifs synthétiques : calcul à partir de l’idle, rééchantillonnage,
-  quota borné, cible zéro/freeze et vérification fail-closed;
-- tests de configuration publique : limites, défaut legacy et bornage du bloc;
-- syntaxe et `git diff --check`.
+- tests Node de la file d’upload : **6/6**;
+- tests Python de configuration et quota : **8/8**;
+- tests natifs adaptatifs : **9/9**.
+
+Ces comptes couvrent les mocks, les limites et transitions synthétiques; ils ne
+valident ni un quota cgroup réellement appliqué, ni une conversion, ni le
+partage CPU sur l’hôte. L’exécution Clip Studio WASM reste suspendue fail-closed
+et ne fait pas partie des tests autorisés pour ce cycle.
 
 La revue BrowserOS est **NON EXÉCUTÉE** par instruction de l’utilisateur; le
 navigateur avait été fermé. Aucun BrowserOS, Chrome, Peergos, service, réseau,
