@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -39,7 +40,13 @@ TMDB_ATTRIBUTION = "This product uses the TMDB API but is not endorsed or certif
 USER_AGENT = "guuu-media-ingest/1.0"
 HTTP_TIMEOUT = 20
 PROCESS_TIMEOUT = 60 * 60 * 2
-DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES = 1536 * 1024**2
+DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES = 1024 * 1024**2
+MIN_FFMPEG_MEMORY_LIMIT_BYTES = 256 * 1024**2
+MAX_FFMPEG_MEMORY_LIMIT_BYTES = 2 * 1024**3
+DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 1024 * 1024**2
+MIN_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 512 * 1024**2
+MAX_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 4 * 1024**3
+HOST_MEMORY_CHECK_INTERVAL_SECONDS = 1
 MAX_FFPROBE_STDOUT_BYTES = 16 * 1024**2
 MAX_FFMPEG_STDERR_BYTES = 2 * 1024**2
 PROCESS_PIPE_READ_BYTES = 64 * 1024
@@ -51,7 +58,16 @@ _ENV_FILE_UNSET = object()
 MEDIA_LIMIT_SPECS = {
     "MEDIA_FFMPEG_THREADS": (1, 1, 2),
     "MEDIA_FFMPEG_TIMEOUT_SECONDS": (PROCESS_TIMEOUT, 60, 60 * 60 * 4),
-    "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": (DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES, 256 * 1024**2, 2 * 1024**3),
+    "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": (
+        DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
+        MIN_FFMPEG_MEMORY_LIMIT_BYTES,
+        MAX_FFMPEG_MEMORY_LIMIT_BYTES,
+    ),
+    "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": (
+        DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES,
+        MIN_FFMPEG_HOST_MIN_AVAILABLE_BYTES,
+        MAX_FFMPEG_HOST_MIN_AVAILABLE_BYTES,
+    ),
     "MEDIA_MAX_INPUT_BYTES": (20 * 1024**3, 1024**2, 100 * 1024**3),
     "MEDIA_MAX_OUTPUT_BYTES": (30 * 1024**3, 1024**2, 120 * 1024**3),
 }
@@ -117,6 +133,52 @@ def check_input_size(source: Path, maximum: int) -> int:
     if size > maximum:
         raise IngestError("Input exceeds MEDIA_MAX_INPUT_BYTES; no conversion was started.")
     return size
+
+
+def read_host_mem_available_bytes(meminfo_path: Path | str = Path("/proc/meminfo")) -> int:
+    """Read MemAvailable in bytes; reject missing or malformed host telemetry."""
+    try:
+        lines = Path(meminfo_path).read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError):
+        raise IngestError("Could not read host memory telemetry; the media process was not allowed to continue.") from None
+    matches = [line.split() for line in lines if line.startswith("MemAvailable:")]
+    if (
+        len(matches) != 1
+        or len(matches[0]) != 3
+        or matches[0][0] != "MemAvailable:"
+        or matches[0][2] != "kB"
+        or not matches[0][1].isdecimal()
+    ):
+        raise IngestError("Host MemAvailable telemetry is missing or malformed; the media process was not allowed to continue.")
+    kibibytes = int(matches[0][1])
+    available = kibibytes * 1024
+    if available <= 0:
+        raise IngestError("Host MemAvailable telemetry is not positive; the media process was not allowed to continue.")
+    return available
+
+
+def check_host_memory_headroom(memory_limit_bytes: int, reserve_bytes: int) -> int:
+    """Require enough available host RAM for the job cap plus a free-memory reserve."""
+    if (
+        isinstance(memory_limit_bytes, bool)
+        or not isinstance(memory_limit_bytes, int)
+        or not MIN_FFMPEG_MEMORY_LIMIT_BYTES <= memory_limit_bytes <= MAX_FFMPEG_MEMORY_LIMIT_BYTES
+    ):
+        raise IngestError("The configured FFmpeg memory ceiling is outside its supported safe range; no media process was started.")
+    if (
+        isinstance(reserve_bytes, bool)
+        or not isinstance(reserve_bytes, int)
+        or not MIN_FFMPEG_HOST_MIN_AVAILABLE_BYTES <= reserve_bytes <= MAX_FFMPEG_HOST_MIN_AVAILABLE_BYTES
+    ):
+        raise IngestError("The configured host memory reserve is outside its supported safe range; no media process was started.")
+    available = read_host_mem_available_bytes()
+    required = memory_limit_bytes + reserve_bytes
+    if available < required:
+        raise IngestError(
+            f"Host MemAvailable is {available} bytes; the FFmpeg ceiling plus reserve requires {required} bytes. "
+            "No media process was started."
+        )
+    return available
 
 
 class _TrustedHostRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -473,8 +535,10 @@ def _systemd_scope_result(unit: str) -> str:
 
 def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
                 memory_limit_bytes: int = DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
-                cpu_cores: int = 2) -> subprocess.CompletedProcess[str]:
-    """Run ffmpeg/ffprobe with cgroup memory/CPU caps, timeout, and serialization."""
+                cpu_cores: int = 1,
+                host_min_available_bytes: int = DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES) -> subprocess.CompletedProcess[str]:
+    """Run ffmpeg/ffprobe under cgroup caps and a live host-memory reserve."""
+    check_host_memory_headroom(memory_limit_bytes, host_min_available_bytes)
     limited_command, unit = _systemd_media_command(argv, memory_limit_bytes=memory_limit_bytes, cpu_cores=cpu_cores)
     lock_fd = _media_process_lock()
     scope_confirmed_stopped = False
@@ -526,10 +590,31 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
         stdout_thread.start()
         stderr_thread.start()
         timed_out = False
-        try:
-            process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        host_memory_failure = ""
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            try:
+                process.wait(timeout=min(HOST_MEMORY_CHECK_INTERVAL_SECONDS, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                try:
+                    available = read_host_mem_available_bytes()
+                except IngestError as error:
+                    host_memory_failure = str(error)
+                else:
+                    if available < host_min_available_bytes:
+                        host_memory_failure = (
+                            f"Host MemAvailable fell to {available} bytes, below the configured "
+                            f"{host_min_available_bytes}-byte reserve."
+                        )
+                if host_memory_failure:
+                    break
+
+        if timed_out or host_memory_failure:
             _stop_systemd_scope(unit)
             scope_confirmed_stopped = True
             try:
@@ -541,10 +626,11 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
         else:
             _confirm_systemd_scope_inactive(unit)
             scope_confirmed_stopped = True
-        finally:
-            stdout_thread.join()
-            stderr_thread.join()
+        stdout_thread.join()
+        stderr_thread.join()
 
+        if host_memory_failure:
+            raise IngestError("FFmpeg was stopped to preserve host memory: " + host_memory_failure)
         if timed_out:
             raise IngestError(f"{Path(argv[0]).name} timed out after {timeout} seconds and was stopped.")
         if output_limit_hit.is_set():
@@ -587,9 +673,11 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
 
 def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT,
                 memory_limit_bytes: int = DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
-                cpu_cores: int = 2) -> dict[str, Any]:
+                cpu_cores: int = 1,
+                host_min_available_bytes: int = DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES) -> dict[str, Any]:
     completed = run_program([ffprobe, "-v", "error", "-show_streams", "-of", "json", str(source)],
-                            timeout=timeout, memory_limit_bytes=memory_limit_bytes, cpu_cores=cpu_cores)
+                            timeout=timeout, memory_limit_bytes=memory_limit_bytes, cpu_cores=cpu_cores,
+                            host_min_available_bytes=host_min_available_bytes)
     try:
         result = json.loads(completed.stdout)
     except json.JSONDecodeError:
@@ -608,7 +696,8 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
     if streams is None:
         streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
                               memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-                              cpu_cores=limits["MEDIA_FFMPEG_THREADS"])["streams"]
+                              cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+                              host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])["streams"]
     video = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
     audios = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"]
     if video is None:
@@ -641,7 +730,8 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
         args.extend(["-movflags", "+faststart", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)])
         run_program(args, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
                     memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-                    cpu_cores=limits["MEDIA_FFMPEG_THREADS"])
+                    cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+                    host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
         if not temporary.is_file() or temporary.stat().st_size == 0:
             raise IngestError("ffmpeg completed without producing an output file.")
         if temporary.stat().st_size >= limits["MEDIA_MAX_OUTPUT_BYTES"]:
@@ -670,7 +760,8 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
                 run_program([ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source), "-map", f"0:{stream['index']}", "-c:s", "webvtt", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)],
                             timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
                             memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-                            cpu_cores=limits["MEDIA_FFMPEG_THREADS"])
+                            cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+                            host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
                 if not temporary.is_file() or temporary.stat().st_size == 0:
                     raise IngestError("ffmpeg did not produce the expected WebVTT subtitle.")
                 if temporary.stat().st_size >= limits["MEDIA_MAX_OUTPUT_BYTES"]:
@@ -794,7 +885,8 @@ def video_command(args: argparse.Namespace) -> None:
     ffmpeg = require_program("ffmpeg")
     streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
                           memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-                          cpu_cores=limits["MEDIA_FFMPEG_THREADS"])["streams"]
+                          cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+                          host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])["streams"]
     metadata: dict[str, Any] = {"schemaVersion": 1, "type": "movie" if kind == "movie" else "series",
                                 "title": title, "originalTitle": title, "year": year, "overview": "", "genres": [],
                                 "rating": None, "durationMinutes": None, "cast": [], "source": {"provider": "manual"}}
