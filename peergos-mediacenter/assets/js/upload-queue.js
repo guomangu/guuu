@@ -1,9 +1,12 @@
 (function (root) {
   "use strict";
 
-  const MAX_CHUNK_BYTES = 5 * 1024 * 1024;
+  const MAX_CHUNK_BYTES = 1 * 1024 * 1024;
   const MAX_RANGE_COMPARE_PART_BYTES = 1024 * 1024;
-  const DEFAULT_CHUNK_BYTES = MAX_CHUNK_BYTES;
+  const DEFAULT_CHUNK_BYTES = 1 * 1024 * 1024;
+  const MAX_UPLOAD_DUTY_CYCLE_PERCENT = 50;
+  const DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT = 50;
+  const PACING_SLICE_MS = 25;
   const MAX_QUEUE_FILES = 1000;
   const MAX_QUEUE_BYTES = 2 * 1024 * 1024 * 1024 * 1024;
   const MEDIA_RESOURCE_LOCK_NAME = "guuu-media-resource-v1";
@@ -247,6 +250,20 @@
     const chunkSize = Number.isSafeInteger(requestedChunkSize) && requestedChunkSize > 0
       ? Math.min(MAX_CHUNK_BYTES, requestedChunkSize)
       : DEFAULT_CHUNK_BYTES;
+    const requestedDutyCycle = Number(
+      settings.uploadDutyCyclePercent
+      ?? PUBLIC_LIMITS.uploadDutyCyclePercent
+      ?? DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT,
+    );
+    const uploadDutyCyclePercent = Number.isFinite(requestedDutyCycle) && requestedDutyCycle > 0
+      ? Math.min(MAX_UPLOAD_DUTY_CYCLE_PERCENT, requestedDutyCycle)
+      : DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT;
+    const now = typeof settings.now === "function"
+      ? settings.now
+      : () => (root.performance && typeof root.performance.now === "function" ? root.performance.now() : Date.now());
+    const sleep = typeof settings.sleep === "function"
+      ? settings.sleep
+      : (durationMs) => new Promise((resolve) => setTimeout(resolve, durationMs));
     const maxFiles = configuredLimit(
       settings.maxFiles ?? PUBLIC_LIMITS.uploadMaxFiles,
       MAX_QUEUE_FILES,
@@ -296,6 +313,7 @@
         crossTabLockAvailable: mediaLockIsSupported(lockManager),
         activeCount: activeItemId ? 1 : 0,
         chunkSize,
+        uploadDutyCyclePercent,
         maxFiles,
         maxBytes,
         orderRevision,
@@ -445,6 +463,17 @@
       return listing.files.has(name) || listing.subFolders.has(name);
     }
 
+    async function paceAfterUploadStep(activeDurationMs) {
+      // Wall-clock pacing is only a cooperative browser scheduling estimate;
+      // JavaScript cannot measure or impose an operating-system CPU limit.
+      let remainingMs = activeDurationMs * (100 / uploadDutyCyclePercent - 1);
+      while (remainingMs > 0 && !pauseRequested) {
+        const sliceMs = Math.min(PACING_SLICE_MS, remainingMs);
+        await sleep(sliceMs);
+        remainingMs -= sliceMs;
+      }
+    }
+
     function rememberCreatedFile(relativePath) {
       const segments = relativePath.split("/");
       const name = segments.pop();
@@ -520,7 +549,7 @@
         || blockLength > MAX_CHUNK_BYTES
       ) {
         await cancelResponseBody(blockResponse);
-        return { state: "unknown", message: "La taille de la plage reçue est incohérente ou dépasse 5 Mio; aucune reprise automatique n’a été faite." };
+        return { state: "unknown", message: "La taille de la plage reçue est incohérente ou dépasse 1 Mio; aucune reprise automatique n’a été faite." };
       }
 
       try {
@@ -596,7 +625,7 @@
         const chunk = item.file.slice(start, end);
         if (chunk.size > MAX_CHUNK_BYTES) {
           item.status = "failed";
-          item.error = "Un bloc dépasse la taille maximale de 5 Mio.";
+          item.error = "Un bloc dépasse la taille maximale de 1 Mio.";
           emit();
           return false;
         }
@@ -604,6 +633,7 @@
         item.lastAttempt = { start, end, method };
         activeItemId = item.id;
         emitProgress();
+        const uploadStepStartedAt = now();
         let response;
         try {
           const url = client.uploadFileUrl(grant, item.relativePath);
@@ -616,6 +646,7 @@
           return false;
         }
         await cancelResponseBody(response);
+        const uploadStepDurationMs = Math.max(0, now() - uploadStepStartedAt);
         activeItemId = null;
 
         if (response.status === 409) {
@@ -655,6 +686,12 @@
         rememberCreatedFile(item.relativePath);
         emitProgress();
 
+        if (pauseRequested) {
+          item.status = "paused";
+          emit();
+          return false;
+        }
+        await paceAfterUploadStep(uploadStepDurationMs);
         if (pauseRequested) {
           item.status = "paused";
           emit();
