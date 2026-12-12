@@ -1,9 +1,12 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
 const modulePath = process.env.GUUU_COMIC_WINDOW_MODULE
   || path.join(__dirname, '..', 'peergos-comic-reader', 'assets', 'js', 'page-resource-window.js');
+const appPath = process.env.GUUU_COMIC_APP_SOURCE
+  || path.join(__dirname, '..', 'peergos-comic-reader', 'assets', 'js', 'app.js');
 const exported = require(modulePath);
 const ComicReaderPageWindow = exported.ComicReaderPageWindow || exported;
 
@@ -205,4 +208,25 @@ test('failed page inflation reports the error and does not occupy a resource slo
   assert.equal(harness.live.size, 0);
   assert.equal(harness.inflight, 0);
   assertWithinBounds(harness);
+});
+
+test('unsupported vertical mode falls back to one page and scroll tracking measures only nearby candidates', () => {
+  const source = fs.readFileSync(appPath, 'utf8');
+  const modeStart = source.indexOf('function changeMode()');
+  const bindStart = source.indexOf('function bind()', modeStart);
+  const modeBody = source.slice(modeStart, bindStart);
+  const indexStart = source.indexOf('function updateVerticalIndex(stage)');
+  const trackStart = source.indexOf('function trackVerticalIndex(stage)', indexStart);
+  const indexBody = source.slice(indexStart, trackStart);
+  const renderStart = source.indexOf('async function render()');
+  const controlsStart = source.indexOf('function updateControls()', renderStart);
+  const renderBody = source.slice(renderStart, controlsStart);
+
+  assert.match(source, /function supportsVertical\(\)\s*\{\s*return typeof window\.IntersectionObserver === 'function'/);
+  assert.match(modeBody, /requested === 'vertical' && !supportsVertical\(\)/);
+  assert.match(modeBody, /state\.mode = 'single';/);
+  assert.match(modeBody, /\$\('#mode'\)\.value = 'single';/);
+  assert.match(renderBody, /if \(!supportsVertical\(\)\)\s*\{\s*state\.mode = 'single';\s*\$\('#mode'\)\.value = 'single';/);
+  assert.match(indexBody, /for \(const \[index, slot\] of state\.verticalCandidates\)/);
+  assert.doesNotMatch(indexBody, /querySelectorAll\(|state\.verticalSlots\.forEach|state\.pages\.forEach/);
 });
