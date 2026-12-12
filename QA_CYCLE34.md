@@ -61,10 +61,25 @@ Compose restent inchangés; il est indépendant du quota du processus FFmpeg.
 Le contrôleur navigateur ne mesure que le retard indirect de sa boucle
 événementielle et ne fournit aucun quota CPU global, notamment sur mobile.
 
+## Validation finale intégrée sur main
+
+- Tests Python synthétiques config/quota/native/public : **14 PASS**.
+- Tests Node ciblés de queue/duty cycle/pause/retard/récupération : **9 PASS**.
+  La fenêtre de récupération de 30 secondes a été simulée en environ 20 ms;
+  processus terminé avec code 0.
+- `node --check` sur 3 fichiers : **PASS**.
+- `py_compile` sur 6 fichiers, avec cache temporaire ensuite nettoyé : **PASS**.
+- `git diff --check 159be43..HEAD` : **PASS**.
+- Aucune suite complète n’a été exécutée.
+
+BrowserOS est **NON EXÉCUTÉ**, conformément à la consigne Cycle 34. Aucun
+service, Chrome, FFmpeg/WASM réel, cgroup réel, accès réseau, média, API ou S3
+n’a été utilisé. L’UI Clip reste fail-closed; le jalon est recommandé **BLOCKED**
+jusqu’à la conception et la validation du contrat de service authentifié décrit
+ci-dessus.
+
 Ce rapport couvre l’audit d’architecture et les changements de configuration
-et de documentation dans `worker_db`. Les tests automatisés sont à effectuer
-par `worker_tests`; aucun test n’a été lancé par ce worker. BrowserOS, Chrome,
-service, réseau, secret, média, conversion, API réelle, bucket et cgroup réel
-n’ont pas été consultés ou démarrés par ce worker. Le patch `.env` ciblé décrit
-ci-dessus a été fait en amont; aucun autre contenu de cette copie n’a été
-affiché ou modifié.
+et de documentation dans `worker_db`. La validation finale ci-dessus a été
+exécutée par `worker_tests` puis intégrée sur main; aucun test n’a été lancé par
+ce worker. Le patch `.env` ciblé décrit ci-dessus a été fait en amont; aucun
+autre contenu de cette copie n’a été affiché ou modifié.
