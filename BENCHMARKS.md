@@ -148,3 +148,25 @@ Le Podcaster affiche déjà les chapitres d'un sidecar `metadata.json`, mais le 
 | Ajouter une extraction explicite et bornée des chapitres M4B vers le sidecar déjà lu par le Podcaster | 6 | 9 | 4 | 13,5 | Retenue; meilleur score restant dans `FUNCTIONAL_STATUS.md` |
 
 Approche : opt-in lors du staging d'un audiobook `.m4b`, appel à FFprobe dans le runner de processus déjà plafonné, validation et plafonnement des chapitres, puis écriture atomique dans `metadata.json`. L'app garde le rendu actuel, avec vérification des temps et titres et message clair si aucun chapitre n'existe. Pas de nouvelle dépendance navigateur; le fichier original et Peergos restent hors de portée du traitement. Les fichiers qui ne passent pas par ce staging conservent le comportement documenté de sidecar existant.
+
+## Cycle 21 — Aperçu Markdown sûr et plus complet dans le Wiki
+
+### Audit interne
+
+L'aperçu du Wiki construit bien ses nœuds avec `textContent` et laisse le HTML brut inerte, mais il n'interprète que les titres, les listes à puces et les citations. Les listes ordonnées, le code, l'emphase et les liens restent du texte brut, ce qui gêne les notes techniques et les bases de connaissances. Le Kanban du même dépôt traite déjà un sous-ensemble plus riche en créant des nœuds DOM, mais il n'est pas nécessaire de charger l'app Kanban ni une dépendance externe dans le Wiki.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [CommonMark](https://spec.commonmark.org/current/) | Spécification de syntaxe; aucun code repris. Sa grammaire complète est beaucoup plus large que le besoin visible dans les notes actuelles. | Choisir un sous-ensemble annoncé et testé au lieu de prétendre à une compatibilité complète. |
+| [Marked](https://marked.js.org/) et [sa licence MIT](https://github.com/markedjs/marked/blob/master/LICENSE) | Parseur maintenu et complet; la documentation avertit que son HTML de sortie n'est pas assaini. Aucun code/bundle repris. | Ne pas ajouter un parseur HTML qui exigerait un assainisseur supplémentaire au Wiki isolé sans CDN. |
+| [OWASP — DOM-based XSS Prevention](https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html) | Guide sécurité; aucune implémentation reprise. | Créer uniquement les éléments autorisés, écrire le contenu avec des nœuds texte et valider les URL avant de créer les liens. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Étendre l'aperçu Wiki avec un sous-ensemble Markdown courant, sûr et borné, sans CDN ni HTML brut | 5 | 8 | 4 | 10 | Retenue; prochain score du backlog après les chapitres M4B |
+
+Approche : conserver titres, listes à puces, citations et HTML brut visible; ajouter listes ordonnées, emphase, code inline, blocs de code clôturés et liens HTTP(S) validés. Limiter le nombre de caractères transformés par événement de saisie, signaler si l'aperçu est tronqué et laisser le texte source intégral dans l'éditeur. Couvrir les charges XSS, liens `javascript:`/`data:`, listes mal formées et clôtures de code manquantes avec des fixtures. Aucun parseur général ni contenu externe n'est chargé.
