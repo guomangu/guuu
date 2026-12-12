@@ -9,7 +9,7 @@ or Podman inspect metadata.
 from __future__ import annotations
 
 import argparse
-import errno
+import ipaddress
 import importlib.util
 import os
 import re
@@ -403,50 +403,132 @@ def _assert_container_name_free(command_runner: Callable[..., subprocess.Complet
         raise RunnerError("Could not safely check the Peergos container name.")
 
 
-def _assert_ports_free(values: Mapping[str, str]) -> None:
-    bindings = (
-        (_required(values, "PEERGOS_WEB_PUBLISHED_HOST", "10.8.0.4"), _port(values, "PEERGOS_WEB_PUBLISHED_PORT", "8888"), socket.SOCK_STREAM),
-        (_required(values, "PUBLIC_BIND_HOST", "0.0.0.0"), _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"), socket.SOCK_STREAM),
-        (_required(values, "PUBLIC_BIND_HOST", "0.0.0.0"), _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"), socket.SOCK_DGRAM),
-    )
-    for host, port, socktype in bindings:
+def _parse_ss_local_endpoint(token: str) -> tuple[str, int]:
+    """Parse the local endpoint column printed by ``ss``."""
+    if token.startswith("["):
+        closing = token.find("]")
+        if closing < 0 or token[closing + 1 : closing + 2] != ":":
+            raise RunnerError("Could not safely parse the host listening-socket table.")
+        address = token[1:closing]
+        raw_port = token[closing + 2 :]
+    else:
+        if ":" not in token:
+            raise RunnerError("Could not safely parse the host listening-socket table.")
+        address, raw_port = token.rsplit(":", 1)
+
+    if not raw_port.isdecimal() or not 1 <= int(raw_port) <= 65535 or not address:
+        raise RunnerError("Could not safely parse the host listening-socket table.")
+    if address != "*":
         try:
-            address = socket.gethostbyname(host)
-            if socktype == socket.SOCK_DGRAM:
-                # UDP has no connection handshake, so retain the direct bind
-                # probe to detect an existing UDP listener/reservation.
-                with socket.socket(socket.AF_INET, socktype) as probe:
-                    probe.bind((address, port))
-                continue
+            normalized = address.split("%", 1)[0]
+            address = str(ipaddress.ip_address(normalized))
+        except ValueError:
+            raise RunnerError("Could not safely parse the host listening-socket table.") from None
+    return address, int(raw_port)
 
-            # A TCP bind can fail for a recently closed socket in TIME_WAIT,
-            # even though no process is listening. Confirm an actual listener
-            # with a connection attempt instead. A wildcard bind also covers
-            # loopback and the host's resolved local addresses, so probe those
-            # addresses rather than connecting to 0.0.0.0 itself.
-            targets = [address]
-            if address == "0.0.0.0":
-                targets = ["127.0.0.1"]
-                try:
-                    _, _, local_addresses = socket.gethostbyname_ex(socket.gethostname())
-                    targets.extend(local_addresses)
-                except OSError:
-                    # The loopback probe still detects wildcard listeners. If
-                    # a candidate target itself is ambiguous below, fail closed.
-                    pass
 
-            for target in dict.fromkeys(targets):
-                if target == "0.0.0.0":
-                    continue
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                    probe.settimeout(0.5)
-                    result = probe.connect_ex((target, port))
-                if result == 0:
-                    raise RunnerError("A required Peergos host port is unavailable; refusing to start.")
-                if result != errno.ECONNREFUSED:
-                    raise RunnerError("Could not safely check a required Peergos TCP host port.")
-        except OSError:
-            raise RunnerError("A required Peergos host port is unavailable; refusing to start.") from None
+def _read_ss_listeners(
+    command_runner: Callable[..., subprocess.CompletedProcess[str]],
+    protocol: str,
+) -> list[tuple[str, int]]:
+    """Read listening endpoints via ss, refusing unavailable or malformed data."""
+    if protocol == "tcp":
+        args = ["ss", "-H", "-ltn"]
+    elif protocol == "udp":
+        args = ["ss", "-H", "-lun"]
+    else:
+        raise RunnerError("Unsupported host socket protocol in port preflight.")
+    try:
+        result = command_runner(
+            args,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+            env=_safe_process_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise RunnerError("Could not safely inspect host listening sockets; refusing to start Peergos.") from None
+    returncode = getattr(result, "returncode", None)
+    stdout = getattr(result, "stdout", None)
+    if returncode != 0 or not isinstance(stdout, str):
+        raise RunnerError("Could not safely inspect host listening sockets; refusing to start Peergos.")
+
+    listeners: list[tuple[str, int]] = []
+    for line in stdout.splitlines():
+        columns = line.split()
+        if not columns:
+            continue
+        # ss -H -ltn/-lun emits the state, queues, local endpoint and peer
+        # endpoint. TIME_WAIT and other non-listening TCP rows are ignored.
+        if len(columns) < 5:
+            raise RunnerError("Could not safely parse the host listening-socket table.")
+        state = columns[0]
+        if protocol == "tcp" and state != "LISTEN":
+            continue
+        local_address, local_port = _parse_ss_local_endpoint(columns[3])
+        listeners.append((local_address, local_port))
+    return listeners
+
+
+def _resolved_host_addresses(host: str) -> set[str]:
+    if host == "0.0.0.0":
+        return {host}
+    try:
+        results = socket.getaddrinfo(host, None, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM)
+    except OSError:
+        raise RunnerError("Could not resolve a required Peergos host binding safely.") from None
+    addresses: set[str] = set()
+    for result in results:
+        raw_address = result[4][0].split("%", 1)[0]
+        try:
+            addresses.add(str(ipaddress.ip_address(raw_address)))
+        except ValueError:
+            raise RunnerError("Could not resolve a required Peergos host binding safely.") from None
+    if not addresses:
+        raise RunnerError("Could not resolve a required Peergos host binding safely.")
+    return addresses
+
+
+def _listener_matches_host(listener_address: str, host: str, host_addresses: set[str]) -> bool:
+    if listener_address == "*":
+        return True
+
+    try:
+        listener_ip = ipaddress.ip_address(listener_address)
+    except ValueError:
+        raise RunnerError("Could not safely parse a host listening-socket address.") from None
+
+    if listener_ip.is_unspecified:
+        # A v6 wildcard may accept IPv4-mapped connections depending on the
+        # host's IPV6_V6ONLY setting, so treat it as conflicting as well.
+        return True
+
+    if host == "0.0.0.0":
+        # An IPv4 wildcard conflicts with any IPv4-specific bind, but not a
+        # listener bound only to an IPv6-specific address (for example ::1).
+        return isinstance(listener_ip, ipaddress.IPv4Address)
+    return listener_address in host_addresses
+
+
+def _assert_ports_free(
+    values: Mapping[str, str],
+    command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> None:
+    bindings = (
+        (_required(values, "PEERGOS_WEB_PUBLISHED_HOST", "10.8.0.4"), _port(values, "PEERGOS_WEB_PUBLISHED_PORT", "8888"), "tcp"),
+        (_required(values, "PUBLIC_BIND_HOST", "0.0.0.0"), _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"), "tcp"),
+        (_required(values, "PUBLIC_BIND_HOST", "0.0.0.0"), _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"), "udp"),
+    )
+    listeners = {protocol: _read_ss_listeners(command_runner, protocol) for protocol in {entry[2] for entry in bindings}}
+    resolved: dict[str, set[str]] = {}
+    for host, port, protocol in bindings:
+        if host not in resolved:
+            resolved[host] = _resolved_host_addresses(host)
+        host_addresses = resolved[host]
+        for listener_address, listener_port in listeners[protocol]:
+            if listener_port == port and _listener_matches_host(listener_address, host, host_addresses):
+                raise RunnerError("A required Peergos host port is unavailable; refusing to start.")
 
 
 def _stop_safely(command_runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
