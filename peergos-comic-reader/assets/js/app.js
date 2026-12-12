@@ -6,6 +6,8 @@
   const MAX_COMPRESSED = 150 * 1024 * 1024;
   const MAX_UNCOMPRESSED = 500 * 1024 * 1024;
   const MAX_PAGES = 2000;
+  const IMAGE_LIMITS = window.ComicReaderImageLimits;
+  const MAX_IMAGE_BYTES = IMAGE_LIMITS ? IMAGE_LIMITS.MAX_ENCODED_BYTES : 48 * 1024 * 1024;
   const MAX_VERTICAL_INFLIGHT = 2;
   const MAX_VERTICAL_RESIDENT = 3;
   const progressStore = new window.ComicReaderProgressStore({
@@ -19,7 +21,7 @@
     urls: new Set(), saveTimer: null, scrollTimer: null, renderGeneration: 0,
     archiveLoadGeneration: 0, archiveAbortController: null, verticalWindow: null, verticalObserver: null,
     verticalSettling: Promise.resolve(),
-    verticalCandidates: new Map(), verticalSlots: []
+    verticalCandidates: new Map(), verticalSlots: [], actualPageBytes: new Map(), actualExpandedBytes: 0
   };
 
   function status(message, kind = 'info') { const node = $('#status'); node.textContent = message; node.dataset.kind = kind; }
@@ -62,7 +64,23 @@
   async function pageImage(page, zip = state.zip) {
     const entry = zip.file(page.name);
     if (!entry) throw new Error('Planche absente de l’archive.');
-    const blob = await entry.async('blob');
+    if (!IMAGE_LIMITS || typeof IMAGE_LIMITS.collectEntry !== 'function') throw new Error('Le contrôle des dimensions d’image est indisponible.');
+    const result = await IMAGE_LIMITS.collectEntry(entry, extension(page.name), {
+      onBytes(bytesRead) {
+        if (zip !== state.zip) throw new Error('La lecture de cette archive a été interrompue.');
+        const previous = state.actualPageBytes.get(page.name) || 0;
+        const observed = Math.max(previous, bytesRead);
+        const additional = observed - previous;
+        if (additional > MAX_UNCOMPRESSED - state.actualExpandedBytes) {
+          throw new Error('Les planches dépassent la limite réelle décompressée de 500 Mio.');
+        }
+        if (additional) {
+          state.actualPageBytes.set(page.name, observed);
+          state.actualExpandedBytes += additional;
+        }
+      }
+    });
+    const blob = result.blob;
     const url = URL.createObjectURL(blob);
     state.urls.add(url);
     return url;
@@ -88,6 +106,7 @@
   }
 
   async function loadArchive(path) {
+    if (!IMAGE_LIMITS || typeof IMAGE_LIMITS.declaredSize !== 'function') throw new Error('Le contrôle des dimensions d’image est indisponible.');
     if (!window.JSZip || typeof window.JSZip.loadAsync !== 'function') throw new Error('JSZip local est introuvable. Vérifiez assets/vendor/jszip.min.js.');
     if (!['cbz', 'zip'].includes(extension(path))) throw new Error('Sélectionnez une archive .cbz ou .zip.');
     const loadGeneration = ++state.archiveLoadGeneration;
@@ -99,6 +118,7 @@
     const priorResourcesSettled = disposeVertical();
     revokeUrls();
     state.zip = null; state.pages = []; state.archivePath = ''; state.index = 0;
+    state.actualPageBytes.clear(); state.actualExpandedBytes = 0;
     $('#save-progress').disabled = true;
     $('#book-title').textContent = 'Chargement de l’archive…';
     $('#page-count').textContent = '—';
@@ -132,8 +152,13 @@
     pages.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
     if (!pages.length) throw new Error('Aucune planche JPG, PNG, WebP ou GIF dans l’archive.');
     if (pages.length > MAX_PAGES) throw new Error(`Archive trop grande : maximum ${MAX_PAGES} planches.`);
-    const expanded = pages.reduce((total, entry) => total + Number(entry._data && entry._data.uncompressedSize || 0), 0);
-    if (expanded > MAX_UNCOMPRESSED) throw new Error('Les planches dépassent la limite décompressée de 500 Mio.');
+    let expanded = 0;
+    for (const entry of pages) {
+      const size = IMAGE_LIMITS.declaredSize(entry);
+      if (size > MAX_IMAGE_BYTES) throw new Error('Une planche dépasse la limite de 48 Mio par image.');
+      if (size > MAX_UNCOMPRESSED - expanded) throw new Error('Les planches dépassent la limite décompressée estimée de 500 Mio.');
+      expanded += size;
+    }
     disposeVertical();
     revokeUrls();
     state.zip = zip; state.pages = pages; state.archivePath = path;
@@ -228,12 +253,13 @@
         slot.replaceChildren(image);
         image.src = url;
       },
-      onError: (index) => {
+      onError: (index, error) => {
         const slot = slots[index];
         if (slot && state.renderGeneration === renderGeneration && state.verticalSlots === slots) {
           slot.classList.add('is-error');
           slot.classList.remove('is-loading');
-          status(`Impossible de décompresser la planche ${index + 1}.`, 'error');
+          const reason = error && typeof error.message === 'string' ? error.message : 'Impossible de lire la planche.';
+          status(`Planche ${index + 1} : ${reason}`, 'error');
         }
       }
     });
@@ -291,15 +317,22 @@
       }
     }
     const zip = state.zip;
+    let currentIndex = state.index;
     try {
       for (const index of visibleIndices()) {
+        currentIndex = index;
         const url = await pageImage(state.pages[index], zip);
         if (renderGeneration !== state.renderGeneration || zip !== state.zip) { releaseUrl(url); return; }
         const image = document.createElement('img'); image.className = 'page-image'; image.alt = `Planche ${index + 1}`; image.loading = 'eager'; image.src = url;
         stage.append(image);
       }
       updateControls();
-    } catch (error) { status('Impossible de décompresser cette planche.', 'error'); }
+    } catch (error) {
+      if (renderGeneration === state.renderGeneration) {
+        const reason = error && typeof error.message === 'string' ? error.message : 'Impossible de lire la planche.';
+        status(`Planche ${currentIndex + 1} : ${reason}`, 'error');
+      }
+    }
   }
 
   function updateControls() {
