@@ -399,39 +399,42 @@ Les sources Python servent à comparer les mécanismes de remplacement et de
 contrôle des dépendances, sans reprise de code. Aucun Podman, `ss`, systemd,
 socket réseau ou cgroup réel n'est nécessaire pour les tests hermétiques.
 
-## Cycle 32 — Budget CPU prudent pour upload et conversion
+## Cycle 32 — Budget CPU adaptatif pour upload et conversion
 
 ### Audit interne et comparaison
 
-Le navigateur ne fournit pas à cette file d’upload une mesure fiable de la part
-CPU réellement consommée. Le contrôle utilise donc une temporisation
-coopérative calculée sur le temps écoulé des requêtes, et non une promesse de
-plafond CPU : l’attente réseau fait partie de cette mesure. Le verrou Web Locks
-maintient une seule tâche dans les contextes de même origine et stockage partagé; sans prise en charge valide,
-l’opération échoue avant de démarrer. Les blocs descendent à 1 Mio afin de
-réduire le travail non annulable et les buffers temporaires.
+Les valeurs de configuration sont des plafonds, pas une réservation fixe. Le
+runner natif échantillonne la capacité idle de l’hôte à au moins cinq secondes
+d’intervalle et cible au plus la moitié de la capacité observée, sans dépasser
+`MEDIA_FFMPEG_CPU_QUOTA_PERCENT`. Il réduit le quota cgroup; à capacité cible
+nulle, le scope est gelé. Une mesure ou vérification cgroup non disponible doit
+échouer fermé. Le changement de charge entre deux échantillons laisse une
+fenêtre de réaction où la valeur observée peut être en retard.
 
 | Source | Licence / limites examinées | Idée retenue |
 |---|---|---|
-| [Documentation officielle Peergos — Uploading a file](https://book.peergos.org/dev/upload.html) | Source déjà documentée au Cycle 12 : Peergos décrit des sections chiffrées pouvant atteindre 5 Mio. La documentation ne prescrit pas la fréquence d’envoi de cette application et ne donne pas de mesure CPU navigateur. Aucun code n’est repris. | Conserver le protocole de transfert séquentiel, mais envoyer des blocs plus petits et laisser un délai coopératif proportionnel au temps actif observé. |
-| `ingest-media.py` et `tools/run_limited_media_process.py` | Code interne; pas de dépendance ajoutée. Le quota systemd/cgroup du CLI est contrôlé séparément du nombre de threads FFmpeg. Il s’applique uniquement aux processus lancés par ce CLI. | Limiter le processus FFmpeg natif à 50 % d’un cœur logique par tâche, puis vérifier le quota cgroup appliqué avant le lancement. Ne pas présenter ce contrôle comme une limite de Chrome ou de Peergos. |
+| [Documentation officielle Peergos — Uploading a file](https://book.peergos.org/dev/upload.html) | Source déjà documentée au Cycle 12 : Peergos décrit des sections chiffrées jusqu’à 5 Mio; la documentation ne mesure pas l’activité CPU du navigateur. Aucun code n’est repris. | Continuer à transférer les sections en série, mais plafonner les blocs de cette application à 1 Mio pour limiter les données et le travail non annulable par requête. |
+| Contrôleur de la file Media Center | Code interne; pas de dépendance ajoutée. Les retards de timer donnent un signal indirect d’encombrement de l’event loop, mais ne représentent ni l’usage CPU ni la charge globale de l’hôte. | Traiter `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` comme plafond par onglet : le diviser par deux après un retard supérieur à 50 ms; le relever de 5 points après 20 échantillons à 25 ms ou moins, sans dépasser 50 %. |
+| `ingest-media.py` et `tools/run_limited_media_process.py` | Code interne; le quota cgroup natif et la temporisation JavaScript sont des contrôles distincts. Aucune dépendance externe n’est ajoutée. | Adapter le quota natif à l’idle échantillonné, le vérifier avant/après les changements et geler le scope si la cible est zéro. Ne pas traiter le quota comme une limite Chrome ou Peergos. |
 
-Le téléverseur natif intégré de Peergos tourne dans le Chrome de l’utilisateur :
-`.env` et le cgroup du CLI n’ont aucune autorité sur ce processus amont. Clip
-Studio s’exécute aussi dans Chrome, via WASM mono-thread, sans plafond CPU du
-système d’exploitation. L’interface de l’application ne mesure pas directement
-le CPU navigateur; sa temporisation peut donc réduire le débit sans garantir
-une réduction CPU égale.
+Le calcul navigateur s’exécute par onglet et n’observe pas les autres onglets ni
+les processus. Les timers peuvent être retardés par l’ordonnanceur, le
+throttling d’arrière-plan ou d’autres travaux de l’event loop; l’adaptation
+n’offre donc pas de mesure CPU globale ni de garantie de partage. Le
+téléverseur natif intégré de Peergos tourne dans Chrome et n’utilise pas la
+file du Media Center, le `.env` ou le cgroup du CLI. Clip Studio FFmpeg WASM
+reste aussi côté navigateur, sans quota CPU du système d’exploitation; ses
+limites applicatives de taille et de durée restent distinctes.
 
 ### Priorisation
 
 | Amélioration | I | A | E | S = I×A/E | Décision |
 |---|---:|---:|---:|---:|---|
-| Borner les blocs d’upload et le quota FFmpeg natif, temporiser de façon coopérative et tester les transitions pause/reprise par mocks | 7 | 9 | 2 | 31,5 | Retenue |
+| Réduire les pics CPU avec plafonds configurés, adaptation event-loop par onglet et échantillonnage host/cgroup fail-closed | 9 | 10 | 4 | 22,5 | Retenue |
 
-L’amélioration cible les pics de calcul en limitant le travail par bloc et le
-processus natif, sans augmenter la concurrence ni les copies en mémoire. Le
-score d’alignement reste élevé car la file conserve l’upload de masse avec une
-progression et une pause explicites. Le score d’effort est faible à modéré car
-les composants existants acceptent déjà les limites, la sérialisation et les
-mocks de temps; aucune dépendance ou implémentation externe n’est ajoutée.
+L’impact est élevé après la surcharge observée; l’alignement est élevé car le
+budget s’adapte à la ressource disponible tout en gardant la file séquentielle
+et la progression visible. L’effort passe à quatre unités, car le réglage exige
+deux contrôleurs avec différentes sources de mesure, de l’hystérésis, un
+fail-closed cgroup et des régressions synthétiques dédiées. Aucun code externe
+ni nouvelle dépendance n’est ajouté.

@@ -228,33 +228,44 @@ l’hôte.
 Les variables `MEDIA_FFMPEG_THREADS`, `MEDIA_FFMPEG_CPU_QUOTA_PERCENT`,
 `MEDIA_FFMPEG_TIMEOUT_SECONDS`, `MEDIA_MAX_INPUT_BYTES` et
 `MEDIA_MAX_OUTPUT_BYTES` bornent le traitement local par FFmpeg. L’exemple
-utilise un thread FFmpeg, mais son quota cgroup est indépendant :
-`MEDIA_FFMPEG_CPU_QUOTA_PERCENT=50` limite chaque tâche lancée par l’outil à
-50 % d’un cœur logique; la plage acceptée est de 1 à 50 %. Le vérificateur
-contrôle le quota effectif du cgroup avant l’exécution. Ce paramètre ne change
-pas le nombre de threads et ne plafonne pas le conteneur Peergos ni les autres
-processus. Le délai par défaut est de deux heures (quatre heures au maximum
-accepté par l’outil), avec 20 Gio par entrée et 30 Gio par sortie. Le
-traitement ne charge pas volontairement l’entrée complète en mémoire; les
-limites de taille protègent aussi le temps de calcul et l’espace de travail.
-Un dépassement arrête le travail et supprime la sortie temporaire, sans
-modifier la source.
+utilise un thread FFmpeg. `MEDIA_FFMPEG_CPU_QUOTA_PERCENT=50` est un plafond,
+pas une allocation fixe; sa plage est de 1 à 50 %. Le runner échantillonne la
+capacité CPU idle de l’hôte à intervalles d’au moins cinq secondes et limite
+la tâche à au plus la moitié de la capacité idle mesurée, sous ce plafond
+configuré. Il réduit le `CPUQuota` du cgroup selon l’échantillon; lorsque la
+capacité cible tombe à zéro, il gèle le scope jusqu’à un échantillon
+utilisable. La vérification du quota ou de l’état gelé échoue en mode fermé si
+le contrôle effectif ne correspond pas à la cible. Le quota reste indépendant
+du nombre de threads. Il ne plafonne pas le conteneur Peergos ni les autres
+processus. Entre deux échantillons, la charge de l’hôte peut évoluer : le
+contrôle a donc un délai de réaction d’au moins la cadence d’échantillonnage et
+ne promet pas une connaissance CPU instantanée. Le délai par défaut est de
+deux heures (quatre heures au maximum accepté par l’outil), avec 20 Gio par
+entrée et 30 Gio par sortie. Le traitement ne charge pas volontairement
+l’entrée complète en mémoire; les limites de taille protègent aussi le temps
+de calcul et l’espace de travail. Un dépassement arrête le travail et supprime
+la sortie temporaire, sans modifier la source.
 
 La file d’import du Media Center conserve une seule tâche et un seul bloc en
 vol, limité à 1 Mio. `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` vise 50 % par défaut et
-est borné à 1–50 %; l’application temporise après chaque bloc selon le temps
-écoulé sur la requête. C’est une régulation coopérative, pas un compteur CPU :
-JavaScript dans le navigateur ne peut pas mesurer la part réelle du CPU, et la
-durée inclut l’attente réseau. La pause/arrêt sont vérifiés pendant cette
-temporisation; la progression ne valide que les blocs confirmés par le
-serveur. Cela peut réduire le débit même quand la requête consomme peu de CPU.
-Ce mécanisme ne pose pas de limite de ressources système.
+est borné à 1–50 %; il s’agit d’un plafond par onglet que le contrôleur
+adaptatif peut seulement abaisser. Il utilise le retard des temporisateurs de
+la boucle événementielle comme signal indirect : plus de 50 ms divise le
+plafond par deux; 20 observations à 25 ms ou moins le remontent
+de 5 points, sans dépasser le plafond configuré de 50 %. La temporisation
+coopérative conserve pause/arrêt réactifs; la progression ne valide que les
+blocs confirmés par le serveur. Cette mesure ne lit pas la charge CPU globale
+ni l’utilisation CPU réelle de l’onglet. Elle peut aussi réagir au throttling
+d’arrière-plan ou à la charge de l’event loop; elle ne constitue pas un
+plafond OS ni une garantie de partage CPU.
 
 Le téléverseur natif intégré de Peergos s’exécute dans le Chrome de
-l’utilisateur; les paramètres `.env` et les cgroups du CLI de ce dépôt ne le
-contrôlent pas. Clip Studio s’exécute aussi dans le navigateur via FFmpeg WASM
-mono-thread : ses plafonds de taille et de durée restent applicatifs, sans
-quota CPU du système d’exploitation.
+l’utilisateur et ne passe pas par la file Media Center : ni son `.env`, ni le
+contrôleur de duty cycle de nos onglets, ni les cgroups du CLI ne le contrôlent.
+L’adaptation du navigateur est locale à chaque onglet et n’observe pas la
+charge d’autres onglets/processus. Clip Studio s’exécute aussi dans le
+navigateur via FFmpeg WASM mono-thread : ses plafonds de taille et de durée
+restent applicatifs, sans quota CPU du système d’exploitation.
 
 Clip Studio et la file d’import du Media Center sont des applications statiques
 isolées dans Peergos et ne doivent jamais télécharger ni lire `.env`. Leurs
