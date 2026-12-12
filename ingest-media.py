@@ -31,11 +31,79 @@ TMDB_IMAGES = "https://image.tmdb.org"
 TMDB_ATTRIBUTION = "This product uses the TMDB API but is not endorsed or certified by TMDB."
 USER_AGENT = "guuu-media-ingest/1.0"
 HTTP_TIMEOUT = 20
-PROCESS_TIMEOUT = 60 * 60 * 8
+PROCESS_TIMEOUT = 60 * 60 * 2
+_ENV_FILE_UNSET = object()
+
+# These are safe defaults for modest workstations. Hard bounds prevent an
+# accidental .env value from removing the resource limits altogether.
+MEDIA_LIMIT_SPECS = {
+    "MEDIA_FFMPEG_THREADS": (2, 1, 4),
+    "MEDIA_FFMPEG_TIMEOUT_SECONDS": (PROCESS_TIMEOUT, 60, 60 * 60 * 4),
+    "MEDIA_MAX_INPUT_BYTES": (20 * 1024**3, 1024**2, 100 * 1024**3),
+    "MEDIA_MAX_OUTPUT_BYTES": (30 * 1024**3, 1024**2, 120 * 1024**3),
+}
 
 
 class IngestError(Exception):
     """An expected, safe-to-display ingestion failure."""
+
+
+def load_media_limits(*, environ: dict[str, str] | None = None,
+                      env_file: Path | str | None | object = _ENV_FILE_UNSET) -> dict[str, int]:
+    """Load only the non-secret media resource keys from .env and the process.
+
+    The process environment takes precedence. This deliberately does not use a
+    shell, expand values, or print configuration contents.
+    """
+    if env_file is _ENV_FILE_UNSET:
+        env_path: Path | None = Path(__file__).resolve().with_name(".env")
+    elif env_file is None:
+        env_path = None
+    else:
+        env_path = Path(env_file)
+
+    raw_values: dict[str, str] = {}
+    if env_path is not None:
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                key, value = stripped.split("=", 1)
+                key = key.strip()
+                if key in MEDIA_LIMIT_SPECS:
+                    raw_values[key] = value.strip()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise IngestError("Could not read the media resource settings file.") from None
+
+    process_values = os.environ if environ is None else environ
+    raw_values.update({key: str(process_values[key]).strip()
+                       for key in MEDIA_LIMIT_SPECS if key in process_values})
+
+    limits: dict[str, int] = {}
+    for key, (default, minimum, maximum) in MEDIA_LIMIT_SPECS.items():
+        raw = raw_values.get(key, str(default))
+        if not re.fullmatch(r"[0-9]+", raw):
+            raise IngestError(f"{key} must be a positive whole number.")
+        value = int(raw)
+        if not minimum <= value <= maximum:
+            raise IngestError(f"{key} is outside its supported safe range.")
+        limits[key] = value
+    return limits
+
+
+def check_input_size(source: Path, maximum: int) -> int:
+    try:
+        size = source.stat().st_size
+    except OSError:
+        raise IngestError("Input must be an existing regular file.") from None
+    if not source.is_file():
+        raise IngestError("Input must be an existing regular file.")
+    if size > maximum:
+        raise IngestError("Input exceeds MEDIA_MAX_INPUT_BYTES; no conversion was started.")
+    return size
 
 
 class _TrustedHostRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -287,8 +355,8 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT) -> subproces
         raise IngestError(f"Could not start {Path(argv[0]).name}.") from None
 
 
-def probe_media(source: Path, ffprobe: str) -> dict[str, Any]:
-    completed = run_program([ffprobe, "-v", "error", "-show_streams", "-of", "json", str(source)])
+def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT) -> dict[str, Any]:
+    completed = run_program([ffprobe, "-v", "error", "-show_streams", "-of", "json", str(source)], timeout=timeout)
     try:
         result = json.loads(completed.stdout)
     except json.JSONDecodeError:
@@ -298,8 +366,14 @@ def probe_media(source: Path, ffprobe: str) -> dict[str, Any]:
     return result
 
 
-def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: str) -> dict[str, Any]:
-    streams = probe_media(source, ffprobe)["streams"]
+def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: str,
+                    limits: dict[str, int] | None = None,
+                    streams: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    if limits is None:
+        limits = load_media_limits()
+    check_input_size(source, limits["MEDIA_MAX_INPUT_BYTES"])
+    if streams is None:
+        streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])["streams"]
     video = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
     audios = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"]
     if video is None:
@@ -320,10 +394,21 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
         raise IngestError(f"Unsupported video/audio codec combination: {video_codec or 'unknown'} / {','.join(audio_codecs) or 'none'}.")
     temporary = _temp_path(destination)
     try:
-        args = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source), "-map", "0:v:0", "-map", "0:a?", *video_args, "-movflags", "+faststart", str(temporary)]
-        run_program(args)
+        thread_count = limits["MEDIA_FFMPEG_THREADS"]
+        args = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y"]
+        if strategy != "remux-copy":
+            args.extend(["-filter_threads", "1", "-threads:v", str(thread_count), "-threads:a", "1"])
+        args.extend(["-i", str(source), "-map", "0:v:0", "-map", "0:a?", *video_args])
+        if strategy != "remux-copy":
+            if strategy == "transcode-h264-aac":
+                args.extend(["-threads:v", str(thread_count)])
+            args.extend(["-threads:a", "1"])
+        args.extend(["-movflags", "+faststart", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)])
+        run_program(args, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
         if not temporary.is_file() or temporary.stat().st_size == 0:
             raise IngestError("ffmpeg completed without producing an output file.")
+        if temporary.stat().st_size >= limits["MEDIA_MAX_OUTPUT_BYTES"]:
+            raise IngestError("ffmpeg reached MEDIA_MAX_OUTPUT_BYTES; the incomplete output was discarded.")
         finalize_no_clobber(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
@@ -331,7 +416,10 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
 
 
 def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, Any]], ffmpeg: str,
-                      language: str, *, filename_prefix: str = "") -> list[dict[str, str]]:
+                      language: str, *, filename_prefix: str = "",
+                      limits: dict[str, int] | None = None) -> list[dict[str, str]]:
+    if limits is None:
+        limits = load_media_limits()
     outputs = []
     candidates = [s for s in streams if s.get("codec_type") == "subtitle" and str(s.get("codec_name", "")).lower() in {"subrip", "srt"}]
     created: list[Path] = []
@@ -342,9 +430,11 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
             destination = output_dir / filename
             temporary = _temp_path(destination)
             try:
-                run_program([ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source), "-map", f"0:{stream['index']}", "-c:s", "webvtt", str(temporary)])
+                run_program([ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source), "-map", f"0:{stream['index']}", "-c:s", "webvtt", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)], timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
                 if not temporary.is_file() or temporary.stat().st_size == 0:
                     raise IngestError("ffmpeg did not produce the expected WebVTT subtitle.")
+                if temporary.stat().st_size >= limits["MEDIA_MAX_OUTPUT_BYTES"]:
+                    raise IngestError("ffmpeg reached MEDIA_MAX_OUTPUT_BYTES while extracting subtitles.")
                 finalize_no_clobber(temporary, destination)
                 created.append(destination)
                 outputs.append({"lang": lang, "label": lang, "file": filename})
@@ -435,6 +525,8 @@ def video_command(args: argparse.Namespace) -> None:
     source = Path(args.input).expanduser().resolve()
     if not source.is_file():
         raise IngestError("Input must be an existing regular file.")
+    limits = load_media_limits()
+    check_input_size(source, limits["MEDIA_MAX_INPUT_BYTES"])
     kind = args.kind
     title = args.title.strip()
     if not title:
@@ -460,7 +552,7 @@ def video_command(args: argparse.Namespace) -> None:
         raise IngestError("Input and output paths must be different.")
     ffprobe = require_program("ffprobe")
     ffmpeg = require_program("ffmpeg")
-    streams = probe_media(source, ffprobe)["streams"]
+    streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])["streams"]
     metadata: dict[str, Any] = {"schemaVersion": 1, "type": "movie" if kind == "movie" else "series",
                                 "title": title, "originalTitle": title, "year": year, "overview": "", "genres": [],
                                 "rating": None, "durationMinutes": None, "cast": [], "source": {"provider": "manual"}}
@@ -488,11 +580,11 @@ def video_command(args: argparse.Namespace) -> None:
         raise IngestError(f"Refusing to overwrite existing file: {existing}")
     created: list[Path] = []
     try:
-        transcode_video(source, destination, ffmpeg=ffmpeg, ffprobe=ffprobe)
+        transcode_video(source, destination, ffmpeg=ffmpeg, ffprobe=ffprobe, limits=limits, streams=streams)
         created.append(destination)
         subtitle_prefix = f"{video_stem}." if kind == "tv" else ""
         subtitle_files = extract_subtitles(source, destination.parent, streams, ffmpeg, args.subtitle_language,
-                                           filename_prefix=subtitle_prefix)
+                                           filename_prefix=subtitle_prefix, limits=limits)
         created.extend(destination.parent / item["file"] for item in subtitle_files)
         if kind == "movie":
             metadata["videoFile"] = destination.name
