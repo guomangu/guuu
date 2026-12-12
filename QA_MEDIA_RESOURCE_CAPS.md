@@ -24,7 +24,7 @@ Ces contrôles de taille et de durée ne sont **pas** un plafond RSS du navigate
 
 Chaque invocation locale de `ffmpeg`/`ffprobe` requiert Linux, cgroup v2 et le scope utilisateur systemd. Avant l’exécution, le wrapper vérifie les valeurs effectives du cgroup enfant :
 
-- `MemoryMax=1610612736` octets (1,5 GiB) par processus;
+- `MemoryMax=1610612736` octets (1,5 GiB) par tâche/scope cgroup (runner ffmpeg/ffprobe et ses descendants);
 - `MemorySwapMax=0`;
 - `CPUQuota=100%` par défaut (un cœur); la configuration peut monter jusqu’à deux threads/200%, avec un maximum dur de deux;
 - un processus média à la fois et arrêt du scope après dépassement du délai configuré (2 heures par défaut, 4 heures maximum).
