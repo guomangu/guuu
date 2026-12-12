@@ -315,9 +315,8 @@ def check_resource_gate(
 ) -> None:
     """Gate launch on RAM and swap over ``samples`` intervals (default 10 s).
 
-    Each interval allows at most 64 KiB/s of isolated swap-in, with at most
-    1 MiB total over the window and no more than two consecutive non-zero
-    intervals. Any swap-out or decreasing vmstat counter is rejected.
+    Each interval allows at most 64 KiB/s of swap-in, with at most 1 MiB total
+    over the window. Any swap-out or decreasing vmstat counter is rejected.
     ``pswpin``/``pswpout`` are page counts, converted using the host page size.
     """
     if samples < 1 or interval <= 0:
@@ -338,7 +337,6 @@ def check_resource_gate(
         raise
     except (OSError, ValueError):
         raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
-    consecutive_swap_in = 0
     total_swap_in_bytes = 0
     per_interval_limit_bytes = 64 * 1024 * interval
 
@@ -372,12 +370,6 @@ def check_resource_gate(
         if total_swap_in_bytes > 1024 * 1024:
             raise RunnerError("Swap-in exceeded 1 MiB during preflight; refusing to start Peergos.")
 
-        if swap_in_pages:
-            consecutive_swap_in += 1
-            if consecutive_swap_in > 2:
-                raise RunnerError("Swap-in persisted for more than two consecutive intervals; refusing to start Peergos.")
-        else:
-            consecutive_swap_in = 0
         previous_mem = current_mem
         previous_swap = current_swap
 
