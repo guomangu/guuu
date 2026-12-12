@@ -14,6 +14,7 @@ except ImportError:  # pragma: no cover - cgroup MemoryMax remains authoritative
     resource = None
 
 SECONDARY_ADDRESS_SPACE_LIMIT_BYTES = 4 * 1024**3
+MAX_CPU_QUOTA_PERCENT = 50
 
 
 def _unescape_mount_path(value: str) -> str:
@@ -54,7 +55,10 @@ def _read_integer(path: Path) -> int:
     return int(value)
 
 
-def verify_limits(memory_limit_bytes: int, cpu_cores: int) -> None:
+def verify_limits(memory_limit_bytes: int, cpu_quota_percent: int) -> None:
+    if (isinstance(cpu_quota_percent, bool) or not isinstance(cpu_quota_percent, int)
+            or not 1 <= cpu_quota_percent <= MAX_CPU_QUOTA_PERCENT):
+        raise RuntimeError("the requested CPU quota is outside the supported safe range")
     directory = _read_cgroup_dir()
     memory_max = _read_integer(directory / "memory.max")
     swap_max = _read_integer(directory / "memory.swap.max")
@@ -62,7 +66,7 @@ def verify_limits(memory_limit_bytes: int, cpu_cores: int) -> None:
     if len(cpu_values) != 2 or not cpu_values[0].isdecimal() or not cpu_values[1].isdecimal():
         raise RuntimeError("cpu.max is not a finite CPU quota")
     quota, period = map(int, cpu_values)
-    if period <= 0 or quota <= 0 or quota != cpu_cores * period:
+    if period <= 0 or quota <= 0 or quota * 100 != cpu_quota_percent * period:
         raise RuntimeError("the cgroup CPU quota does not match the requested ceiling")
     if memory_max <= 0 or memory_max > memory_limit_bytes:
         raise RuntimeError("the cgroup memory.max exceeds or does not match the requested ceiling")
@@ -89,11 +93,11 @@ def main(argv: list[str]) -> int:
     try:
         separator = argv.index("--")
         memory_limit_bytes = int(argv[1])
-        cpu_cores = int(argv[2])
+        cpu_quota_percent = int(argv[2])
         command = argv[separator + 1 :]
-        if memory_limit_bytes <= 0 or cpu_cores <= 0 or not command:
+        if memory_limit_bytes <= 0 or not command:
             raise ValueError
-        verify_limits(memory_limit_bytes, cpu_cores)
+        verify_limits(memory_limit_bytes, cpu_quota_percent)
         apply_virtual_memory_ceiling(memory_limit_bytes)
     except (ValueError, RuntimeError, OSError):
         print("Media cgroup resource limits were unavailable or did not match; the child was not started.", file=sys.stderr)
