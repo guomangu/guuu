@@ -146,7 +146,7 @@ test('upload queue avoids full-file reads and range recovery uses bounded window
   assert.match(source, /chunk\.size\s*>\s*MAX_CHUNK_BYTES/);
 });
 
-test('100 synthetic files are queued in stable relative-path order and only one transfer is active', async () => {
+test('1000 synthetic files are queued in stable relative-path order and only one transfer is active', async () => {
   let releaseFirst;
   let firstCallStarted;
   const firstStarted = new Promise((resolve) => { firstCallStarted = resolve; });
@@ -171,12 +171,13 @@ test('100 synthetic files are queued in stable relative-path order and only one 
     },
   });
 
-  const files = Array.from({ length: 100 }, (_value, index) => {
+  const files = Array.from({ length: 1000 }, (_value, index) => {
     const extension = index % 2 === 0 ? 'mkv' : 'mp4';
     return fakeFile(`Films/Season 01/Episode ${String(99 - index).padStart(3, '0')}.${extension}`, 8, extension === 'mkv' ? 'video/x-matroska' : 'video/mp4');
   });
   const queued = queue.enqueue(files);
-  assert.equal(queued.length, 100);
+  assert.equal(queued.length, 1000);
+  assert.equal(queue.getState().queuedFiles, 1000);
   const queueView = queue.getItems();
   const queuePaths = Array.from(queueView, (entry) => entry.relativePath);
   assert.deepEqual(queuePaths, [...queuePaths].sort());
@@ -189,7 +190,7 @@ test('100 synthetic files are queued in stable relative-path order and only one 
   await run;
 
   assert.equal(maxActive, 1);
-  assert.equal(order.length, 100);
+  assert.equal(order.length, 1000);
   assert.deepEqual(order, [...order].sort(), 'relative paths are uploaded in stable order');
   assert.ok(queue.getItems().every((entry) => entry.status === 'done'));
 });
@@ -266,16 +267,47 @@ test('completed uploads release their File reference and queue rendering coalesc
   const queueSource = fs.readFileSync(queuePath, 'utf8');
   assert.match(queueSource, /item\.status = "done";[\s\S]{0,100}item\.file = null;/,
     'a completed item no longer retains the browser File object');
+  assert.match(queueSource, /PROGRESS_EMIT_INTERVAL_MS\s*=\s*1000/,
+    'full queue snapshots for byte progress are limited to one per second');
 
   const appSource = read('peergos-mediacenter/assets/js/app.js');
-  const renderScheduler = /function scheduleUploadQueueRender\(\)\s*\{([\s\S]*?)\n  \}/.exec(appSource)?.[1];
+  const renderScheduler = /function scheduleUploadQueueRender\([^)]*\)\s*\{([\s\S]*?)\n  \}/.exec(appSource)?.[1];
   assert.ok(renderScheduler, 'the upload renderer has a dedicated scheduler');
   assert.match(renderScheduler, /if \(state\.uploadRenderTimer !== null\) return;/,
     'updates arriving inside a scheduled window share one render');
   assert.match(renderScheduler, /window\.setTimeout\([\s\S]*?,\s*250\);/,
     'bulk progress renders are limited to at most four per second');
-  assert.match(renderScheduler, /state\.uploadRenderTimer = null;\s*renderUploadQueue\(\);/,
+  assert.match(renderScheduler, /state\.uploadRenderTimer = null;\s*renderUploadQueue\(state\.uploadRenderItems, state\.uploadRenderQueueState\);/,
     'the next update can schedule a fresh render after the timer fires');
+});
+
+test('mass queues render 100 visible rows while global totals and the active file stay visible', () => {
+  const html = read('peergos-mediacenter/assets/index.html');
+  const appSource = read('peergos-mediacenter/assets/js/app.js');
+  const css = read('peergos-mediacenter/assets/css/app.css');
+
+  assert.match(appSource, /const UPLOAD_ROWS_PER_PAGE\s*=\s*100/,
+    'the DOM row count has a fixed ceiling independent of the total queue size');
+  assert.match(appSource, /const pageCount = Math\.max\(1, Math\.ceil\(items\.length \/ UPLOAD_ROWS_PER_PAGE\)\)/,
+    'page navigation is derived from the whole queue');
+  assert.match(appSource, /const visibleItems = items\.slice\(pageStart, pageStart \+ UPLOAD_ROWS_PER_PAGE\)/,
+    'only one bounded page is rendered at a time');
+  assert.match(appSource, /for \(const item of items\)/,
+    'status and byte totals traverse the complete queue');
+  assert.match(appSource, /for \(let itemIndex = 0; itemIndex < visibleItems\.length/,
+    'DOM updates traverse only the visible page');
+  assert.match(appSource, /const total = items\.length/);
+  assert.match(appSource, /const activeNode = \$\('#upload-active-item'\)/,
+    'the active file is announced even when it is on another page');
+  assert.match(appSource, /upload-active-item[\s\S]{0,500}activeLabel/);
+
+  for (const id of ['upload-queue-pages', 'upload-page-prev', 'upload-page-next', 'upload-page-label', 'upload-active-item']) {
+    assert.match(html, new RegExp(`id=["']${id}["']`), `missing upload UI control #${id}`);
+  }
+  assert.match(html, /id=["']upload-queue-pages["'][^>]*aria-label=/,
+    'pagination is named for assistive technology');
+  assert.match(css, /\.upload-queue-pages\[hidden\]\s*\{\s*display:\s*none\s*;?\s*\}/,
+    'the unused pagination controls remain hidden for short queues');
 });
 
 test('the queue requires an explicit current write grant and accepts temporary grants', async () => {
