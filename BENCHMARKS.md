@@ -414,13 +414,18 @@ fenêtre de réaction où la valeur observée peut être en retard.
 | Source | Licence / limites examinées | Idée retenue |
 |---|---|---|
 | [Documentation officielle Peergos — Uploading a file](https://book.peergos.org/dev/upload.html) | Source déjà documentée au Cycle 12 : Peergos décrit des sections chiffrées jusqu’à 5 Mio; la documentation ne mesure pas l’activité CPU du navigateur. Aucun code n’est repris. | Continuer à transférer les sections en série, mais plafonner les blocs de cette application à 1 Mio pour limiter les données et le travail non annulable par requête. |
-| Contrôleur de la file Media Center | Code interne; pas de dépendance ajoutée. Les retards de timer donnent un signal indirect d’encombrement de l’event loop, mais ne représentent ni l’usage CPU ni la charge globale de l’hôte. | Traiter `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` comme plafond par onglet : le diviser par deux après un retard supérieur à 50 ms; le relever de 5 points après 20 échantillons à 25 ms ou moins, sans dépasser 50 %. |
+| Contrôleur de la file Media Center | Code interne; pas de dépendance ajoutée. Les retards de timer donnent un signal indirect d’encombrement de l’event loop, mais ne représentent ni l’usage CPU ni la charge globale de l’hôte. | Traiter `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` comme plafond par onglet : le diviser par deux après un retard supérieur à 50 ms, jusqu’à 1 %; ajouter 1 point seulement après 30 s cumulées de sommeil effectivement réactif (réveil retardé de 25 ms ou moins), sans dépasser le plafond configuré de 50 %. |
 | `ingest-media.py` et `tools/run_limited_media_process.py` | Code interne; le quota cgroup natif et la temporisation JavaScript sont des contrôles distincts. Aucune dépendance externe n’est ajoutée. | Adapter le quota natif à l’idle échantillonné, le vérifier avant/après les changements et geler le scope si la cible est zéro. Ne pas traiter le quota comme une limite Chrome ou Peergos. |
 
-Le calcul navigateur s’exécute par onglet et n’observe pas les autres onglets ni
-les processus. Les timers peuvent être retardés par l’ordonnanceur, le
-throttling d’arrière-plan ou d’autres travaux de l’event loop; l’adaptation
-n’offre donc pas de mesure CPU globale ni de garantie de partage. Le
+Le contrôleur navigateur réduit rapidement le duty cycle après un réveil
+retardé de plus de 50 ms et ne relève son plafond que d’un point après 30 s de
+sommeils cumulés dont le réveil est réellement réactif (retard <=25 ms). Un
+retard intermédiaire réinitialise cette durée de récupération. L’adaptation
+s’exécute par onglet et n’observe pas les autres onglets ni les processus; les
+timers peuvent être affectés par l’ordonnanceur, le throttling d’arrière-plan
+et le comportement particulier des navigateurs mobiles. Elle ne mesure pas le
+CPU global ou la charge réelle de l’onglet et n’applique aucun quota système;
+ce n’est pas une garantie de partage. Le
 téléverseur natif intégré de Peergos tourne dans Chrome et n’utilise pas la
 file du Media Center, le `.env` ou le cgroup du CLI. Clip Studio FFmpeg WASM
 est désormais suspendu fail-closed : ses limites historiques de taille et de
@@ -451,15 +456,16 @@ peut abandonner l’opération sans produire une sortie complète et ne fournit
 pas le contrôle CPU/mémoire nécessaire pour la réactiver. La page n’a pas
 d’interface permettant de placer ce Worker dans le cgroup du processus natif.
 
-Le choix de sécurité est donc de garder WASM fermé et de proposer une
+Le choix de sécurité est donc de garder WASM fermé et d’utiliser une
 conversion locale native, lancée explicitement par le CLI et placée dans le
-cgroup vérifié existant. `ingest-media.py video` convertit un média entier;
-le sous-commande `clip` du Cycle 33 vise les opérations natives explicitement
-exposées (`cut-mp4`, `remux-mp4`, `audio-mp3`, `audio-aac`) sous `run_program`.
-Cette commande CLI n’est pas un pont entre l’UI web et le système de fichiers
-local; son intégration est manuelle. Les entrées doivent rester intactes, la
-destination explicite et sans écrasement, et les ressources sous les contrôles
-du runner. Cette faisabilité reste soumise aux validations de fin de jalon. Le serveur
+cgroup vérifié existant. `ingest-media.py clip` expose les opérations
+`cut-mp4`, `remux-mp4`, `audio-mp3` et `audio-aac` sous `run_program`; le
+transcodage complet `video` et le staging `stage` restent inchangés. Cette
+commande CLI n’est pas un pont entre l’UI web et le système de fichiers local;
+son utilisation est manuelle. Les entrées restent intactes, la destination
+est explicite et sans écrasement, et les temporaires sont supprimés après
+échec/interruption. Le scope natif vérifie les limites mémoire, swap et CPU.
+Le serveur
 `tools/preview_api.py` n’est qu’un mock de prévisualisation et ne doit pas
 recevoir ni convertir les médias utilisateur. Un service web dédié exigerait
 une authentification, un quota CPU/RAM/disque vérifié, une gestion de durée de
@@ -467,34 +473,31 @@ vie des entrées/sorties et une frontière Peergos correctement sécurisée; ce
 service n’est pas introduit par ce cycle.
 
 La latence n’est pas un critère d’acceptation : le traitement peut ralentir ou
-attendre aussi longtemps que nécessaire. Le contrat visé pour `clip` autorise
-une attente initiale sans échéance et appelle `run_program(timeout=None)` pour
-ne pas tuer une tâche suspendue par son délai mur; il doit garder les sondes
-mémoire périodiques et le cgroup vérifié. Le contrôleur natif conserve un quota
-minimal de 1 % d’un cœur tant qu’un budget calculé positif existe; à budget nul
-il gèle le scope et attend jusqu’à un nouvel échantillon positif, puis vérifie
-la reprise. Cette attente indéfinie ne sera revendiquée qu’après preuve que le
-timeout et les sondes mémoire restent corrects. La mesure doit correspondre
-aux CPU réellement accessibles au processus; un calcul sur les compteurs
-agrégés de l’hôte multiplié par le nombre de CPU d’affinité peut surestimer la
-capacité si l’affinité vise un sous-ensemble occupé.
+attendre aussi longtemps que nécessaire. Pour `clip`, l’attente initiale est
+sans échéance et `run_program(timeout=None)` ne tue pas le processus sur une
+deadline mur; les sondes mémoire périodiques, le cgroup, les limites de sortie
+et le nettoyage sur Ctrl-C restent actifs. Tant que le budget calculé est
+positif, le quota natif peut descendre à 1 % d’un cœur; à budget nul, le scope
+est gelé et attend un nouvel échantillon positif avant reprise vérifiée. Le
+budget s’appuie maintenant sur les compteurs per-CPU des seuls CPU présents
+dans l’affinité du processus; si un compteur manque ou si l’affinité change,
+le traitement échoue fermé. Ces contrôles CPU et transitions ont été testés
+avec des échantillons/systèmes simulés, pas avec un cgroup réel.
 
 | Source de comparaison | Licence / limites examinées | Idée retenue |
 |---|---|---|
-| [WHATWG HTML — Web Workers, terminaison](https://html.spec.whatwg.org/multipage/workers.html#dom-worker-terminate) | Standard HTML vivant; consulté pour la sémantique de `Worker.terminate()`. Il permet un arrêt immédiat, mais ne spécifie ni pause coopérative de `ffmpeg.exec` ni quota CPU système. Aucune reprise de code ou dépendance. | Un contrôle web qui ne sait qu’arrêter un Worker ne suffit pas à garantir une conversion récupérable à budget nul; maintenir WASM fermé tant que la régulation n’est pas vérifiée. |
-| `ingest-media.py` et `tools/run_limited_media_process.py` | Code interne; le runner natif vérifie son cgroup et ses plafonds. Ce périmètre ne donne pas au navigateur le droit d’exécuter une commande locale. | Préférer un chemin CLI natif local et plafonné aux limites de taille/délai du Worker; ne pas prétendre que le CLI est une intégration UI transparente. |
+| [WHATWG HTML — Web Workers, terminaison](https://html.spec.whatwg.org/multipage/workers.html#dom-worker-terminate) | Standard HTML vivant; consulté pour la sémantique de `Worker.terminate()`. Il permet un arrêt immédiat, mais ne spécifie ni pause coopérative de `ffmpeg.exec` ni quota CPU système. Aucune reprise de code ou dépendance. | Un contrôle web qui ne sait qu’arrêter un Worker ne suffit pas à garantir une conversion récupérable à budget nul; le WASM reste suspendu et les opérations Clip se font manuellement avec le CLI natif. |
+| `ingest-media.py` et `tools/run_limited_media_process.py` | Code interne; le runner natif vérifie son cgroup et ses plafonds. Ce périmètre ne donne pas au navigateur le droit d’exécuter une commande locale. | Utiliser le CLI local `clip` pour les quatre conversions documentées; conserver une frontière manuelle explicite, sans prétendre à une intégration UI transparente. |
 | `tools/preview_api.py` | Mock interne qui sert des fixtures; il n’offre pas une frontière de conversion production ni une authentification pour des médias utilisateur. | Ne pas le détourner. Tout futur service de conversion devra établir ses propres contrôles d’identité, de quota, de stockage temporaire et de nettoyage. |
 
 | Amélioration | I | A | E | S = I×A/E | Décision |
 |---|---:|---:|---:|---:|---|
-| Rétablir les opérations Clip Studio par une voie native réellement plafonnée; garder WASM fermé tant que CPU/RAM ne peuvent être régulés et testés | 10 | 10 | 6 | 16,7 | Priorité immédiate |
+| Offrir les opérations de conversion Clip via un CLI natif réellement plafonné; garder le chemin WASM fermé tant que CPU/RAM navigateur ne peuvent être régulés | 10 | 10 | 6 | 16,7 | Intégrée par le Cycle 33; interface WASM toujours suspendue |
 
 L’impact est critique après les pics de ressources observés et l’alignement est
-maximal avec la protection des hôtes et l’intégrité des médias. L’effort monte
-à six unités car il faut auditer l’écart entre les opérations Clip Studio et
-le CLI, appliquer les protections d’écriture et de ressources et tester
-pause/reprise avec des contrôles synthétiques. Aucun code externe n’est copié
-et aucune dépendance n’est ajoutée. Tant qu’un chemin équivalent n’est pas
-prouvé, l’interface affiche explicitement sa suspension; les tests
-antérieurs FFmpeg/WASM restent une preuve historique et ne réactivent pas
-l’action.
+maximal avec la protection des hôtes et l’intégrité des médias. Les contrôles
+synthétiques couvrent les arguments bornés, l’affinité CPU, le freeze/reprise,
+l’attente sans échéance et la régulation de duty cycle. Aucun code externe
+n’est copié et aucune dépendance n’est ajoutée. L’interface Clip Studio reste
+fail-closed et n’appelle pas le CLI; les anciennes validations FFmpeg/WASM ne
+réactivent pas le traitement dans le navigateur.
