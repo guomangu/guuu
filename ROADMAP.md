@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-12T16:56:11+01:00_
+_Dernière mise à jour : 2026-12-12T17:00:43+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -58,5 +58,7 @@ _Dernière mise à jour : 2026-12-12T16:56:11+01:00_
   - Tests main PASS : upload queue 21/21, P4 48/48, Media Center 26/26, P5 95/95, preview 44/44, node-check/diff-check. File 1000/2 TiB conservée, un Blob ≤5 MiB à la fois; interface 100 lignes/page, snapshots 1 Hz. FFmpeg natif 1 GiB/1 cœur, réserve host .env 1 GiB et surveillance/arrêt cgroup; Web Locks commun upload/reprise/Clip même origine/profil, avertissement en fallback par onglet. Mesures synthétiques sans OOM. Conversion de contrôle sur un extrait réel du MKV réussie sous les limites .env; BrowserOS demeure non exécuté en attente du choix de nom Peergos.
 
 État du blocage : Reprise : terminer la revue BrowserOS du parcours de masse et l’acceptation Peergos dès qu’un compte/nom public de test valide est disponible. Les plafonds et optimisations sont intégrés et les suites automatisées passent; le blocage de validation ne doit pas immobiliser les autres facettes.
-- [ ] **Cycle 16 — Fiabilisation de l’orchestration continue** (`IN_PROGRESS` — 2026-12-12T16:04:07+01:00)
+- [x] **Cycle 16 — Fiabilisation de l’orchestration continue** (`DONE` — 2026-12-12T17:00:43+01:00)
   - Auditer et corriger le framework racine : reprise après arrêt, objectifs bloqués qui ne doivent pas immobiliser les autres facettes, supervision durable et diagnostic des causes d’arrêt. La validation Peergos réelle reste un jalon distinct et peut rester bloquée sans empêcher d’autres cycles utiles.
+
+Résultat : framework racine corrigé et commité (845be9d) : service systemd utilisateur relançable, Linger, inhibition de veille, échéance vide, état privé, sauts BLOCKED et télémétrie MCP. Validation : 14/14 tests, compilation Python, diff-check et systemd-analyze verify réussis; le service live est actif, activé et a terminé son premier cycle sans erreur. Cycle 16 terminé; les validations Peergos restent bloquées séparément.
