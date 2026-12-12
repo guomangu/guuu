@@ -60,6 +60,20 @@ python3 ingest-media.py stage \
   --year 2024
 ```
 
+To copy embedded chapter markers from an M4B into the adjacent `metadata.json` sidecar, opt in explicitly:
+
+```sh
+python3 ingest-media.py stage \
+  --input '/path/to/book.m4b' \
+  --output-dir '/srv/media-staging' \
+  --category audiobooks \
+  --title 'Example audiobook' \
+  --author 'Example author' \
+  --extract-chapters
+```
+
+`--extract-chapters` is accepted only for `stage --category audiobooks` with a `.m4b` input. It requires `ffprobe`; the command uses the existing cgroup, CPU, wall-clock and host-memory limits, and caps ffprobe output. At most 100 chapters are written, with titles limited to 200 characters and unique, ordered start times. Invalid individual entries are ignored with a warning. A missing chapter list still stages the audiobook normally and omits the `chapters` field. Corrupt ffprobe JSON or more than 100 embedded chapter entries fail before the destination file or sidecar is created. The source remains untouched, and this option does not transcode or upload the audiobook.
+
 Inspect the command's help output in the checked-out project before scripting it; it lists the accepted categories and flags for the installed revision.
 
 ## Safe workflow
@@ -74,7 +88,7 @@ Inspect the command's help output in the checked-out project before scripting it
 
 The tool uses `ffprobe` to inspect stream codecs, then selects the supported ffmpeg operation: remux H.264/AAC without re-encoding, copy supported H.264 video while converting AC3/EAC3/DTS audio to AAC, or convert HEVC/AV1 video to H.264 with AAC audio. MP4 output uses `-movflags +faststart`; SRT subtitle streams can be exported as WebVTT. These operations need the relevant codecs to be present in the local ffmpeg build. Unsupported or malformed input should fail with an error and leave source files untouched.
 
-Audio, audiobooks, and comics are staged as local copies with metadata; they are not transcoded by this video workflow. The tool does not upload content or contact Peergos.
+Audio, audiobooks, and comics are staged as local copies with metadata; they are not transcoded by this video workflow. Embedded M4B chapters are only extracted when `--extract-chapters` is supplied. The tool does not upload content or contact Peergos.
 
 ## Resource ceilings
 
