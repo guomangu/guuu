@@ -331,11 +331,13 @@
     } catch (error) { status(error.message || 'Impossible d’ouvrir l’archive.', 'error'); }
   }
 
-  function changeMode() {
+  async function changeMode() {
     const requested = $('#mode').value;
     if (requested === 'vertical' && !supportsVertical()) {
-      $('#mode').value = state.mode;
-      status('Le défilement continu nécessite IntersectionObserver. Choisissez Page simple ou Double-page; aucun chargement massif ne sera lancé.', 'error');
+      state.mode = 'single';
+      $('#mode').value = 'single';
+      await render();
+      status('Le défilement continu nécessite IntersectionObserver. Le mode Page simple est activé; aucun chargement massif ne sera lancé.', 'error');
       return;
     }
     state.mode = requested;
