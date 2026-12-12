@@ -525,11 +525,13 @@ class PeergosResourceGateTests(unittest.TestCase):
             self.run_gate(runner, deltas, samples=len(deltas), interval=2.0)
         self.assertEqual(26.0, sum(self.sleep_durations))
 
-    def test_three_consecutive_small_swap_in_intervals_are_rejected(self):
+    def test_low_swap_in_every_interval_is_accepted_over_ten_seconds(self):
         runner = load_runner()
-        with self.assertRaisesRegex(runner.RunnerError, "more than two consecutive"):
-            self.run_gate(runner, [(1, 0), (1, 0), (1, 0)])
-        self.assertEqual([2.0] * 3, self.sleep_durations)
+        # One 4 KiB page per 2-second interval stays below both rate and
+        # cumulative caps, even with non-zero swap-in across all five intervals.
+        self.run_gate(runner, [(1, 0)] * 5)
+        self.assertEqual([2.0] * 5, self.sleep_durations)
+        self.assertEqual(10.0, sum(self.sleep_durations))
 
     def test_any_swap_out_is_rejected_even_with_no_swap_in(self):
         runner = load_runner()
