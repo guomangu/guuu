@@ -5,13 +5,33 @@
   <title>Kanban — Peergos</title><link rel="stylesheet" href="css/app.css"><script defer src="js/app.js"></script>
 </head>
 <body>
+    <a class="global-skip-link" href="#main">Aller au contenu</a>
+    <nav class="global-nav" data-global-nav data-app-key="kanban" aria-label="Navigation globale des applications">
+      <button class="global-back" data-global-back type="button" aria-label="Retour à la page précédente"><span aria-hidden="true">←</span> Retour</button>
+      <strong class="global-current" data-current-app aria-current="page">Kanban</strong>
+      <details class="global-app-menu">
+        <summary>Applications</summary>
+        <div class="global-app-links" aria-label="Toutes les applications">
+          <a data-app-link="media-center" href="/">Media Center</a>
+          <a data-app-link="pdf-studio" href="/apps/pdf-studio/">PDF Studio</a>
+          <a data-app-link="kanban" href="/apps/kanban/" aria-current="page" class="is-current">Kanban</a>
+          <a data-app-link="clip-studio" href="/apps/clip-studio/">Clip Studio</a>
+          <a data-app-link="calendar-view" href="/apps/calendar-view/">Agenda</a>
+          <a data-app-link="podcaster" href="/apps/podcaster/">Podcaster</a>
+          <a data-app-link="comic-reader" href="/apps/comic-reader/">Comics &amp; Manga</a>
+          <a data-app-link="wiki" href="/apps/wiki/">Wiki</a>
+        </div>
+      </details>
+    </nav>
+
   <header class="topbar"><a href="#main" class="brand">Peergos <span>Kanban</span></a><div class="header-actions"><span id="mode" class="mode">Tableau privé</span><button id="new-board" class="button quiet" type="button">Nouveau tableau</button><button id="export" class="button primary" type="button">Exporter .kanban</button></div></header>
-  <main id="main" class="shell">
+  <main id="main" tabindex="-1" class="shell">
     <section class="intro"><p class="eyebrow">PROJETS & WATCHLIST</p><div class="title-row"><div><h1 id="board-title">Mon tableau</h1><p>Organisez vos tâches, listes et envies dans un tableau local.</p></div><button id="add-column" class="button" type="button">＋ Colonne</button></div></section>
     <div id="status" class="status" role="status" aria-live="polite"></div>
     <section id="board" class="board" aria-label="Colonnes du tableau Kanban"></section>
     <dialog id="card-dialog" class="dialog"><form method="dialog" id="card-form"><div class="dialog-head"><h2 id="card-dialog-title">Nouvelle carte</h2><button class="icon-button" value="cancel" aria-label="Fermer">×</button></div><label for="card-title">Titre</label><input id="card-title" required maxlength="160"><label for="card-description">Description Markdown</label><textarea id="card-description" rows="5" maxlength="5000" placeholder="Notes et checklist…"></textarea><div class="field-grid"><div><label for="card-status">Colonne</label><select id="card-status"></select></div><div><label for="card-label">Étiquette</label><input id="card-label" maxlength="40" placeholder="À revoir"></div><div><label for="card-color">Couleur</label><input id="card-color" type="color" value="#7c9cff"></div><div><label for="card-due">Échéance</label><input id="card-due" type="date"></div></div><div class="actions"><button id="delete-card" class="button danger" type="button">Supprimer</button><span class="spacer"></span><button class="button" value="cancel">Annuler</button><button id="save-card" class="button primary" value="default">Enregistrer</button></div></form></dialog>
     <p class="footnote">Le tableau privé est stocké dans les données de l’application Peergos. Pour éditer un fichier `.kanban`, ouvrez-le depuis Peergos avec cette app; la sauvegarde utilise l’API documentée du fichier choisi.</p>
   </main>
+    <script src="js/global-nav.js" defer></script>
 </body>
 </html>

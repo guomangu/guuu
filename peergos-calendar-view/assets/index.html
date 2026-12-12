@@ -11,6 +11,25 @@
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
+    <a class="global-skip-link" href="#main">Aller au contenu</a>
+    <nav class="global-nav" data-global-nav data-app-key="calendar-view" aria-label="Navigation globale des applications">
+      <button class="global-back" data-global-back type="button" aria-label="Retour à la page précédente"><span aria-hidden="true">←</span> Retour</button>
+      <strong class="global-current" data-current-app aria-current="page">Agenda</strong>
+      <details class="global-app-menu">
+        <summary>Applications</summary>
+        <div class="global-app-links" aria-label="Toutes les applications">
+          <a data-app-link="media-center" href="/">Media Center</a>
+          <a data-app-link="pdf-studio" href="/apps/pdf-studio/">PDF Studio</a>
+          <a data-app-link="kanban" href="/apps/kanban/">Kanban</a>
+          <a data-app-link="clip-studio" href="/apps/clip-studio/">Clip Studio</a>
+          <a data-app-link="calendar-view" href="/apps/calendar-view/" aria-current="page" class="is-current">Agenda</a>
+          <a data-app-link="podcaster" href="/apps/podcaster/">Podcaster</a>
+          <a data-app-link="comic-reader" href="/apps/comic-reader/">Comics &amp; Manga</a>
+          <a data-app-link="wiki" href="/apps/wiki/">Wiki</a>
+        </div>
+      </details>
+    </nav>
+
   <header class="topbar">
     <div><p class="eyebrow">PEERGOS · ESPACE PRIVÉ</p><h1>Agenda</h1></div>
     <div class="actions">
@@ -21,7 +40,7 @@
       <button id="new-event" class="button primary" type="button">＋ Événement</button>
     </div>
   </header>
-  <main>
+  <main id="main" tabindex="-1">
     <div id="status" class="status" role="status" aria-live="polite" hidden></div>
     <div class="calendar-shell">
       <div class="calendar-note">Vos événements sont enregistrés dans les données privées de cette application. L’export iCalendar peut être importé dans un client compatible.</div>
@@ -42,5 +61,6 @@
     </form>
   </dialog>
   <footer>Peergos Agenda · Aucun service calendrier externe n’est appelé.</footer>
+    <script src="js/global-nav.js" defer></script>
 </body>
 </html>

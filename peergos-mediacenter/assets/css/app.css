@@ -318,3 +318,104 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Shared, accessible navigation for the eight Peergos applications. */
+.global-nav {
+  position: sticky;
+  top: 0;
+  z-index: 1000;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .75rem;
+  width: 100%;
+  padding: .5rem max(1rem, calc((100% - 1200px) / 2));
+  border-bottom: 1px solid #3c5159;
+  background: #10232b;
+  color: #f5fbfc;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
+  font: 500 .9rem/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.global-nav button,
+.global-nav summary,
+.global-nav a { font: inherit; }
+.global-back,
+.global-app-menu > summary {
+  min-height: 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  padding: .35rem .65rem;
+  border: 1px solid #65818a;
+  border-radius: .4rem;
+  background: #17333d;
+  color: #fff;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.global-back:hover,
+.global-app-menu > summary:hover,
+.global-app-links a:hover { background: #24515e; }
+.global-current {
+  min-width: 0;
+  overflow: hidden;
+  color: #fff;
+  font-size: .95rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.global-app-menu { justify-self: end; position: relative; }
+.global-app-menu > summary { list-style: none; }
+.global-app-menu > summary::-webkit-details-marker { display: none; }
+.global-app-menu > summary::after { content: "▾"; font-size: .8em; }
+.global-app-menu[open] > summary::after { content: "▴"; }
+.global-app-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: .35rem;
+  padding: .55rem 0 .1rem;
+}
+.global-app-links a {
+  min-width: 0;
+  padding: .45rem .55rem;
+  border-radius: .35rem;
+  color: #e8f4f6;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.global-app-links a[aria-current="page"] {
+  background: #d7f3eb;
+  color: #10232b;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.global-nav :focus-visible,
+.global-skip-link:focus-visible,
+.skip-link:focus-visible {
+  outline: 3px solid #ffdc72;
+  outline-offset: 3px;
+}
+.global-skip-link {
+  position: absolute;
+  top: -5rem;
+  left: .75rem;
+  z-index: 1101;
+  padding: .55rem .75rem;
+  border-radius: .35rem;
+  background: #ffdc72;
+  color: #15252a;
+}
+.global-skip-link:focus { top: .5rem; }
+.skip-link:focus { z-index: 1101; }
+@media (max-width: 440px) {
+  .global-nav { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "back apps" "current current"; gap: .35rem .5rem; padding: .45rem .55rem; font-size: .82rem; }
+  .global-back { grid-area: back; justify-self: start; min-height: 2.1rem; padding: .3rem .45rem; }
+  .global-app-menu { grid-area: apps; }
+  .global-app-menu > summary { min-height: 2.1rem; padding: .3rem .45rem; }
+  .global-current { grid-area: current; overflow: visible; font-size: .87rem; text-overflow: clip; white-space: normal; }
+}
+
+.global-nav + .topbar { top: var(--global-nav-height, 3.5rem); }

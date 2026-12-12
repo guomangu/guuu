@@ -1,1 +1,100 @@
 :root{color-scheme:dark;--bg:#0d1118;--panel:#151c27;--line:#293548;--text:#eef3fb;--muted:#a6b1c2;--accent:#8bd5ca;--accent2:#c6a9ff;--danger:#ff8c91;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 85% 0,#223548 0,transparent 36%),var(--bg);color:var(--text);min-height:100vh}.shell{max-width:1180px;margin:0 auto;padding:32px 24px 24px}.topbar,.actions,.section-heading,.transport,.timer-row{display:flex;align-items:center;justify-content:space-between;gap:14px}.topbar{margin-bottom:20px}.eyebrow{font-size:.72rem;letter-spacing:.17em;font-weight:800;color:var(--accent);margin:0 0 7px}.topbar h1{font-size:clamp(2rem,4vw,3rem);line-height:1;margin:0;letter-spacing:-.04em}.layout{display:grid;grid-template-columns:minmax(275px,.8fr) minmax(0,1.3fr);gap:20px}.card{background:linear-gradient(145deg,rgba(26,35,49,.97),rgba(17,23,33,.98));border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 20px 60px #0003}.section-heading{margin-bottom:15px}.section-heading h2,.player h2{margin:0;font-size:1.55rem;letter-spacing:-.025em}.section-heading h3{margin:0;font-size:1.2rem}.count{min-width:36px;height:36px;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;color:var(--accent)}.field{width:100%;margin-top:7px;border:1px solid #3a4b62;border-radius:10px;padding:11px 12px;background:#0d131d;color:var(--text);font:inherit}.filter-label,.speed-label,.timer-row label{color:var(--muted);font-size:.9rem}.track-list,.bookmark-list{list-style:none;padding:0;margin:16px 0 0}.track-list{max-height:62vh;overflow:auto}.track{display:flex;width:100%;align-items:center;gap:12px;text-align:left;background:transparent;color:inherit;border:0;border-bottom:1px solid #263244;padding:13px 3px;cursor:pointer;font:inherit}.track:hover,.track:focus-visible{color:var(--accent);outline:0}.track.active{color:var(--accent);font-weight:700}.track-icon{flex:none;width:36px;height:36px;border-radius:12px;background:#20383c;display:grid;place-items:center}.track-name{min-width:0}.track-name strong,.track-name small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.track-name small,.muted,.hint{color:var(--muted)}.track-name small{font-size:.8rem;margin-top:3px}.player{display:flex;flex-direction:column;gap:14px}.player h2{font-size:clamp(1.5rem,3vw,2.1rem)}audio{width:100%;margin-top:8px}.transport{justify-content:flex-start;flex-wrap:wrap}.button{border:0;border-radius:10px;background:var(--accent);color:#0d171a;font:700 .94rem system-ui;padding:11px 15px;cursor:pointer}.button:hover{filter:brightness(1.08)}.button:disabled{opacity:.45;cursor:not-allowed}.button.secondary{color:var(--text);background:#253246;border:1px solid #3a4b62}.field.compact{width:auto;min-width:110px;margin:0}.timer-row{justify-content:flex-start;flex-wrap:wrap;padding:13px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.bookmarks-heading{margin-top:10px}.bookmark-list li{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #263244}.bookmark-list button{border:0;background:none;color:var(--accent);cursor:pointer;font:inherit;text-align:left}.bookmark-list .note{flex:1;color:var(--text);min-width:0}.bookmark-list .remove{color:var(--muted);font-size:.8rem}.empty{color:var(--muted);font-size:.92rem}.hint{font-size:.78rem}footer{margin-top:22px;color:var(--muted);font-size:.82rem}.status{border:1px solid var(--line);border-radius:10px;padding:11px 14px;color:var(--muted);background:#131b27}.status[data-kind=error]{color:#ffd2d3;border-color:#77454a}.status[data-kind=success]{color:var(--accent);border-color:#38665e}.status[hidden],section[hidden]{display:none}@media(max-width:800px){.shell{padding:22px 15px}.layout{grid-template-columns:1fr}.track-list{max-height:38vh}.topbar{align-items:flex-start;flex-direction:column}.actions{width:100%}.actions .button{flex:1}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
+
+/* Shared, accessible navigation for the eight Peergos applications. */
+.global-nav {
+  position: sticky;
+  top: 0;
+  z-index: 1000;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .75rem;
+  width: 100%;
+  padding: .5rem max(1rem, calc((100% - 1200px) / 2));
+  border-bottom: 1px solid #3c5159;
+  background: #10232b;
+  color: #f5fbfc;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
+  font: 500 .9rem/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.global-nav button,
+.global-nav summary,
+.global-nav a { font: inherit; }
+.global-back,
+.global-app-menu > summary {
+  min-height: 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  padding: .35rem .65rem;
+  border: 1px solid #65818a;
+  border-radius: .4rem;
+  background: #17333d;
+  color: #fff;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.global-back:hover,
+.global-app-menu > summary:hover,
+.global-app-links a:hover { background: #24515e; }
+.global-current {
+  min-width: 0;
+  overflow: hidden;
+  color: #fff;
+  font-size: .95rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.global-app-menu { justify-self: end; position: relative; }
+.global-app-menu > summary { list-style: none; }
+.global-app-menu > summary::-webkit-details-marker { display: none; }
+.global-app-menu > summary::after { content: "▾"; font-size: .8em; }
+.global-app-menu[open] > summary::after { content: "▴"; }
+.global-app-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: .35rem;
+  padding: .55rem 0 .1rem;
+}
+.global-app-links a {
+  min-width: 0;
+  padding: .45rem .55rem;
+  border-radius: .35rem;
+  color: #e8f4f6;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.global-app-links a[aria-current="page"] {
+  background: #d7f3eb;
+  color: #10232b;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.global-nav :focus-visible,
+.global-skip-link:focus-visible,
+.skip-link:focus-visible {
+  outline: 3px solid #ffdc72;
+  outline-offset: 3px;
+}
+.global-skip-link {
+  position: absolute;
+  top: -5rem;
+  left: .75rem;
+  z-index: 1101;
+  padding: .55rem .75rem;
+  border-radius: .35rem;
+  background: #ffdc72;
+  color: #15252a;
+}
+.global-skip-link:focus { top: .5rem; }
+.skip-link:focus { z-index: 1101; }
+@media (max-width: 440px) {
+  .global-nav { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "back apps" "current current"; gap: .35rem .5rem; padding: .45rem .55rem; font-size: .82rem; }
+  .global-back { grid-area: back; justify-self: start; min-height: 2.1rem; padding: .3rem .45rem; }
+  .global-app-menu { grid-area: apps; }
+  .global-app-menu > summary { min-height: 2.1rem; padding: .3rem .45rem; }
+  .global-current { grid-area: current; overflow: visible; font-size: .87rem; text-overflow: clip; white-space: normal; }
+}

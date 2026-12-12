@@ -10,8 +10,27 @@
   <script defer src="js/app.js"></script>
 </head>
 <body>
+    <a class="global-skip-link" href="#main">Aller au contenu</a>
+    <nav class="global-nav" data-global-nav data-app-key="clip-studio" aria-label="Navigation globale des applications">
+      <button class="global-back" data-global-back type="button" aria-label="Retour à la page précédente"><span aria-hidden="true">←</span> Retour</button>
+      <strong class="global-current" data-current-app aria-current="page">Clip Studio</strong>
+      <details class="global-app-menu">
+        <summary>Applications</summary>
+        <div class="global-app-links" aria-label="Toutes les applications">
+          <a data-app-link="media-center" href="/">Media Center</a>
+          <a data-app-link="pdf-studio" href="/apps/pdf-studio/">PDF Studio</a>
+          <a data-app-link="kanban" href="/apps/kanban/">Kanban</a>
+          <a data-app-link="clip-studio" href="/apps/clip-studio/" aria-current="page" class="is-current">Clip Studio</a>
+          <a data-app-link="calendar-view" href="/apps/calendar-view/">Agenda</a>
+          <a data-app-link="podcaster" href="/apps/podcaster/">Podcaster</a>
+          <a data-app-link="comic-reader" href="/apps/comic-reader/">Comics &amp; Manga</a>
+          <a data-app-link="wiki" href="/apps/wiki/">Wiki</a>
+        </div>
+      </details>
+    </nav>
+
   <header class="topbar"><div><p class="eyebrow">PEERGOS · TRAITEMENT LOCAL</p><h1>Clip Studio</h1></div><span class="offline-pill"><i></i> Moteur embarqué</span></header>
-  <main>
+  <main id="main" tabindex="-1">
     <div id="status" class="status" role="status" aria-live="polite">Sélectionnez une vidéo depuis Peergos ou votre appareil.</div>
     <section class="panel source-panel">
       <div><p class="eyebrow">1 · SOURCE</p><h2>Choisir une vidéo</h2><p class="muted">Le fichier et le traitement restent dans ce navigateur. La lecture des formats dépend des codecs intégrés au moteur FFmpeg.</p></div>
@@ -33,5 +52,6 @@
     <section class="panel notes"><h2>À propos</h2><p>Clip Studio utilise une version mono-thread locale de FFmpeg WebAssembly. Le traitement peut être lent ou manquer de mémoire pour les vidéos longues. Les fichiers de sortie sont proposés dans le dialogue de sauvegarde Peergos.</p><p>Les pistes et conteneurs disponibles dépendent des composants compilés dans ce moteur; aucun test avec un serveur Peergos ou un fichier de production n’est déclaré réussi.</p></section>
   </main>
   <footer>Peergos Clip Studio · Les URLs de traitement pointent uniquement vers les assets locaux et les APIs Peergos documentées.</footer>
+    <script src="js/global-nav.js" defer></script>
 </body>
 </html>
