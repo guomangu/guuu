@@ -276,6 +276,35 @@ def atomic_write(destination: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def atomic_replace(destination: Path, data: bytes) -> None:
+    """Atomically replace a validated sidecar without exposing partial JSON."""
+    temporary = _temp_path(destination)
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+        try:
+            directory_fd = os.open(destination.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError:
+            return
+        try:
+            try:
+                os.fsync(directory_fd)
+            except OSError:
+                # The atomic rename has already succeeded; do not make the caller
+                # remove the new audio file while its sidecar now references it.
+                pass
+        finally:
+            try:
+                os.close(directory_fd)
+            except OSError:
+                pass
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def tmdb_request(path: str, api_key: str, params: dict[str, str] | None = None,
                  *, opener: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Request a TMDb v3 JSON endpoint; never surface its credential URL."""
@@ -706,6 +735,7 @@ def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT,
 
 MAX_AUDIOBOOK_CHAPTERS = 100
 MAX_AUDIOBOOK_CHAPTER_TITLE_CHARS = 200
+MAX_MUSIC_TRACKS = 1000
 
 
 def probe_m4b_chapters(source: Path, ffprobe: str, *, limits: dict[str, int]) -> tuple[list[dict[str, Any]], int]:
@@ -865,11 +895,11 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
     return outputs
 
 
-def write_json(destination: Path, value: dict[str, Any]) -> None:
+def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
     allowed = {"schemaVersion", "type", "title", "originalTitle", "year", "releaseDate", "airDate", "overview", "genres", "rating", "durationMinutes", "cast",
                "videoFile", "audioFile", "comicFile", "coverFile", "posterFile", "backdropFile", "subtitles", "source",
                "seriesTitle", "seasonNumber", "episodeNumber", "artist", "album", "trackNumber", "discNumber",
-               "author", "narrator", "isbn", "volumeNumber", "pageCount", "language", "credits", "chapters"}
+               "author", "narrator", "isbn", "volumeNumber", "pageCount", "language", "credits", "chapters", "tracks"}
     if not isinstance(value, dict) or type(value.get("schemaVersion")) is not int or value.get("schemaVersion") != 1 or value.get("type") not in {"movie", "series", "episode", "music", "audiobook", "comic"} or not isinstance(value.get("title"), str) or not value.get("title"):
         raise IngestError("Metadata did not satisfy the phase 5 schema requirements.")
     unknown = set(value) - allowed
@@ -881,6 +911,30 @@ def write_json(destination: Path, value: dict[str, Any]) -> None:
                      "audiobook": "audioFile", "comic": "comicFile"}.get(media_type)
     if required_file and required_file not in normalized:
         raise IngestError("Metadata is missing the media file field required by its type.")
+    if "tracks" in normalized:
+        tracks = normalized["tracks"]
+        if media_type != "music" or not isinstance(tracks, list) or not 1 <= len(tracks) <= MAX_MUSIC_TRACKS:
+            raise IngestError(f"Music tracks must be a non-empty list of at most {MAX_MUSIC_TRACKS} entries.")
+        seen_audio_files: set[str] = set()
+        for track in tracks:
+            if not isinstance(track, dict) or set(track) - {"audioFile", "title", "trackNumber", "discNumber"} or not {"audioFile", "title"}.issubset(track):
+                raise IngestError("Each music track must provide only audioFile, title, and optional track/disc numbers.")
+            filename = track["audioFile"]
+            relative = PurePosixPath(filename) if isinstance(filename, str) else None
+            if relative is None or not filename or "\\" in filename or relative.is_absolute() or ".." in relative.parts or relative.name != filename:
+                raise IngestError("Music track audioFile must be a safe filename in the album directory.")
+            identity = unicodedata.normalize("NFC", filename).casefold()
+            if identity in seen_audio_files:
+                raise IngestError("Music tracks must not repeat an audioFile entry.")
+            seen_audio_files.add(identity)
+            track_title = track["title"]
+            if not isinstance(track_title, str) or not track_title.strip() or len(track_title) > 300 or any(unicodedata.category(char) == "Cc" for char in track_title):
+                raise IngestError("Music track titles must be clean text of at most 300 characters.")
+            for number_field, maximum in (("trackNumber", 9999), ("discNumber", 999)):
+                if number_field in track and (isinstance(track[number_field], bool) or not isinstance(track[number_field], int) or not 1 <= track[number_field] <= maximum):
+                    raise IngestError(f"Music track {number_field} must be between 1 and {maximum}.")
+        if normalized.get("audioFile") != tracks[0]["audioFile"]:
+            raise IngestError("Music metadata audioFile must reference the first track for legacy readers.")
     if media_type == "episode" and not all(key in normalized for key in ("seriesTitle", "seasonNumber", "episodeNumber")):
         raise IngestError("Episode metadata is missing its series, season, or episode number.")
     if "year" in normalized and (isinstance(normalized["year"], bool) or not isinstance(normalized["year"], int) or not 1800 <= normalized["year"] <= 2200):
@@ -964,7 +1018,18 @@ def write_json(destination: Path, value: dict[str, Any]) -> None:
         raise IngestError("Metadata credits must be an object with text and optional URL.")
     if "credits" in normalized and "url" in normalized["credits"] and (not isinstance(normalized["credits"]["url"], str) or not normalized["credits"]["url"].startswith("https://")):
         raise IngestError("Metadata credits URL must use HTTPS.")
-    atomic_write(destination, (json.dumps(normalized, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    return normalized
+
+
+def write_json(destination: Path, value: dict[str, Any], *, replace_existing: bool = False) -> None:
+    normalized = _validated_metadata(value)
+    payload = (json.dumps(normalized, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if replace_existing:
+        if destination.is_symlink() or not destination.is_file():
+            raise IngestError(f"Refusing to replace non-regular metadata sidecar: {destination}")
+        atomic_replace(destination, payload)
+    else:
+        atomic_write(destination, payload)
 
 
 def video_command(args: argparse.Namespace) -> None:
@@ -1079,6 +1144,40 @@ def video_command(args: argparse.Namespace) -> None:
     print(f"Wrote {output_metadata_path}")
 
 
+def load_music_sidecar(metadata_path: Path) -> tuple[dict[str, Any], bytes]:
+    """Read and validate an existing album sidecar before any audio is copied."""
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        raise IngestError(f"Refusing to append to non-regular metadata sidecar: {metadata_path}")
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate object key")
+            value[key] = item
+        return value
+
+    try:
+        original_bytes = metadata_path.read_bytes()
+        raw = json.loads(original_bytes.decode("utf-8"), object_pairs_hook=unique_object)
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise IngestError(f"Existing metadata sidecar is unreadable or malformed: {metadata_path}") from None
+    if not isinstance(raw, dict):
+        raise IngestError(f"Existing metadata sidecar is not an object: {metadata_path}")
+    try:
+        normalized = _validated_metadata(raw)
+    except IngestError as exc:
+        raise IngestError(f"Existing metadata sidecar is invalid: {exc}") from None
+    if normalized.get("type") != "music":
+        raise IngestError("Existing sidecar is not a music album and cannot receive tracks.")
+    if "tracks" not in normalized:
+        legacy_track = {"audioFile": normalized["audioFile"], "title": PurePosixPath(normalized["audioFile"]).stem}
+        for field in ("trackNumber", "discNumber"):
+            if field in normalized:
+                legacy_track[field] = normalized[field]
+        normalized["tracks"] = [legacy_track]
+    return normalized, original_bytes
+
+
 def stage_command(args: argparse.Namespace) -> None:
     source = Path(args.input).expanduser().resolve()
     if not source.is_file():
@@ -1095,6 +1194,8 @@ def stage_command(args: argparse.Namespace) -> None:
         check_input_size(source, limits["MEDIA_MAX_INPUT_BYTES"])
         ffprobe = require_program("ffprobe")
         extracted_chapters, ignored_chapters = probe_m4b_chapters(source, ffprobe, limits=limits)
+    if getattr(args, "track_title", None) and args.category != "music":
+        raise IngestError("--track-title is available only with --category music.")
     category_map = {"music": "Musique", "audiobooks": "Podcasts", "comics": "BD"}
     year = validate_year(args.year)
     title = safe_name(args.album if args.category == "music" and args.album else (args.title or source.stem))
@@ -1110,9 +1211,79 @@ def stage_command(args: argparse.Namespace) -> None:
     metadata_path = destination.parent / "metadata.json"
     if destination.name.lower() == "metadata.json":
         raise IngestError("Source filename conflicts with the reserved metadata.json sidecar name.")
-    existing = next((path for path in (destination, metadata_path) if path.exists()), None)
-    if existing is not None:
-        raise IngestError(f"Refusing to overwrite existing file: {existing}")
+    if destination.exists() or destination.is_symlink():
+        raise IngestError(f"Refusing to overwrite existing file: {destination}")
+    metadata: dict[str, Any]
+    previous_sidecar_bytes: bytes | None = None
+    replacing_sidecar = False
+    if args.category == "music":
+        artist = safe_name(args.artist or "Unknown Artist")
+        album_title = title
+        track_title = safe_name(getattr(args, "track_title", None) or source.stem, fallback=source.stem)
+        track = {"audioFile": filename, "title": track_title}
+        track_number = getattr(args, "track_number", None)
+        disc_number = getattr(args, "disc_number", None)
+        if track_number is not None:
+            track["trackNumber"] = track_number
+        if disc_number is not None:
+            track["discNumber"] = disc_number
+        if metadata_path.exists() or metadata_path.is_symlink():
+            current, previous_sidecar_bytes = load_music_sidecar(metadata_path)
+            current_album = current.get("album") or current.get("title")
+            if (not isinstance(current_album, str) or safe_name(current_album) != album_title
+                    or not isinstance(current.get("title"), str) or safe_name(current["title"]) != album_title
+                    or current.get("album") is not None and safe_name(current["album"]) != album_title):
+                raise IngestError("Existing metadata sidecar belongs to a different album.")
+            if args.artist and current.get("artist") != args.artist:
+                raise IngestError("Existing metadata sidecar belongs to a different artist.")
+            if year is not None and current.get("year") not in (None, year):
+                raise IngestError("Existing metadata sidecar has a different album year.")
+            if args.overview and current.get("overview") not in (None, "", args.overview):
+                raise IngestError("Existing metadata sidecar has a different album description.")
+            tracks = current["tracks"]
+            if len(tracks) >= MAX_MUSIC_TRACKS:
+                raise IngestError(f"Music album already has the maximum of {MAX_MUSIC_TRACKS} tracks.")
+            identity = unicodedata.normalize("NFC", filename).casefold()
+            if any(unicodedata.normalize("NFC", item["audioFile"]).casefold() == identity for item in tracks):
+                raise IngestError("This filename is already listed in the album metadata.")
+            metadata = dict(current)
+            metadata["tracks"] = [dict(item) for item in tracks] + [track]
+            metadata["audioFile"] = tracks[0]["audioFile"]
+            metadata["album"] = album_title
+            if not metadata.get("artist") and args.artist:
+                metadata["artist"] = args.artist
+            if year is not None and metadata.get("year") is None:
+                metadata["year"] = year
+            if args.overview and not metadata.get("overview"):
+                metadata["overview"] = args.overview
+            replacing_sidecar = True
+        else:
+            metadata = {"schemaVersion": 1, "type": "music", "title": album_title,
+                        "originalTitle": album_title, "year": year, "overview": args.overview or "",
+                        "audioFile": filename, "artist": args.artist, "album": album_title,
+                        "source": {"provider": "manual"}, "tracks": [track]}
+        if metadata.get("tracks"):
+            metadata.setdefault("trackNumber", metadata["tracks"][0].get("trackNumber"))
+            metadata.setdefault("discNumber", metadata["tracks"][0].get("discNumber"))
+        metadata = _validated_metadata(metadata)
+    else:
+        existing = next((path for path in (destination, metadata_path) if path.exists() or path.is_symlink()), None)
+        if existing is not None:
+            raise IngestError(f"Refusing to overwrite existing file: {existing}")
+        media_type = {"audiobooks": "audiobook", "comics": "comic"}[args.category]
+        file_field = "comicFile" if args.category == "comics" else "audioFile"
+        metadata = {"schemaVersion": 1, "type": media_type, "title": title, "originalTitle": title, "year": year,
+                    "overview": args.overview or "", file_field: filename, "source": {"provider": "manual"}}
+        if args.artist:
+            metadata["artist"] = args.artist
+        for field in ("author", "narrator", "isbn", "volume_number", "page_count", "language", "credits"):
+            value = getattr(args, field, None)
+            if value is not None:
+                output_field = {"volume_number": "volumeNumber", "page_count": "pageCount"}.get(field, field)
+                metadata[output_field] = {"text": value} if field == "credits" else value
+        if extracted_chapters:
+            metadata["chapters"] = extracted_chapters
+        metadata = _validated_metadata(metadata)
     temporary = _temp_path(destination)
     copied = False
     try:
@@ -1122,20 +1293,14 @@ def stage_command(args: argparse.Namespace) -> None:
             os.fsync(outgoing.fileno())
         finalize_no_clobber(temporary, destination)
         copied = True
-        media_type = {"music": "music", "audiobooks": "audiobook", "comics": "comic"}[args.category]
-        file_field = "comicFile" if args.category == "comics" else "audioFile"
-        metadata = {"schemaVersion": 1, "type": media_type, "title": title, "originalTitle": title, "year": year,
-                    "overview": args.overview or "", file_field: filename, "source": {"provider": "manual"}}
-        if args.artist:
-            metadata["artist"] = args.artist
-        for field in ("album", "track_number", "disc_number", "author", "narrator", "isbn", "volume_number", "page_count", "language", "credits"):
-            value = getattr(args, field, None)
-            if value is not None:
-                output_field = {"track_number": "trackNumber", "disc_number": "discNumber", "volume_number": "volumeNumber", "page_count": "pageCount"}.get(field, field)
-                metadata[output_field] = {"text": value} if field == "credits" else value
-        if extracted_chapters:
-            metadata["chapters"] = extracted_chapters
-        write_json(metadata_path, metadata)
+        if replacing_sidecar:
+            try:
+                current_bytes = metadata_path.read_bytes()
+            except OSError:
+                raise IngestError("Existing metadata sidecar changed or disappeared while staging.") from None
+            if current_bytes != previous_sidecar_bytes:
+                raise IngestError("Existing metadata sidecar changed while staging; no metadata was replaced.")
+        write_json(metadata_path, metadata, replace_existing=replacing_sidecar)
     except Exception:
         if copied:
             destination.unlink(missing_ok=True)
@@ -1171,9 +1336,10 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--input", required=True)
     stage.add_argument("--output-dir", required=True)
     stage.add_argument("--category", choices=("music", "audiobooks", "comics"), required=True)
-    stage.add_argument("--title", help="Album, book or comic title; defaults to source filename.")
+    stage.add_argument("--title", help="Album, book or comic title; for music this remains the album-name fallback.")
     stage.add_argument("--artist", help="Artist or author (used for music folder or metadata).")
     stage.add_argument("--album", help="Album title for a music library entry.")
+    stage.add_argument("--track-title", help="Track title for music; defaults to the source filename without its extension.")
     stage.add_argument("--track-number", type=int)
     stage.add_argument("--disc-number", type=int)
     stage.add_argument("--author", help="Book or comic author.")
