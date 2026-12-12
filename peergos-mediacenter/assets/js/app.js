@@ -15,8 +15,18 @@
     fuseMountRoot: '',
     fuseStorageNotice: '',
     sort: 'recent',
-    progressTimer: null
+    progressTimer: null,
+    uploadQueue: null,
+    uploadGrant: null,
+    uploadRenderFrame: null,
+    uploadScanPromptVisible: false,
+    uploadScanPromptDismissed: false,
+    uploadScanRunning: false,
+    uploadTargetBusy: false,
+    scanningLibrary: false
   };
+
+  const uploadRowNodes = new Map();
 
   const fileKinds = {
     audio: new Set(['mp3', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'wav', 'm4b']),
@@ -724,6 +734,10 @@
   }
 
   async function chooseFolder() {
+    if (state.uploadQueue && state.uploadQueue.getState().running) {
+      showStatus('Attendez la pause ou la fin de la file d’import avant de lancer un scan.', 'info');
+      return;
+    }
     try {
       showStatus('Choisissez le dossier que Media Center pourra lire.', 'loading');
       const grant = await state.client.requestGrant({ persist: true });
@@ -740,6 +754,11 @@
   }
 
   async function scanLibrary() {
+    if (state.uploadQueue && state.uploadQueue.getState().running) {
+      showStatus('La bibliothèque ne peut pas être scannée pendant un transfert.', 'info');
+      return;
+    }
+    if (state.scanningLibrary) return;
     if (!state.client || !window.MediaScanner || typeof window.MediaScanner.scan !== 'function') {
       showStatus('Le scanner de bibliothèque n’est pas disponible.', 'error');
       return;
@@ -749,6 +768,8 @@
       showStatus('Choisissez un dossier avant de lancer le scan.', 'info');
       return;
     }
+    state.scanningLibrary = true;
+    renderUploadQueue();
     try {
       showStatus('Scan de vos dossiers accordés…', 'loading');
       const result = await window.MediaScanner.scan(state.client, grants);
@@ -761,6 +782,296 @@
       if (!state.items.length) showStatus('Scan terminé. Aucun média compatible n’a été trouvé dans les dossiers accordés.', 'info');
     } catch (error) {
       showStatus(error.message || 'Le scan a échoué. Vérifiez le dossier accordé puis réessayez.', 'error');
+    } finally {
+      state.scanningLibrary = false;
+      renderUploadQueue();
+    }
+  }
+
+  function formatUploadBytes(value) {
+    const bytes = Math.max(0, Number(value) || 0);
+    if (bytes < 1024) return Math.round(bytes) + ' o';
+    const units = ['Kio', 'Mio', 'Gio', 'Tio'];
+    let amount = bytes;
+    let unit = -1;
+    do {
+      amount /= 1024;
+      unit += 1;
+    } while (amount >= 1024 && unit < units.length - 1);
+    return amount.toFixed(amount < 10 ? 1 : 0) + ' ' + units[unit];
+  }
+
+  function uploadStatusLabel(status) {
+    const labels = {
+      queued: 'En attente',
+      checking: 'Vérification Peergos…',
+      uploading: 'Envoi en cours',
+      paused: 'En pause',
+      done: 'Terminé',
+      duplicate: 'Doublon ignoré',
+      rejected: 'Fichier refusé',
+      failed: 'Échec',
+      'needs-review': 'État distant à vérifier',
+      conflict: 'Conflit Peergos'
+    };
+    return labels[status] || 'État inconnu';
+  }
+
+  function createUploadRow(item) {
+    const row = document.createElement('li');
+    row.className = 'upload-item';
+    row.dataset.uploadId = item.id;
+
+    const main = document.createElement('div');
+    main.className = 'upload-item-main';
+    const path = document.createElement('span');
+    path.className = 'upload-item-path';
+    const size = document.createElement('span');
+    size.className = 'upload-item-size';
+    main.append(path, size);
+
+    const progressWrap = document.createElement('div');
+    progressWrap.className = 'upload-item-progress-wrap';
+    const status = document.createElement('span');
+    status.className = 'upload-item-state';
+    const progress = document.createElement('progress');
+    progress.className = 'upload-item-progress';
+    progress.max = 1;
+    progress.value = 0;
+    const progressText = document.createElement('span');
+    progressText.className = 'upload-item-size';
+    progressWrap.append(status, progress, progressText);
+
+    const actions = document.createElement('div');
+    actions.className = 'upload-item-actions';
+    const remove = document.createElement('button');
+    remove.className = 'button button-quiet';
+    remove.type = 'button';
+    remove.dataset.uploadAction = 'remove';
+    remove.dataset.uploadId = item.id;
+    remove.textContent = 'Retirer';
+    const retry = document.createElement('button');
+    retry.className = 'button button-quiet';
+    retry.type = 'button';
+    retry.dataset.uploadAction = 'retry';
+    retry.dataset.uploadId = item.id;
+    retry.textContent = 'Vérifier et réessayer';
+    actions.append(remove, retry);
+
+    const error = document.createElement('p');
+    error.className = 'upload-item-error';
+    error.hidden = true;
+    error.setAttribute('role', 'status');
+    row.append(main, progressWrap, actions, error);
+    return { row, path, size, status, progress, progressText, remove, retry, error };
+  }
+
+  function renderUploadQueue() {
+    const queue = state.uploadQueue;
+    if (!queue) return;
+    const items = queue.getItems();
+    const queueState = queue.getState();
+    const list = $('#upload-queue');
+    const liveIds = new Set(items.map((item) => item.id));
+    const statuses = {
+      done: 0,
+      queued: 0,
+      paused: 0,
+      duplicate: 0,
+      rejected: 0,
+      failed: 0,
+      'needs-review': 0,
+      conflict: 0,
+      checking: 0,
+      uploading: 0
+    };
+    let totalBytes = 0;
+    let transferredBytes = 0;
+    let hasSuccessfulUpload = false;
+    let hasQueuedWork = false;
+
+    for (const item of items) {
+      statuses[item.status] = (statuses[item.status] || 0) + 1;
+      if (item.status !== 'duplicate' && item.status !== 'rejected') {
+        totalBytes += item.size;
+        transferredBytes += item.offset;
+      }
+      if (item.status === 'done') hasSuccessfulUpload = true;
+      if (['queued', 'paused', 'checking', 'uploading'].includes(item.status)) hasQueuedWork = true;
+
+      let parts = uploadRowNodes.get(item.id);
+      if (!parts) {
+        parts = createUploadRow(item);
+        uploadRowNodes.set(item.id, parts);
+      }
+      parts.row.dataset.state = item.status;
+      parts.path.textContent = item.relativePath || 'Chemin non valide';
+      parts.size.textContent = formatUploadBytes(item.size);
+      parts.status.textContent = uploadStatusLabel(item.status);
+      parts.progress.max = item.size || 1;
+      parts.progress.value = item.size ? Math.min(item.size, item.offset) : (item.status === 'done' ? 1 : 0);
+      parts.progressText.textContent = item.size
+        ? formatUploadBytes(item.offset) + ' / ' + formatUploadBytes(item.size)
+        : (item.status === 'done' ? 'Fichier vide envoyé' : '0 o');
+      parts.remove.hidden = item.status !== 'queued' || item.offset !== 0;
+      parts.retry.hidden = !['failed', 'needs-review', 'paused'].includes(item.status);
+      parts.retry.textContent = item.status === 'paused' ? 'Reprendre' : 'Vérifier et réessayer';
+      parts.error.textContent = item.error || '';
+      parts.error.hidden = !item.error;
+      list.appendChild(parts.row);
+    }
+
+    for (const [id, parts] of uploadRowNodes.entries()) {
+      if (!liveIds.has(id)) {
+        parts.row.remove();
+        uploadRowNodes.delete(id);
+      }
+    }
+
+    const completed = statuses.done;
+    const considered = items.filter((item) => item.status !== 'duplicate' && item.status !== 'rejected').length;
+    const total = items.length;
+    const progress = $('#upload-total-progress');
+    progress.max = totalBytes || 1;
+    progress.value = totalBytes
+      ? Math.min(totalBytes, transferredBytes)
+      : (considered > 0 && completed === considered ? 1 : 0);
+    const summary = $('#upload-progress-summary');
+    if (!items.length) {
+      summary.textContent = 'La file est vide.';
+    } else if (queueState.running) {
+      summary.textContent = completed + ' fichier(s) terminé(s) sur ' + total + ' · ' + formatUploadBytes(transferredBytes) + ' / ' + formatUploadBytes(totalBytes) + ' transférés.';
+    } else if (queueState.pauseRequested || statuses.paused > 0) {
+      summary.textContent = 'File en pause après le bloc en cours · ' + completed + ' terminé(s), ' + statuses.paused + ' en pause.';
+    } else {
+      summary.textContent = completed + ' terminé(s), ' + statuses.queued + ' en attente, ' + statuses.duplicate + ' doublon(s) ignoré(s), ' + (statuses.failed + statuses['needs-review'] + statuses.conflict + statuses.rejected) + ' erreur(s)/refus.';
+    }
+
+    if (hasSuccessfulUpload && !queueState.running && !hasQueuedWork && !state.uploadScanPromptDismissed) {
+      state.uploadScanPromptVisible = true;
+    }
+    const canStart = Boolean(state.uploadGrant) && items.some((item) => item.status === 'queued' || item.status === 'paused');
+    $('#upload-start').disabled = queueState.running || state.scanningLibrary || !canStart;
+    $('#upload-start').textContent = statuses.paused > 0 ? 'Reprendre la file' : 'Démarrer la file';
+    $('#upload-pause').disabled = !queueState.running;
+    $('#upload-stop').disabled = !queueState.running;
+    $('#upload-folder-input').disabled = queueState.running || state.scanningLibrary;
+    $('#upload-folder-label').setAttribute('aria-disabled', queueState.running || state.scanningLibrary ? 'true' : 'false');
+    $('#choose-upload-target').disabled = queueState.running || state.uploadTargetBusy || state.scanningLibrary;
+    $('#upload-scan-library').hidden = !state.uploadScanPromptVisible || !activeGrants().length;
+    $('#upload-scan-library').disabled = state.uploadScanRunning;
+  }
+
+  function scheduleUploadQueueRender() {
+    if (state.uploadRenderFrame !== null) return;
+    state.uploadRenderFrame = window.requestAnimationFrame(() => {
+      state.uploadRenderFrame = null;
+      renderUploadQueue();
+    });
+  }
+
+  function initializeUploadQueue() {
+    const factory = window.MediaUploadQueue;
+    if (!factory || typeof factory.createQueue !== 'function') {
+      $('#upload-progress-summary').textContent = 'La file d’import locale n’est pas disponible.';
+      $('#upload-start').disabled = true;
+      return;
+    }
+    state.uploadQueue = factory.createQueue({
+      client: state.client,
+      onChange: scheduleUploadQueueRender,
+    });
+    renderUploadQueue();
+  }
+
+  async function chooseUploadDestination() {
+    if (!state.client || typeof state.client.requestUploadGrant !== 'function') {
+      $('#upload-target-status').textContent = 'Le choix d’un dossier Peergos inscriptible n’est pas disponible.';
+      return;
+    }
+    if (state.uploadTargetBusy) return;
+    state.uploadTargetBusy = true;
+    state.uploadGrant = null;
+    $('#upload-target-status').textContent = 'Choisissez un dossier et accordez l’écriture dans la fenêtre Peergos.';
+    renderUploadQueue();
+    try {
+      const grant = await state.client.requestUploadGrant();
+      if (!grant) {
+        $('#upload-target-status').textContent = 'Choix du dossier annulé.';
+        return;
+      }
+      if (grant.write !== true || grant.stale !== false) {
+        throw new Error('Peergos n’a pas confirmé un grant d’écriture actif. Aucun fichier ne sera téléversé.');
+      }
+      state.uploadGrant = grant;
+      const destination = typeof grant.path === 'string' && grant.path ? grant.path : 'Dossier choisi';
+      const persistence = grant.persist === true ? 'Peergos a aussi confirmé la persistance du grant.' : 'Le grant temporaire expirera à la fermeture de cette app.';
+      $('#upload-target-status').textContent = destination + ' · écriture autorisée · ' + persistence;
+    } catch (error) {
+      $('#upload-target-status').textContent = error.message || 'Le choix du dossier inscriptible a échoué.';
+    } finally {
+      state.uploadTargetBusy = false;
+      renderUploadQueue();
+    }
+  }
+
+  function handleUploadFolderSelection(event) {
+    const input = event.currentTarget;
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (!state.uploadQueue) {
+      $('#upload-selection-summary').textContent = 'La file d’import locale n’est pas disponible.';
+      return;
+    }
+    if (!files.length) {
+      $('#upload-selection-summary').textContent = 'Aucun fichier sélectionné.';
+      return;
+    }
+    state.uploadScanPromptVisible = false;
+    state.uploadScanPromptDismissed = false;
+    const added = state.uploadQueue.enqueue(files);
+    const accepted = added.filter((item) => item.status === 'queued').length;
+    const duplicates = added.filter((item) => item.status === 'duplicate').length;
+    const rejected = added.filter((item) => item.status === 'rejected').length;
+    $('#upload-selection-summary').textContent = added.length + ' entrée(s) ajoutée(s) · ' + accepted + ' prête(s), ' + duplicates + ' doublon(s), ' + rejected + ' refusée(s).';
+    renderUploadQueue();
+  }
+
+  async function startUploadQueue() {
+    if (!state.uploadQueue) return;
+    if (!state.uploadGrant || state.uploadGrant.write !== true || state.uploadGrant.stale !== false) {
+      $('#upload-target-status').textContent = 'Choisissez un dossier Peergos avec écriture avant de démarrer.';
+      return;
+    }
+    try {
+      await state.uploadQueue.start(state.uploadGrant);
+    } catch (error) {
+      $('#upload-target-status').textContent = error.message || 'La file n’a pas pu démarrer.';
+    }
+    renderUploadQueue();
+  }
+
+  async function retryUploadItem(id) {
+    if (!state.uploadQueue) return;
+    if (!state.uploadGrant) {
+      $('#upload-target-status').textContent = 'Choisissez à nouveau le même dossier Peergos avant de reprendre.';
+      return;
+    }
+    await state.uploadQueue.retry(id);
+    renderUploadQueue();
+  }
+
+  async function scanAfterUpload() {
+    if (state.uploadScanRunning) return;
+    state.uploadScanPromptDismissed = true;
+    state.uploadScanPromptVisible = false;
+    state.uploadScanRunning = true;
+    renderUploadQueue();
+    try {
+      await scanLibrary();
+    } finally {
+      state.uploadScanRunning = false;
+      renderUploadQueue();
     }
   }
 
@@ -773,6 +1084,30 @@
     $$('[data-view]').filter((button) => !button.classList.contains('nav-link')).forEach((button) => button.addEventListener('click', () => openLibrary(button.dataset.view)));
     $('#scan-button').addEventListener('click', scanLibrary);
     $('#grant-button').addEventListener('click', chooseFolder);
+    $('#choose-upload-target').addEventListener('click', chooseUploadDestination);
+    $('#upload-folder-input').addEventListener('change', handleUploadFolderSelection);
+    $('#upload-start').addEventListener('click', startUploadQueue);
+    $('#upload-pause').addEventListener('click', () => {
+      if (state.uploadQueue) state.uploadQueue.pause();
+    });
+    $('#upload-stop').addEventListener('click', () => {
+      if (state.uploadQueue) state.uploadQueue.stopAfterCurrentBlock();
+    });
+    $('#upload-queue').addEventListener('click', (event) => {
+      const button = event.target && typeof event.target.closest === 'function'
+        ? event.target.closest('button[data-upload-action]')
+        : null;
+      if (!button || !state.uploadQueue) return;
+      const action = button.dataset.uploadAction;
+      const id = button.dataset.uploadId;
+      if (action === 'remove') {
+        state.uploadQueue.remove(id);
+        renderUploadQueue();
+      } else if (action === 'retry') {
+        retryUploadItem(id);
+      }
+    });
+    $('#upload-scan-library').addEventListener('click', scanAfterUpload);
     $('#hero-play').addEventListener('click', () => openPlayer(state.heroItem));
     $('#hero-details').addEventListener('click', () => state.heroItem && showDetails(state.heroItem));
     $('#detail-play').addEventListener('click', () => {
@@ -818,6 +1153,7 @@
     try {
       const result = await clientApi.init();
       state.client = clientApi;
+      initializeUploadQueue();
       state.grants = Array.isArray(result?.grants) ? result.grants : [];
       await refreshGrants();
       await loadProgress();

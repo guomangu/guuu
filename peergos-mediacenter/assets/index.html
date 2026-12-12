@@ -54,6 +54,45 @@
 
     <main id="main" tabindex="-1" class="page-shell">
       <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+      <section id="upload-panel" class="upload-panel" aria-labelledby="upload-title">
+        <div class="upload-heading">
+          <div>
+            <p class="eyebrow">IMPORT LOCAL</p>
+            <h2 id="upload-title">Importer des films</h2>
+            <p class="upload-intro">Choisissez un dossier local MKV ou MP4, puis envoyez ses fichiers un par un dans Peergos. Le transfert lit des blocs de 5 Mio maximum et ne convertit pas les médias.</p>
+          </div>
+          <span class="upload-safety">Sans transcodage</span>
+        </div>
+        <div class="upload-source-grid">
+          <div class="upload-source-card">
+            <h3>1 · Destination Peergos</h3>
+            <p>Un accès d’écriture temporaire sera demandé au moment du choix. Le dossier choisi sert de racine à l’arborescence importée.</p>
+            <button id="choose-upload-target" class="button button-quiet" type="button" disabled>Choisir un dossier de destination</button>
+            <p id="upload-target-status" class="upload-target-status" role="status" aria-live="polite">Aucune destination choisie.</p>
+          </div>
+          <div class="upload-source-card">
+            <h3>2 · Dossier local</h3>
+            <p>Les sous-dossiers sont conservés. Les doublons locaux ou déjà présents dans Peergos sont signalés et ignorés par défaut.</p>
+            <label id="upload-folder-label" class="button button-primary upload-folder-label" for="upload-folder-input" aria-disabled="true">Choisir un dossier MKV/MP4</label>
+            <input id="upload-folder-input" type="file" accept=".mkv,.mp4,video/x-matroska,video/mp4" webkitdirectory directory multiple hidden disabled>
+            <p id="upload-selection-summary" class="upload-target-status" aria-live="polite">Aucun fichier sélectionné.</p>
+          </div>
+        </div>
+        <div class="upload-queue-toolbar">
+          <div class="upload-queue-actions">
+            <button id="upload-start" class="button button-primary" type="button" disabled>Démarrer la file</button>
+            <button id="upload-pause" class="button button-quiet" type="button" disabled>Mettre en pause après le bloc</button>
+            <button id="upload-stop" class="button button-quiet" type="button" disabled>Arrêter après le bloc</button>
+            <button id="upload-scan-library" class="button button-quiet" type="button" hidden>Scanner la bibliothèque une fois</button>
+          </div>
+          <div class="upload-overall-progress">
+            <p id="upload-progress-summary" class="upload-progress-summary" role="status" aria-live="polite">La file est vide.</p>
+            <progress id="upload-total-progress" max="1" value="0" aria-label="Progression totale de l’import">0%</progress>
+          </div>
+        </div>
+        <ol id="upload-queue" class="upload-queue" aria-label="File d’import des médias"></ol>
+        <p class="upload-queue-note">La pause et l’arrêt attendent la fin du bloc réseau en cours. Un bloc sans réponse peut nécessiter une vérification de sa taille dans Peergos avant de reprendre.</p>
+      </section>
       <section id="home-view" class="view is-visible" aria-labelledby="page-title">
         <h1 id="page-title" class="sr-only">Votre bibliothèque</h1>
         <section id="hero" class="hero" aria-label="À découvrir">
@@ -155,6 +194,7 @@
 
     <script src="js/peergos-client.js" defer></script>
     <script src="js/scanner.js" defer></script>
+    <script src="js/upload-queue.js" defer></script>
     <script src="js/app.js" defer></script>
       <script src="js/global-nav.js" defer></script>
 </body>

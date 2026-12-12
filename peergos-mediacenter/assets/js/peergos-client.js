@@ -31,7 +31,13 @@
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const requiredFields = ["grantId", "write", "persist", "granted", "stale"];
     if (!requiredFields.every((field) => Object.prototype.hasOwnProperty.call(value, field))) return null;
-    if (typeof value.grantId !== "string" || !value.grantId.trim() || value.grantId === "." || value.grantId === "..") return null;
+    if (
+      typeof value.grantId !== "string"
+      || !value.grantId.trim()
+      || value.grantId === "."
+      || value.grantId === ".."
+      || /[\\/\u0000-\u001f\u007f]/.test(value.grantId)
+    ) return null;
     if (typeof value.write !== "boolean" || typeof value.persist !== "boolean" || typeof value.stale !== "boolean") return null;
     if (typeof value.granted !== "number" || !Number.isFinite(value.granted) || value.granted < 0) return null;
     const hasPath = Object.prototype.hasOwnProperty.call(value, "path");
@@ -81,6 +87,47 @@
     return API_ROOT + "/folder/" + encodeURIComponent(grantId) + "/" + suffix;
   }
 
+  function previewUploadBase() {
+    const raw = typeof root.PEERGOS_UPLOAD_TEST_BASE === "string" ? root.PEERGOS_UPLOAD_TEST_BASE.trim() : "";
+    if (!raw) return "";
+    try {
+      const pageUrl = new URL(root.location.href);
+      const apiUrl = new URL(API_ROOT, pageUrl.href);
+      const testUrl = new URL(raw, pageUrl.href);
+      const apiPath = apiUrl.pathname.replace(/\/+$/, "");
+      if (
+        testUrl.origin !== apiUrl.origin
+        || !["http:", "https:"].includes(testUrl.protocol)
+        || testUrl.username
+        || testUrl.password
+        || testUrl.search
+        || testUrl.hash
+        || !testUrl.pathname.startsWith(apiPath + "/")
+      ) return "";
+      return testUrl.href.replace(/\/+$/, "");
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function uploadFolderUrl(grantId, relativePath, base) {
+    if (typeof grantId !== "string" || !grantId.trim() || grantId === "." || grantId === ".." || /[\\/\u0000-\u001f\u007f]/.test(grantId)) {
+      throw new TypeError("Invalid Peergos grant id");
+    }
+    const segments = safeSegments(relativePath || "", "relative path");
+    const suffix = segments.length ? segments.map(encodeURIComponent).join("/") : "";
+    return base + "/folder/" + encodeURIComponent(grantId) + "/" + suffix;
+  }
+
+  function uploadGrantUrl(grant, relativePath) {
+    if (!grant || grant.write !== true || grant.stale !== false) {
+      throw new TypeError("A current writable Peergos grant is required for upload");
+    }
+    const testBase = previewUploadBase();
+    const base = grant.uploadTestMode === true && testBase ? testBase : API_ROOT;
+    return uploadFolderUrl(grant.grantId, relativePath, base);
+  }
+
   async function listGrants() {
     const endpoint = API_ROOT + "/grants/";
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
@@ -105,8 +152,40 @@
     return persistent;
   }
 
+  async function requestUploadGrant() {
+    const testBase = previewUploadBase();
+    const endpointBase = testBase || API_ROOT;
+    const endpoint = endpointBase + "/folders?write=true";
+    const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
+    const body = await jsonResponse(response, endpoint);
+    if (!Array.isArray(body)) throw new PeergosApiError("Peergos returned an invalid folder grant response.", response.status, endpoint);
+    if (body.length === 0) return null;
+    const grants = body.map(grantRecord).filter(Boolean);
+    const writable = grants.find((grant) => grant.write === true && grant.stale === false);
+    if (!writable) {
+      throw new PeergosApiError("Le dossier choisi n’a pas accordé l’écriture. Aucun fichier ne sera téléversé.", response.status, endpoint);
+    }
+    return Object.freeze(Object.assign({}, writable, { uploadTestMode: Boolean(testBase) }));
+  }
+
   async function listFolder(grantId, relativePath) {
     const endpoint = grantUrl(grantId, relativePath || "");
+    const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
+    const body = await jsonResponse(response, endpoint);
+    if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray(body.files) || !Array.isArray(body.subFolders)) {
+      throw new PeergosApiError("Peergos returned an invalid folder listing.", response.status, endpoint);
+    }
+    const validNames = (names) => names.map((name) => {
+      if (typeof name !== "string") throw new PeergosApiError("Peergos returned an invalid folder entry.", response.status, endpoint);
+      const segments = safeSegments(name, "folder entry");
+      if (segments.length !== 1) throw new PeergosApiError("Peergos returned a non-relative folder entry.", response.status, endpoint);
+      return segments[0];
+    });
+    return { files: validNames(body.files), subFolders: validNames(body.subFolders) };
+  }
+
+  async function listUploadFolder(grant, relativePath) {
+    const endpoint = uploadGrantUrl(grant, relativePath || "");
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
     const body = await jsonResponse(response, endpoint);
     if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray(body.files) || !Array.isArray(body.subFolders)) {
@@ -175,9 +254,12 @@
     init,
     listGrants,
     requestGrant,
+    requestUploadGrant,
     listFolder,
+    listUploadFolder,
     readFile,
     fileUrl,
+    uploadFileUrl: uploadGrantUrl,
     readData,
     writeData,
     PeergosApiError,
