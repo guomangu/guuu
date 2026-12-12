@@ -407,6 +407,39 @@ class StagingTests(unittest.TestCase):
             stdout=payload if isinstance(payload, str) else json.dumps(payload), stderr="",
         )
 
+    def test_music_metadata_schema_keeps_legacy_file_and_bounds_per_track_entries(self):
+        schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        track_schema = schema["properties"]["tracks"]
+        self.assertEqual("array", track_schema["type"])
+        self.assertEqual(1, track_schema["minItems"])
+        self.assertEqual(1000, track_schema["maxItems"])
+        self.assertEqual({"audioFile", "title"}, set(track_schema["items"]["required"]))
+        self.assertTrue(track_schema["items"]["additionalProperties"] is False)
+        self.assertIn("audioFile", schema["properties"], "the root-level first track stays compatible with legacy readers")
+        music_rule = next(
+            rule for rule in schema["allOf"]
+            if rule.get("if", {}).get("properties", {}).get("type", {}).get("const") == "music"
+        )
+        self.assertIn("audioFile", music_rule["then"]["required"])
+        non_music_rule = next(
+            rule for rule in schema["allOf"]
+            if rule.get("then", {}).get("properties", {}).get("tracks") is False
+        )
+        self.assertIs(False, non_music_rule["then"]["properties"]["tracks"])
+
+        legacy = {"schemaVersion": 1, "type": "music", "title": "Album", "audioFile": "01.mp3"}
+        album = {
+            **legacy,
+            "artist": "Synthetic Artist",
+            "album": "Synthetic Album",
+            "tracks": [
+                {"audioFile": "01.mp3", "title": "First", "trackNumber": 1},
+                {"audioFile": "02.mp3", "title": "Second", "trackNumber": 2, "discNumber": 2},
+            ],
+        }
+        assert_schema_record(self, legacy)
+        assert_schema_record(self, album)
+
     def test_stage_copies_synthetic_bytes_and_preserves_source(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
