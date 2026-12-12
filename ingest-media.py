@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any, Callable
@@ -343,9 +343,20 @@ def tmdb_image(url: str, *, opener: Callable[..., Any] | None = None) -> bytes:
 
 
 def year_from_date(value: Any) -> int | None:
-    match = re.match(r"^(\d{4})", str(value or ""))
-    year = int(match.group(1)) if match else None
+    normalized = normalized_iso_date(value)
+    year = int(normalized[:4]) if normalized else None
     return year if year is not None and 1800 <= year <= 2200 else None
+
+
+def normalized_iso_date(value: Any) -> str | None:
+    """Return a real calendar date in YYYY-MM-DD form, otherwise None."""
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value if parsed.isoformat() == value else None
 
 
 def tmdb_metadata(kind: str, title: str, year: int | None, language: str, api_key: str,
@@ -373,12 +384,13 @@ def tmdb_metadata(kind: str, title: str, year: int | None, language: str, api_ke
     genres = detail.get("genres", [])
     if not isinstance(genres, list):
         genres = []
+    valid_release = normalized_iso_date(release)
     metadata: dict[str, Any] = {
         "schemaVersion": 1,
         "type": "movie" if kind == "movie" else "series",
         "title": str(shown_title),
         "originalTitle": str(detail.get("original_title") or detail.get("original_name") or shown_title),
-        "year": year_from_date(release),
+        "year": year_from_date(valid_release),
         "overview": str(detail.get("overview") or ""),
         "genres": [str(item.get("name")) for item in genres if isinstance(item, dict) and item.get("name")],
         "rating": detail.get("vote_average"),
@@ -388,6 +400,8 @@ def tmdb_metadata(kind: str, title: str, year: int | None, language: str, api_ke
                    "url": f"https://www.themoviedb.org/{media_kind}/{media_id}",
                    "retrievedAt": datetime.now(timezone.utc).isoformat()},
     }
+    if valid_release:
+        metadata["releaseDate" if kind == "movie" else "airDate"] = valid_release
     config = tmdb_request("configuration", api_key, opener=opener).get("images", {})
     base = config.get("secure_base_url") if isinstance(config, dict) else None
     sizes = config.get("poster_sizes", []) if isinstance(config, dict) else []
@@ -779,7 +793,7 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
 
 
 def write_json(destination: Path, value: dict[str, Any]) -> None:
-    allowed = {"schemaVersion", "type", "title", "originalTitle", "year", "overview", "genres", "rating", "durationMinutes", "cast",
+    allowed = {"schemaVersion", "type", "title", "originalTitle", "year", "releaseDate", "airDate", "overview", "genres", "rating", "durationMinutes", "cast",
                "videoFile", "audioFile", "comicFile", "coverFile", "posterFile", "backdropFile", "subtitles", "source",
                "seriesTitle", "seasonNumber", "episodeNumber", "artist", "album", "trackNumber", "discNumber",
                "author", "narrator", "isbn", "volumeNumber", "pageCount", "language", "credits"}
@@ -798,6 +812,13 @@ def write_json(destination: Path, value: dict[str, Any]) -> None:
         raise IngestError("Episode metadata is missing its series, season, or episode number.")
     if "year" in normalized and (isinstance(normalized["year"], bool) or not isinstance(normalized["year"], int) or not 1800 <= normalized["year"] <= 2200):
         raise IngestError("Metadata year must be an integer from 1800 through 2200.")
+    for field in ("releaseDate", "airDate"):
+        if field in normalized and normalized_iso_date(normalized[field]) is None:
+            raise IngestError(f"Metadata {field} must be a real ISO calendar date (YYYY-MM-DD).")
+    if "releaseDate" in normalized and media_type != "movie":
+        raise IngestError("Metadata releaseDate is only supported for movies.")
+    if "airDate" in normalized and media_type not in {"series", "episode"}:
+        raise IngestError("Metadata airDate is only supported for TV series or episodes.")
     if "rating" in normalized and (isinstance(normalized["rating"], bool) or not isinstance(normalized["rating"], (int, float)) or not 0 <= normalized["rating"] <= 10):
         raise IngestError("Metadata rating must be between 0 and 10.")
     for field in ("durationMinutes", "trackNumber", "discNumber", "volumeNumber", "pageCount"):
@@ -859,6 +880,10 @@ def video_command(args: argparse.Namespace) -> None:
     limits = load_media_limits()
     check_input_size(source, limits["MEDIA_MAX_INPUT_BYTES"])
     kind = args.kind
+    raw_air_date = getattr(args, "air_date", None)
+    air_date = normalized_iso_date(raw_air_date) if raw_air_date else None
+    if raw_air_date and (kind != "tv" or air_date is None):
+        raise IngestError("--air-date requires a real YYYY-MM-DD date and is only valid for TV episodes.")
     title = args.title.strip()
     if not title:
         raise IngestError("Title must not be empty.")
@@ -930,6 +955,8 @@ def video_command(args: argparse.Namespace) -> None:
                                 "videoFile": destination.name, "seriesTitle": title,
                                 "seasonNumber": args.season, "episodeNumber": args.episode,
                                 "subtitles": subtitle_files, "source": metadata.get("source", {"provider": "manual"})}
+            if air_date:
+                episode_metadata["airDate"] = air_date
         for filename, image_data in images.items():
             image_destination = library_root / filename
             if kind == "tv" and image_destination.exists():
@@ -1025,6 +1052,7 @@ def build_parser() -> argparse.ArgumentParser:
     video.add_argument("--season", type=int)
     video.add_argument("--episode", type=int)
     video.add_argument("--episode-title")
+    video.add_argument("--air-date", help="Optional real episode air date in YYYY-MM-DD form.")
     video.add_argument("--subtitle-language", default="und")
     video.set_defaults(run=video_command)
     stage = commands.add_parser("stage", help="Safely copy music, audiobook or comic into a library folder.")
