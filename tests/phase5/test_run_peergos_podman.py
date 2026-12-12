@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib.util
 import io
 import subprocess
@@ -84,6 +85,78 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
         for value in ("", "0", "-1g", "+1g", "1.5g", "1 gb", "1g extra", "1p"):
             with self.subTest(value=value), self.assertRaises(runner.RunnerError):
                 runner.parse_size(value)
+
+    def test_port_check_rejects_an_active_tcp_listener(self):
+        runner = load_runner()
+        tcp_probe = mock.MagicMock()
+        tcp_probe.__enter__.return_value = tcp_probe
+        tcp_probe.connect_ex.return_value = 0
+        values = {
+            "PEERGOS_WEB_PUBLISHED_HOST": "192.0.2.10",
+            "PEERGOS_WEB_PUBLISHED_PORT": "18888",
+            "PUBLIC_BIND_HOST": "127.0.0.1",
+            "PEERGOS_P2P_PUBLISHED_PORT": "14001",
+        }
+
+        with (
+            mock.patch.object(runner.socket, "gethostbyname", side_effect=lambda host: host),
+            mock.patch.object(runner.socket, "socket", return_value=tcp_probe) as socket_factory,
+            self.assertRaises(runner.RunnerError),
+        ):
+            runner._assert_ports_free(values)
+
+        socket_factory.assert_called_once_with(runner.socket.AF_INET, runner.socket.SOCK_STREAM)
+        tcp_probe.settimeout.assert_called_once_with(0.5)
+        tcp_probe.connect_ex.assert_called_once_with(("192.0.2.10", 18888))
+
+    def test_port_check_accepts_closed_tcp_port_even_if_prior_connection_is_in_time_wait(self):
+        runner = load_runner()
+        tcp_probes = []
+        for _ in range(2):
+            probe = mock.MagicMock()
+            probe.__enter__.return_value = probe
+            probe.connect_ex.return_value = errno.ECONNREFUSED
+            tcp_probes.append(probe)
+        udp_probe = mock.MagicMock()
+        udp_probe.__enter__.return_value = udp_probe
+        values = {
+            "PEERGOS_WEB_PUBLISHED_HOST": "192.0.2.10",
+            "PEERGOS_WEB_PUBLISHED_PORT": "18888",
+            "PUBLIC_BIND_HOST": "127.0.0.1",
+            "PEERGOS_P2P_PUBLISHED_PORT": "14001",
+        }
+
+        with (
+            mock.patch.object(runner.socket, "gethostbyname", side_effect=lambda host: host),
+            mock.patch.object(runner.socket, "socket", side_effect=[*tcp_probes, udp_probe]) as socket_factory,
+        ):
+            runner._assert_ports_free(values)
+
+        self.assertEqual(3, socket_factory.call_count)
+        tcp_probes[0].connect_ex.assert_called_once_with(("192.0.2.10", 18888))
+        tcp_probes[1].connect_ex.assert_called_once_with(("127.0.0.1", 14001))
+        udp_probe.bind.assert_called_once_with(("127.0.0.1", 14001))
+
+    def test_port_check_fails_closed_on_ambiguous_tcp_probe_error(self):
+        runner = load_runner()
+        tcp_probe = mock.MagicMock()
+        tcp_probe.__enter__.return_value = tcp_probe
+        tcp_probe.connect_ex.return_value = errno.ETIMEDOUT
+        values = {
+            "PEERGOS_WEB_PUBLISHED_HOST": "192.0.2.10",
+            "PEERGOS_WEB_PUBLISHED_PORT": "18888",
+            "PUBLIC_BIND_HOST": "127.0.0.1",
+            "PEERGOS_P2P_PUBLISHED_PORT": "14001",
+        }
+
+        with (
+            mock.patch.object(runner.socket, "gethostbyname", side_effect=lambda host: host),
+            mock.patch.object(runner.socket, "socket", return_value=tcp_probe),
+            self.assertRaises(runner.RunnerError),
+        ):
+            runner._assert_ports_free(values)
+
+        tcp_probe.connect_ex.assert_called_once_with(("192.0.2.10", 18888))
 
     def test_run_argv_contains_only_allowlisted_runtime_values_and_resource_caps(self):
         runner = load_runner()
