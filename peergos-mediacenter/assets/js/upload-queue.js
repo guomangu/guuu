@@ -7,6 +7,10 @@
   const MAX_UPLOAD_DUTY_CYCLE_PERCENT = 50;
   const DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT = 50;
   const PACING_SLICE_MS = 25;
+  const EVENT_LOOP_LAG_REDUCTION_THRESHOLD_MS = 50;
+  const EVENT_LOOP_LAG_RECOVERY_THRESHOLD_MS = 25;
+  const DUTY_CYCLE_RECOVERY_SAMPLE_COUNT = 20;
+  const DUTY_CYCLE_RECOVERY_STEP_PERCENT = 5;
   const MAX_QUEUE_FILES = 1000;
   const MAX_QUEUE_BYTES = 2 * 1024 * 1024 * 1024 * 1024;
   const MEDIA_RESOURCE_LOCK_NAME = "guuu-media-resource-v1";
@@ -289,6 +293,10 @@
     let lastProgressEmit = 0;
     let progressEmitTimer = null;
     let orderRevision = 0;
+    let effectiveUploadDutyCyclePercent = uploadDutyCyclePercent;
+    let lastEventLoopLagMs = 0;
+    let lastDutyCycleAdjustmentPercent = 0;
+    let consecutiveResponsiveSleepSamples = 0;
 
     function snapshotItem(item) {
       return {
@@ -316,6 +324,9 @@
         activeCount: activeItemId ? 1 : 0,
         chunkSize,
         uploadDutyCyclePercent,
+        effectiveUploadDutyCyclePercent,
+        lastEventLoopLagMs,
+        lastDutyCycleAdjustmentPercent,
         maxFiles,
         maxBytes,
         orderRevision,
@@ -466,12 +477,37 @@
     }
 
     async function paceAfterUploadStep(activeDurationMs) {
-      // Wall-clock pacing is only a cooperative browser scheduling estimate;
-      // JavaScript cannot measure or impose an operating-system CPU limit.
-      let remainingMs = activeDurationMs * (100 / uploadDutyCyclePercent - 1);
+      // Timer wake delay is an event-loop responsiveness signal, not CPU
+      // measurement. The effective duty change applies to the next block.
+      let remainingMs = activeDurationMs * (100 / effectiveUploadDutyCyclePercent - 1);
       while (remainingMs > 0 && !pauseRequested) {
         const sliceMs = Math.min(PACING_SLICE_MS, remainingMs);
+        const sleepStartedAt = now();
         await sleep(sliceMs);
+        const actualSleepMs = Math.max(0, now() - sleepStartedAt);
+        lastEventLoopLagMs = Math.max(0, actualSleepMs - sliceMs);
+        const previousDutyCyclePercent = effectiveUploadDutyCyclePercent;
+        if (lastEventLoopLagMs > EVENT_LOOP_LAG_REDUCTION_THRESHOLD_MS) {
+          effectiveUploadDutyCyclePercent = Math.max(1, effectiveUploadDutyCyclePercent / 2);
+          consecutiveResponsiveSleepSamples = 0;
+        } else if (lastEventLoopLagMs <= EVENT_LOOP_LAG_RECOVERY_THRESHOLD_MS) {
+          consecutiveResponsiveSleepSamples += 1;
+          if (consecutiveResponsiveSleepSamples >= DUTY_CYCLE_RECOVERY_SAMPLE_COUNT) {
+            effectiveUploadDutyCyclePercent = Math.min(
+              uploadDutyCyclePercent,
+              effectiveUploadDutyCyclePercent + DUTY_CYCLE_RECOVERY_STEP_PERCENT,
+            );
+            consecutiveResponsiveSleepSamples = 0;
+          }
+        } else {
+          consecutiveResponsiveSleepSamples = 0;
+        }
+        if (effectiveUploadDutyCyclePercent !== previousDutyCyclePercent) {
+          lastDutyCycleAdjustmentPercent = effectiveUploadDutyCyclePercent - previousDutyCyclePercent;
+          emit();
+        } else {
+          emitProgress();
+        }
         remainingMs -= sliceMs;
       }
     }
