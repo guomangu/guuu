@@ -59,7 +59,7 @@
           <div>
             <p class="eyebrow">IMPORT LOCAL</p>
             <h2 id="upload-title">Importer des films</h2>
-            <p class="upload-intro">Choisissez un dossier local MKV ou MP4, puis envoyez ses fichiers un par un dans Peergos. Le transfert lit des blocs de 5 Mio maximum, ne charge pas les vidéos entières en mémoire et ne les convertit pas.</p>
+            <p class="upload-intro">Choisissez un dossier local MKV ou MP4, puis envoyez ses fichiers un par un dans Peergos par blocs de 1 Mio maximum. Après chaque bloc confirmé, une pause coopérative limite le temps actif visé à 50 % au plus. Cette régulation est une approximation du navigateur, pas un plafond CPU du système; les vidéos ne sont ni chargées intégralement en mémoire ni converties.</p>
           </div>
           <span class="upload-safety">Sans transcodage</span>
         </div>
@@ -97,7 +97,7 @@
           <span id="upload-page-label" aria-live="polite"></span>
           <button id="upload-page-next" class="button button-quiet" type="button" aria-label="Afficher la page suivante">Suivante</button>
         </nav>
-        <p id="upload-queue-note" class="upload-queue-note">Les fichiers restent sélectionnés en attente sans lecture intégrale. Un seul bloc de 5 Mio maximum est envoyé à la fois; la progression est actualisée chaque seconde et les lignes sont affichées 100 par page. Web Locks partage le verrou avec Clip Studio entre onglets de la même origine et du même profil, sans plafonner le RSS du navigateur.</p>
+        <p id="upload-queue-note" class="upload-queue-note">Les fichiers restent sélectionnés en attente sans lecture intégrale. Un transfert séquentiel envoie des blocs de 1 Mio maximum, puis attend de façon coopérative après chaque bloc confirmé; la pause et l’arrêt prennent effet au plus tard après le bloc actif et interrompent cette attente. La cible de 50 % est une approximation de planification du navigateur, pas un plafond CPU du système. La progression est actualisée chaque seconde et les lignes sont affichées 100 par page. Web Locks partage le verrou avec Clip Studio entre onglets de la même origine et du même profil, sans plafonner le RSS du navigateur.</p>
       </section>
       <section id="home-view" class="view is-visible" aria-labelledby="page-title">
         <h1 id="page-title" class="sr-only">Votre bibliothèque</h1>
