@@ -123,3 +123,10 @@ body[data-theme="light"] .event-color-field > label { color: #33464d; }
   .global-app-menu > summary { min-height: 2.1rem; padding: .3rem .45rem; }
   .global-current { grid-area: current; overflow: visible; font-size: .87rem; text-overflow: clip; white-space: normal; }
 }
+
+.media-catalog-help { margin: 0 5px 16px; color: var(--muted); font-size: .85rem; }
+.media-catalog-help code { color: var(--text); font-size: .95em; }
+.actions button:disabled { cursor: wait; opacity: .65; transform: none; }
+.fc .fc-event.media-catalog-event { background: #765b25; border-color: #d2a847; color: #fff4d2; }
+body[data-theme=light] .fc .fc-event.media-catalog-event { background: #fff1c8; border-color: #866216; color: #422f00; }
+@media (max-width: 500px) { .media-catalog-help { font-size: .8rem; } }
