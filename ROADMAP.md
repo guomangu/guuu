@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-12T17:09:22+01:00_
+_Dernière mise à jour : 2026-12-12T17:09:57+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -62,5 +62,5 @@ _Dernière mise à jour : 2026-12-12T17:09:22+01:00_
   - Auditer et corriger le framework racine : reprise après arrêt, objectifs bloqués qui ne doivent pas immobiliser les autres facettes, supervision durable et diagnostic des causes d’arrêt. La validation Peergos réelle reste un jalon distinct et peut rester bloquée sans empêcher d’autres cycles utiles.
 
 Résultat : framework racine corrigé et commité (845be9d) : service systemd utilisateur relançable, Linger, inhibition de veille, échéance vide, état privé, sauts BLOCKED et télémétrie MCP. Validation : 14/14 tests, compilation Python, diff-check et systemd-analyze verify réussis; le service live est actif, activé et a terminé son premier cycle sans erreur. Cycle 16 terminé; les validations Peergos restent bloquées séparément.
-- [ ] **Cycle 17 — Couleurs d’événements accessibles et persistantes dans Agenda** (`PENDING` — 2026-12-12T17:09:22+01:00)
-  - Audit interne : FUNCTIONAL_STATUS.md et la spécification §5.4 confirment l’absence de sélection de couleur dans Agenda alors que les événements colorés font partie du besoin. Priorité calculée I=5, A=10, E=2, S=25. Comparaison documentaire : RFC 7986 §5.9 définit COLOR pour VEVENT avec une valeur parmi les noms CSS3; la documentation FullCalendar expose la couleur par événement. Aucun code externe à reprendre. Critères : palette nommée accessible clavier/lecteur d’écran; création et édition conservent la couleur; validation par liste autorisée; persistance app-data JSON; import/export ICS via COLOR sans altérer les récurrences; tests automatisés et revue BrowserOS sur guuu.fr.
+- [ ] **Cycle 17 — Couleurs d’événements accessibles et persistantes dans Agenda** (`IN_PROGRESS` — 2026-12-12T17:09:57+01:00)
+  - Audit interne : FUNCTIONAL_STATUS.md et la spécification §5.4 confirment l’absence de sélection de couleur dans Agenda alors que les événements colorés font partie du besoin. Priorité calculée I=5, A=10, E=2, S=25. Comparaison documentaire : RFC 7986 §5.9 définit COLOR pour VEVENT avec une valeur parmi les noms CSS3; la documentation FullCalendar expose la couleur par événement. Aucun code externe à reprendre. Critères : palette nommée accessible clavier/lecteur d’écran; création et édition conservent la couleur; validation par liste autorisée; persistance app-data JSON; import/export ICS via COLOR sans altérer les récurrences; tests automatisés et revue BrowserOS sur guuu.fr. Lancement de ce jalon sert aussi de test de l’orchestration visible, des quatre worktrees et des fusions QA.
