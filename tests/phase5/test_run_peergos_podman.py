@@ -428,5 +428,142 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
         self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
 
 
+class PeergosResourceGateTests(unittest.TestCase):
+    PAGE_SIZE = 4096
+    MEM_AVAILABLE_KIB = (2 * 1024**3) // 1024 + 128 * 1024
+    MIN_MEM_AVAILABLE_KIB = (2 * 1024**3) // 1024
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.proc_root = Path(self.temporary.name) / "proc"
+        self.proc_root.mkdir()
+        self.meminfo = self.proc_root / "meminfo"
+        self.vmstat = self.proc_root / "vmstat"
+        self.sleep_durations = []
+        self.write_sample(self.MEM_AVAILABLE_KIB, 0, 0)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def write_sample(self, available_kib, swap_in_pages, swap_out_pages):
+        self.meminfo.write_text(
+            f"MemTotal: 8388608 kB\nMemAvailable: {available_kib} kB\n",
+            encoding="ascii",
+        )
+        self.vmstat.write_text(
+            f"pswpin {swap_in_pages}\npswpout {swap_out_pages}\n",
+            encoding="ascii",
+        )
+
+    def make_sleeper(self, deltas, available_kib=None):
+        available_samples = list(available_kib or [self.MEM_AVAILABLE_KIB] * len(deltas))
+        counters = {"in": 0, "out": 0, "index": 0}
+
+        def sleeper(duration):
+            self.sleep_durations.append(duration)
+            index = counters["index"]
+            in_delta, out_delta = deltas[index]
+            counters["in"] += in_delta
+            counters["out"] += out_delta
+            self.write_sample(available_samples[index], counters["in"], counters["out"])
+            counters["index"] += 1
+
+        return sleeper
+
+    def run_gate(
+        self,
+        runner,
+        deltas,
+        *,
+        samples=5,
+        interval=2.0,
+        available_kib=None,
+        initial_available_kib=None,
+        initial_swap_in=0,
+        initial_swap_out=0,
+    ):
+        self.write_sample(
+            initial_available_kib or self.MEM_AVAILABLE_KIB,
+            initial_swap_in,
+            initial_swap_out,
+        )
+        sleeper = self.make_sleeper(deltas, available_kib)
+        with mock.patch.object(runner.os, "sysconf", return_value=self.PAGE_SIZE):
+            runner.check_resource_gate(
+                proc_root=self.proc_root,
+                sleeper=sleeper,
+                samples=samples,
+                interval=interval,
+            )
+
+    def test_isolated_swap_in_under_rate_and_cumulative_caps_is_accepted_over_ten_seconds(self):
+        runner = load_runner()
+        # 30 pages = 120 KiB over 2 seconds = 60 KiB/s; later activity is
+        # separated by zero-delta intervals and remains far below 1 MiB total.
+        self.run_gate(runner, [(30, 0), (0, 0), (20, 0), (0, 0), (0, 0)])
+        self.assertEqual([2.0] * 5, self.sleep_durations)
+        self.assertEqual(10.0, sum(self.sleep_durations))
+
+    def test_rate_boundary_is_allowed_but_more_than_64_kib_per_second_is_rejected(self):
+        runner = load_runner()
+        # 32 pages = 128 KiB per two-second interval, exactly 64 KiB/s.
+        self.run_gate(runner, [(32, 0), (0, 0), (0, 0), (0, 0), (0, 0)])
+        self.assertEqual(10.0, sum(self.sleep_durations))
+
+        self.sleep_durations.clear()
+        with self.assertRaisesRegex(runner.RunnerError, "64 KiB/s"):
+            self.run_gate(runner, [(33, 0), (0, 0), (0, 0), (0, 0), (0, 0)])
+        self.assertEqual([2.0], self.sleep_durations)
+
+    def test_cumulative_swap_in_above_one_mibibyte_is_rejected(self):
+        runner = load_runner()
+        # Custom extended window exercises the independent cumulative guard:
+        # nine exact-rate intervals total 1.125 MiB, with zeros preventing the
+        # sustained-input guard from firing first.
+        deltas = [(32, 0), (32, 0), (0, 0)] * 4 + [(32, 0)]
+        with self.assertRaisesRegex(runner.RunnerError, "exceeded 1 MiB"):
+            self.run_gate(runner, deltas, samples=len(deltas), interval=2.0)
+        self.assertEqual(26.0, sum(self.sleep_durations))
+
+    def test_three_consecutive_small_swap_in_intervals_are_rejected(self):
+        runner = load_runner()
+        with self.assertRaisesRegex(runner.RunnerError, "more than two consecutive"):
+            self.run_gate(runner, [(1, 0), (1, 0), (1, 0)])
+        self.assertEqual([2.0] * 3, self.sleep_durations)
+
+    def test_any_swap_out_is_rejected_even_with_no_swap_in(self):
+        runner = load_runner()
+        with self.assertRaisesRegex(runner.RunnerError, "swap-out"):
+            self.run_gate(runner, [(0, 1), (0, 0), (0, 0), (0, 0), (0, 0)])
+        self.assertEqual([2.0], self.sleep_durations)
+
+    def test_memavailable_below_two_gib_is_rejected_at_each_sample(self):
+        runner = load_runner()
+        below_threshold = self.MIN_MEM_AVAILABLE_KIB - 1
+        for failing_sample in (0, 2, 4):
+            with self.subTest(failing_sample=failing_sample):
+                self.sleep_durations.clear()
+                available = [self.MEM_AVAILABLE_KIB] * 5
+                available[failing_sample] = below_threshold
+                with self.assertRaisesRegex(runner.RunnerError, "below 2 GiB"):
+                    self.run_gate(runner, [(0, 0)] * 5, available_kib=available)
+                self.assertEqual((failing_sample + 1) * 2.0, sum(self.sleep_durations))
+
+        self.sleep_durations.clear()
+        with self.assertRaisesRegex(runner.RunnerError, "below 2 GiB"):
+            self.run_gate(runner, [(0, 0)] * 5, initial_available_kib=below_threshold)
+        self.assertEqual([], self.sleep_durations, "low baseline memory must fail before waiting")
+
+    def test_decreasing_swap_counters_are_rejected(self):
+        runner = load_runner()
+        with self.assertRaisesRegex(runner.RunnerError, "counters decreased"):
+            self.run_gate(
+                runner,
+                [(-1, 0), (0, 0), (0, 0), (0, 0), (0, 0)],
+                initial_swap_in=3,
+            )
+        self.assertEqual([2.0], self.sleep_durations)
+
+
 if __name__ == "__main__":
     unittest.main()
