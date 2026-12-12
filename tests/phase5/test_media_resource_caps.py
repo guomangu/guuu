@@ -233,6 +233,10 @@ class PublicMediaConfigTests(unittest.TestCase):
                 self._dotenv("MEDIA_UPLOAD_CHUNK_BYTES=5242880\n"),
                 self._dotenv().replace("MEDIA_CLIP_INPUT_MAX_BYTES=33554432", "MEDIA_CLIP_INPUT_MAX_BYTES=$(touch /tmp/nope)"),
                 self._dotenv().replace("MEDIA_UPLOAD_CHUNK_BYTES=5242880", "MEDIA_UPLOAD_CHUNK_BYTES=5242881"),
+                self._dotenv().replace("MEDIA_CLIP_INPUT_MAX_BYTES=33554432", "MEDIA_CLIP_INPUT_MAX_BYTES=33554433"),
+                self._dotenv().replace("MEDIA_CLIP_OUTPUT_MAX_BYTES=67108864", "MEDIA_CLIP_OUTPUT_MAX_BYTES=67108865"),
+                self._dotenv().replace("MEDIA_UPLOAD_MAX_FILES=1000", "MEDIA_UPLOAD_MAX_FILES=1001"),
+                self._dotenv().replace("MEDIA_UPLOAD_MAX_BYTES=2199023255552", "MEDIA_UPLOAD_MAX_BYTES=2199023255553"),
             )
             for contents in invalid_contents:
                 with self.subTest(contents=contents[:60]):
