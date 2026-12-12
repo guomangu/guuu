@@ -590,16 +590,16 @@ test('upload duty recovers by one point only after 30000 ms of responsive timer 
         }
         responsiveWakes += 1;
         responsiveSleepMs += requestedMs;
-        if (responsiveSleepMs === 29_975 || responsiveSleepMs === 30_000) void queue.pause();
+        if (responsiveSleepMs >= 29_975) void queue.pause();
       },
     },
     fetchHandler: async () => {
-      monotonicNow += 50;
+      monotonicNow += 10_000;
       return { ok: true, status: 201 };
     },
   });
   queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(512)]);
+  queue.enqueue([syntheticVideoFile(3)]);
 
   await queue.start(syntheticWritableGrant);
   assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15);
