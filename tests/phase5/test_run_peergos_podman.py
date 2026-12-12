@@ -102,7 +102,8 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
             command_runner = fake_command_runner
 
         def fake_getaddrinfo(host, *_args, **_kwargs):
-            return [(runner.socket.AF_INET, runner.socket.SOCK_STREAM, runner.socket.IPPROTO_TCP, "", (host, 0))]
+            family = runner.socket.AF_INET6 if ":" in host else runner.socket.AF_INET
+            return [(family, runner.socket.SOCK_STREAM, runner.socket.IPPROTO_TCP, "", (host, 0))]
 
         with mock.patch.object(runner.socket, "getaddrinfo", side_effect=fake_getaddrinfo):
             runner._assert_ports_free(values or self.port_values(), command_runner=command_runner)
@@ -197,6 +198,21 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
             self.run_mocked_port_check(udp_output=listener.format(port=14001), values=values, runner=runner)
 
         self.run_mocked_port_check(udp_output=listener.format(port=14002), values=values)
+
+    def test_scoped_ipv6_udp_listener_matches_configured_host_and_port(self):
+        runner = load_runner()
+        values = self.port_values(
+            {
+                "PUBLIC_BIND_HOST": "fe80::1234%wlo1",
+                "PEERGOS_P2P_PUBLISHED_PORT": "4001",
+            }
+        )
+        listener = "UNCONN 0 0 [fe80::1234]%wlo1:{port} [::]:*\n"
+
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(udp_output=listener.format(port=4001), values=values, runner=runner)
+
+        self.run_mocked_port_check(udp_output=listener.format(port=4002), values=values)
 
     def test_ss_parser_rejects_malformed_or_invalid_interface_scopes(self):
         runner = load_runner()
