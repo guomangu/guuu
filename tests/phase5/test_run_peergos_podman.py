@@ -242,7 +242,15 @@ class PeergosPodmanRunnerTests(unittest.TestCase):
             ["PEERGOS_PATH=/opt/peergos/data", "JAVA_TOOL_OPTIONS=-Xms128m -Xmx768m -XX:ActiveProcessorCount=2"],
             env_pairs,
         )
-        self.assertTrue(any(value.startswith(str(self.data_dir) + ":/opt/peergos/data:") for value in command))
+        volume_arguments = [
+            command[index + 1]
+            for index, value in enumerate(command[:-1])
+            if value == "--volume"
+        ]
+        self.assertEqual(
+            [f"{self.data_dir.resolve()}:/opt/peergos/data:rw,Z"],
+            volume_arguments,
+        )
         self.assertIn("10.8.0.4:8888:8000/tcp", command)
         rendered = repr(command)
         self.assertNotIn(self.access_sentinel, rendered)
