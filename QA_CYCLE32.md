@@ -1,44 +1,50 @@
-# QA Cycle 32 — Budget CPU prudent pour upload et conversion média
+# QA Cycle 32 — Budget CPU adaptatif pour upload et conversion média
 
 ## Portée
 
-Cycle limité à une baisse de consommation pendant les opérations média : blocs
-Media Center plafonnés à 1 Mio, temporisation coopérative ciblée à 50 %, quota
-cgroup vérifié à 50 % d’un cœur logique par tâche FFmpeg native, et aucun
-traitement média parallèle. Les paramètres publics du navigateur restent dans
-l’allowlist; le quota natif ne sort jamais dans le JavaScript.
+Les pourcentages `.env` sont des plafonds, pas une réservation de CPU. Les
+paramètres publics d’upload plafonnent les blocs à 1 Mio et le duty cycle par
+onglet à 50 % au plus. `MEDIA_FFMPEG_CPU_QUOTA_PERCENT=50` borne le processus
+natif; le contrôleur calcule une cible au plus égale à la moitié de la capacité
+idle observée sur l’hôte, sans dépasser ce plafond configuré.
 
-Le verrou Web Locks garantit un seul traitement dans les contextes de même origine
-et stockage partagé quand il est disponible; il ne coordonne pas les autres profils
-ou l’uploader natif Peergos. S’il est absent ou invalide, l’action doit échouer avant le
-démarrage. La pause et l’arrêt restent réactifs pendant les délais; la
-progression ne valide un bloc qu’après confirmation serveur.
+## Contrôleurs et limites
 
-## Limites de contrôle
-
-- La temporisation mesure le temps écoulé d’une requête, qui comprend le réseau;
-  JavaScript ne mesure pas le pourcentage CPU réellement utilisé par l’onglet.
-  Le 50 % est une cible coopérative et n’est pas un plafond matériel.
-- `MEDIA_FFMPEG_CPU_QUOTA_PERCENT=50` s’applique au processus natif lancé par le
-  CLI, avec validation du `cpu.max` du cgroup.
-- L’upload natif intégré de Peergos est exécuté par Chrome et n’est pas limité
-  par le `.env` ou le cgroup de ce projet.
-- Clip Studio FFmpeg WASM reste côté navigateur sans quota OS; les gardes de
-  taille et de durée continuent à s’appliquer.
+- **Navigateur / Media Center :** l’adaptation est par onglet et emploie le
+  retard des timers comme signal indirect. Un retard supérieur à 50 ms divise
+  le plafond de duty cycle par deux. Vingt observations à 25 ms ou moins le
+  remontent de 5 points, sans dépasser le plafond de 50 %. Web Locks garde une
+  tâche par contexte de même origine et stockage partagé; si le verrou n’est
+  pas disponible ou valide, la tâche échoue avant de démarrer. Les timers ne
+  mesurent pas la part CPU réelle, la charge globale ou les autres onglets; ils
+  sont sensibles à l’ordonnanceur, à l’arrière-plan et à l’event loop.
+- **FFmpeg natif :** le runner échantillonne la capacité idle à une cadence d’au
+  moins cinq secondes. Il adapte le quota cgroup à au plus la moitié de cette
+  capacité, sous le plafond `.env`; il réduit le quota ou gèle le scope à zéro.
+  La vérification du quota / freeze est fail-closed. La charge peut évoluer
+  pendant le délai entre deux échantillons, de sorte que l’information peut
+  être en retard.
+- **Limites externes :** le téléverseur natif intégré de Peergos s’exécute dans
+  le Chrome utilisateur et n’utilise ni la file Media Center ni le cgroup du
+  CLI. Les valeurs `.env` du projet ne peuvent pas le plafonner. Clip Studio
+  FFmpeg WASM reste côté navigateur sans quota OS; les limites de taille et de
+  durée sont seulement applicatives.
 
 ## Vérifications
 
-Les résultats finaux sont à renseigner par le mini-orchestrateur après fusion
-et exécution des suites mock légères :
+Résultats précis à renseigner par le mini-orchestrateur après les tests mock
+légers et la fusion — **EN ATTENTE** :
 
-- Tests upload : blocs ≤1 Mio, sérialisation, temporisation à horloge/sommeil
-  injectés, pause/reprise et progression confirmée — **EN ATTENTE**.
-- Tests quota natif et parsing synthétique de `cpu.max` — **EN ATTENTE**.
-- Syntaxe JavaScript/Python et `git diff --check` — **EN ATTENTE**.
-- Revue BrowserOS — **NON EXÉCUTÉE** à la demande de l’utilisateur, qui a fermé
-  le navigateur; aucun navigateur/Chrome ni domaine n’a été utilisé.
+- tests navigateur : retard de timer, baisse de moitié, remontée après 20
+  observations, plafond 50 %, temporisation/pause/reprise et progression;
+- tests natifs synthétiques : calcul à partir de l’idle, rééchantillonnage,
+  quota borné, cible zéro/freeze et vérification fail-closed;
+- tests de configuration publique : limites, défaut legacy et bornage du bloc;
+- syntaxe et `git diff --check`.
 
-Aucun `.env` local, clé S3, média, API, bucket, service, conversion, FFmpeg réel,
-ffprobe réel, cgroup système, Podman, test mémoire lourd ou commande réseau n’a
-été consulté/exécuté dans ce jalon. L’hôte était signalé sous pression mémoire;
-la validation reste limitée aux mocks et contrôles statiques convenus.
+La revue BrowserOS est **NON EXÉCUTÉE** par instruction de l’utilisateur; le
+navigateur avait été fermé. Aucun BrowserOS, Chrome, Peergos, service, réseau,
+`.env` local, clé S3, asset généré ignoré, média, conversion, FFmpeg/ffprobe,
+cgroup système ou Podman n’a été utilisé dans cette phase documentaire. Les
+validations CPU réelles demeurent hors du scope en raison de la pression
+mémoire signalée sur l’hôte.
