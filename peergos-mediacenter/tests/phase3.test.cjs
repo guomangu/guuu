@@ -381,6 +381,273 @@ function jsonResponse(payload, status = 200) {
   };
 }
 
+function loadMediaUploadQueue(limits = {}) {
+  const window = { PEERGOS_MEDIA_LIMITS: limits };
+  const context = {
+    window,
+    console,
+    Date,
+    setTimeout: (callback, delay) => ({ callback, delay }),
+    clearTimeout: () => {},
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/upload-queue.js'), 'utf8'), context, {
+    filename: 'assets/js/upload-queue.js',
+  });
+  return window.MediaUploadQueue;
+}
+
+function syntheticVideoFile(size, name = 'synthetic.mkv') {
+  return {
+    name,
+    type: 'video/x-matroska',
+    size,
+    webkitRelativePath: 'selected/' + name,
+    slice(start, end) {
+      return { start, end, size: end - start };
+    },
+  };
+}
+
+function makeSyntheticUploadQueue({ limits = {}, options = {}, fetchHandler } = {}) {
+  const uploadCalls = [];
+  const remoteChecks = [];
+  const mediaQueue = loadMediaUploadQueue(limits);
+  const queueOptions = { ...options };
+  const explicitFetchHandler = queueOptions.fetchImpl;
+  delete queueOptions.fetchImpl;
+  const queue = mediaQueue.createQueue({
+    client: {
+      listUploadFolder: async () => ({ files: [], subFolders: [] }),
+      uploadFileUrl: () => '/synthetic-upload',
+    },
+    checkRemote: async (_grant, relativePath) => {
+      remoteChecks.push(relativePath);
+      return false;
+    },
+    locks: {
+      request: (_name, _lockOptions, callback) => Promise.resolve().then(() => callback({ name: 'synthetic-lock' })),
+    },
+    fetchImpl: async (url, request) => {
+      uploadCalls.push(request);
+      const handler = fetchHandler || explicitFetchHandler;
+      return handler ? handler(url, request, uploadCalls.length) : { ok: true, status: 201 };
+    },
+    ...queueOptions,
+  });
+  return { queue, uploadCalls, remoteChecks };
+}
+
+const syntheticWritableGrant = {
+  grantId: 'synthetic-grant',
+  write: true,
+  stale: false,
+  persist: true,
+  granted: 1,
+};
+
+test('upload duty cycle pauses between acknowledged chunks by the computed idle time', async () => {
+  let monotonicNow = 0;
+  const sleeps = [];
+  let sleepBeforeSecondRequest = null;
+  const { queue, uploadCalls } = makeSyntheticUploadQueue({
+    limits: { uploadDutyCyclePercent: 50 },
+    options: {
+      chunkSize: 2,
+      now: () => monotonicNow,
+      sleep: async (durationMs) => {
+        sleeps.push(durationMs);
+        monotonicNow += durationMs;
+      },
+    },
+    fetchHandler: async (_url, _request, callNumber) => {
+      if (callNumber === 2) sleepBeforeSecondRequest = sleeps.reduce((total, duration) => total + duration, 0);
+      monotonicNow += 40;
+      return { ok: true, status: 201 };
+    },
+  });
+
+  queue.enqueue([syntheticVideoFile(4)]);
+  assert.equal(queue.getState().uploadDutyCyclePercent, 50);
+  await queue.start(syntheticWritableGrant);
+
+  assert.equal(uploadCalls.length, 2);
+  assert.equal(sleepBeforeSecondRequest, 40, '50% duty allows 40 ms idle after 40 ms of active transfer');
+  assert.ok(sleeps.length > 0, 'idle time should be split into cooperative waits');
+  assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
+});
+
+test('a late wake recalculates the remaining idle time toward the reduced duty target in the same block', async () => {
+  let monotonicNow = 0;
+  let injectSlowWake = true;
+  const sleeps = [];
+  const stateSnapshots = [];
+  const { queue } = makeSyntheticUploadQueue({
+    limits: { uploadDutyCyclePercent: 50 },
+    options: {
+      chunkSize: 1,
+      now: () => monotonicNow,
+      onChange: (_items, state) => stateSnapshots.push(state),
+      sleep: async (requestedMs) => {
+        sleeps.push(requestedMs);
+        monotonicNow += requestedMs + (injectSlowWake ? 60 : 0);
+        injectSlowWake = false;
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 50;
+      return { ok: true, status: 201 };
+    },
+  });
+
+  queue.enqueue([syntheticVideoFile(1)]);
+  await queue.start(syntheticWritableGrant);
+
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 25);
+  const reducedState = stateSnapshots.find((state) => state.lastDutyCycleAdjustmentPercent === -25);
+  assert.ok(reducedState);
+  assert.equal(reducedState.lastEventLoopLagMs, 60);
+  assert.equal(sleeps.reduce((total, durationMs) => total + durationMs, 0), 90,
+    'after 85 ms of rest, the new 150 ms target leaves 65 ms to sleep');
+  assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
+});
+
+test('event loop lag halves upload duty and twenty responsive wakes recover five points under the cap', async () => {
+  let monotonicNow = 0;
+  let queue;
+  let injectSlowWake = true;
+  let responsiveWakes = 0;
+  const { queue: createdQueue } = makeSyntheticUploadQueue({
+    limits: { uploadDutyCyclePercent: 50 },
+    options: {
+      chunkSize: 1,
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        monotonicNow += requestedMs + (injectSlowWake ? 100 : 0);
+        if (injectSlowWake) {
+          injectSlowWake = false;
+          void queue.pause();
+        } else {
+          responsiveWakes += 1;
+          if (responsiveWakes === 20) void queue.pause();
+        }
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 50;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(64)]);
+
+  await queue.start(syntheticWritableGrant);
+  const throttled = queue.getState();
+  assert.equal(throttled.effectiveUploadDutyCyclePercent, 25);
+  assert.equal(throttled.lastEventLoopLagMs, 100);
+  assert.equal(throttled.lastDutyCycleAdjustmentPercent, -25);
+  assert.equal(queue.getItems()[0].offset, 1, 'the slow wake must preserve only the acknowledged block');
+
+  await queue.start(syntheticWritableGrant);
+  const recovered = queue.getState();
+  assert.equal(responsiveWakes, 20);
+  assert.equal(recovered.effectiveUploadDutyCyclePercent, 30);
+  assert.equal(recovered.lastDutyCycleAdjustmentPercent, 5);
+  assert.ok(recovered.effectiveUploadDutyCyclePercent <= recovered.uploadDutyCyclePercent);
+  assert.equal(queue.getItems()[0].status, 'paused');
+  assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
+});
+
+test('upload chunks stay sequential and clamp configured chunk size to one MiB', async () => {
+  let activeRequests = 0;
+  let maximumActiveRequests = 0;
+  const { queue, uploadCalls } = makeSyntheticUploadQueue({
+    limits: { uploadChunkBytes: 64 * 1024 * 1024, uploadDutyCyclePercent: 50 },
+    options: {
+      sleep: async () => {},
+    },
+    fetchHandler: async () => {
+      activeRequests += 1;
+      maximumActiveRequests = Math.max(maximumActiveRequests, activeRequests);
+      await Promise.resolve();
+      activeRequests -= 1;
+      return { ok: true, status: 201 };
+    },
+  });
+
+  queue.enqueue([syntheticVideoFile(1024 * 1024 + 1)]);
+  assert.equal(queue.getState().chunkSize, 1024 * 1024);
+  await queue.start(syntheticWritableGrant);
+
+  assert.equal(maximumActiveRequests, 1, 'only one network request may be active');
+  assert.deepEqual(uploadCalls.map((call) => [call.method, call.body.start, call.body.end, call.body.size]), [
+    ['PUT', 0, 1024 * 1024, 1024 * 1024],
+    ['PATCH', 1024 * 1024, 1024 * 1024 + 1, 1],
+  ]);
+  assert.equal(queue.getItems()[0].status, 'done');
+  assert.equal(queue.getItems()[0].progress, 1);
+});
+
+test('pause during duty wait preserves confirmed progress and resume continues at that offset', async () => {
+  let monotonicNow = 0;
+  let queue;
+  let requestedPause = false;
+  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
+    options: {
+      chunkSize: 2,
+      uploadDutyCyclePercent: 50,
+      now: () => monotonicNow,
+      sleep: async (durationMs) => {
+        monotonicNow += durationMs;
+        if (!requestedPause) {
+          requestedPause = true;
+          void queue.pause();
+        }
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 20;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+
+  queue.enqueue([syntheticVideoFile(4)]);
+  await queue.start(syntheticWritableGrant);
+  const paused = queue.getItems()[0];
+  assert.equal(uploadCalls.length, 1);
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.offset, 2);
+  assert.equal(paused.progress, 0.5);
+
+  await queue.start(syntheticWritableGrant);
+  const completed = queue.getItems()[0];
+  assert.equal(uploadCalls.length, 2);
+  assert.equal(uploadCalls[1].method, 'PATCH');
+  assert.equal(uploadCalls[1].body.start, 2);
+  assert.equal(completed.status, 'done');
+  assert.equal(completed.offset, 4);
+  assert.equal(completed.progress, 1);
+});
+
+test('upload queue fails closed without a usable cross-task lock', async () => {
+  for (const locks of [null, {}]) {
+    let remoteChecks = 0;
+    let uploadRequests = 0;
+    const { queue } = makeSyntheticUploadQueue({
+      options: {
+        locks,
+        checkRemote: async () => { remoteChecks += 1; return false; },
+        fetchImpl: async () => { uploadRequests += 1; return { ok: true, status: 201 }; },
+      },
+    });
+    queue.enqueue([syntheticVideoFile(1)]);
+    await assert.rejects(queue.start(syntheticWritableGrant), (error) => error.code === 'MEDIA_RESOURCE_LOCK_UNAVAILABLE');
+    assert.equal(remoteChecks, 0);
+    assert.equal(uploadRequests, 0);
+  }
+});
+
 test('client requests and validates a persistent grant through the documented folder picker', async () => {
   const calls = [];
   const window = loadBrowserScript('assets/js/peergos-client.js', async (url, options = {}) => {

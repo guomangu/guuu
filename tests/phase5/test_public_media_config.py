@@ -29,6 +29,8 @@ class PublicMediaConfigBuilderTests(unittest.TestCase):
         values = builder.load_public_limits(env_path=ENV_EXAMPLE)
         self.assertEqual(set(builder.PUBLIC_LIMITS), set(values))
         self.assertTrue(all(type(value) is int for value in values.values()))
+        self.assertLessEqual(values["MEDIA_UPLOAD_CHUNK_BYTES"], 1024 * 1024)
+        self.assertEqual(50, values["MEDIA_UPLOAD_DUTY_CYCLE_PERCENT"])
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -45,6 +47,55 @@ class PublicMediaConfigBuilderTests(unittest.TestCase):
             self.assertEqual(generated, first.read_text(encoding="utf-8"))
             self.assertEqual(generated, second.read_text(encoding="utf-8"))
             self.assertTrue(all(root in output.parents for output in outputs))
+
+    def test_browser_upload_limits_reject_invalid_duty_and_oversized_source_chunks(self):
+        builder = load_builder()
+        example = ENV_EXAMPLE.read_text(encoding="utf-8")
+        cases = (
+            ("MEDIA_UPLOAD_CHUNK_BYTES", str(5 * 1024 * 1024 + 1)),
+            ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "51"),
+            ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "0"),
+        )
+        for key, invalid_value in cases:
+            with self.subTest(key=key, invalid_value=invalid_value), tempfile.TemporaryDirectory() as temporary:
+                lines = example.splitlines()
+                replaced = 0
+                for index, line in enumerate(lines):
+                    if line.startswith(key + "="):
+                        lines[index] = key + "=" + invalid_value
+                        replaced += 1
+                self.assertEqual(1, replaced, f".env.example must contain exactly one {key}")
+                synthetic_env = Path(temporary) / ".env.synthetic"
+                synthetic_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                with self.assertRaises(builder.ConfigError):
+                    builder.load_public_limits(env_path=synthetic_env)
+
+    def test_legacy_config_defaults_duty_and_clamps_published_chunk(self):
+        builder = load_builder()
+        lines = [
+            line for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT=")
+        ]
+        replaced = 0
+        for index, line in enumerate(lines):
+            if line.startswith("MEDIA_UPLOAD_CHUNK_BYTES="):
+                lines[index] = "MEDIA_UPLOAD_CHUNK_BYTES=" + str(5 * 1024 * 1024)
+                replaced += 1
+        self.assertEqual(1, replaced, ".env.example must contain exactly one upload chunk setting")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env_file = root / ".env.legacy"
+            env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            output = root / "media-limits.generated.js"
+            builder.build(env_path=env_file, outputs=(output,))
+            values = builder.load_public_limits(env_path=env_file)
+            generated = output.read_text(encoding="utf-8")
+
+        self.assertEqual(50, values["MEDIA_UPLOAD_DUTY_CYCLE_PERCENT"])
+        self.assertEqual(1024 * 1024, values["MEDIA_UPLOAD_CHUNK_BYTES"])
+        self.assertIn("uploadDutyCyclePercent: 50", generated)
+        self.assertIn("uploadChunkBytes: 1048576", generated)
 
     def test_unallowlisted_secret_sentinel_is_never_interpolated(self):
         builder = load_builder()
