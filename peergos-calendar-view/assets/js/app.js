@@ -1,4 +1,5 @@
 import ICAL from '../vendor/ical.min.js';
+import { DEFAULT_EVENT_COLOR, normalizeEventColor } from './event-color.mjs';
 
 (() => {
   'use strict';
@@ -163,6 +164,7 @@ import ICAL from '../vendor/ical.min.js';
         allDay,
         location: String(event.location || ''),
         description: String(event.description || ''),
+        color: normalizeEventColor(component.getFirstPropertyValue('color')),
         rrule: rule && typeof rule.toString === 'function' ? rule.toString() : '',
         icalStart: startProperty ? startProperty.toICALString() : '',
         icalEnd: endProperty ? endProperty.toICALString() : '',
@@ -197,6 +199,7 @@ import ICAL from '../vendor/ical.min.js';
     lines.push(`SUMMARY:${escapeICS(item.title)}`);
     if (item.location) lines.push(`LOCATION:${escapeICS(item.location)}`);
     if (item.description) lines.push(`DESCRIPTION:${escapeICS(item.description)}`);
+    lines.push(`COLOR:${normalizeEventColor(item.color)}`);
     const recurrenceProperties = Array.isArray(item.recurrenceProperties) ? item.recurrenceProperties : (item.rrule ? [`RRULE:${safeRRule(item.rrule)}`] : []);
     if (recurrenceProperties.length > 100 || recurrenceProperties.join('').length > MAX_EVENT_COMPONENT_CHARS) throw new Error('Les propriétés de récurrence dépassent la limite autorisée.');
     const seen = new Set();
@@ -407,7 +410,7 @@ import ICAL from '../vendor/ical.min.js';
         method: 'PUT',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ events, timezones: canonicalTimezones(events, timezoneDefinitions).map((zone) => zone.toString()), updatedAt: Date.now() })
+        body: JSON.stringify({ events: events.map((item) => ({ ...item, color: normalizeEventColor(item.color) })), timezones: canonicalTimezones(events, timezoneDefinitions).map((zone) => zone.toString()), updatedAt: Date.now() })
       });
       if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
       status('Événements enregistrés dans les données privées de l’application.');
@@ -426,7 +429,9 @@ import ICAL from '../vendor/ical.min.js';
       if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
       const value = await response.json();
       if (!value || !Array.isArray(value.events)) throw new Error('Le calendrier privé a un format invalide.');
-      events = value.events.filter((item) => item && typeof item.id === 'string' && typeof item.start === 'string' && typeof item.end === 'string');
+      events = value.events
+        .filter((item) => item && typeof item.id === 'string' && typeof item.start === 'string' && typeof item.end === 'string')
+        .map((item) => ({ ...item, color: normalizeEventColor(item.color) }));
       timezoneDefinitions = Array.isArray(value.timezones) ? value.timezones.filter((zone) => typeof zone === 'string' && zone.length <= MAX_TIMEZONE_CHARS).slice(0, 100) : [];
     } catch (error) {
       status(`Chargement du calendrier impossible : ${error.message}`, 'error');
@@ -445,6 +450,7 @@ import ICAL from '../vendor/ical.min.js';
     byId('event-end').value = allDay ? item.end.slice(0, 10) : localInput(item ? item.end : new Date(new Date(start).getTime() + 60 * 60 * 1000));
     byId('event-location').value = item ? item.location || '' : '';
     byId('event-description').value = item ? item.description || '' : '';
+    byId('event-color').value = normalizeEventColor(item ? item.color : DEFAULT_EVENT_COLOR);
     const recurrenceSelect = byId('event-recurrence');
     recurrenceSelect.querySelector('option[data-preserve-recurrence]')?.remove();
     const simpleRule = item && /^FREQ=(DAILY|WEEKLY|MONTHLY)$/i.test(item.rrule || '') ? item.rrule.match(/FREQ=(DAILY|WEEKLY|MONTHLY)/i)[1].toUpperCase() : '';
@@ -494,7 +500,8 @@ import ICAL from '../vendor/ical.min.js';
       end: updatedEnd,
       allDay,
       location: byId('event-location').value.trim(),
-      description: byId('event-description').value.trim()
+      description: byId('event-description').value.trim(),
+      color: normalizeEventColor(byId('event-color').value)
     };
     if (!item.title) return;
     if (!existing || changedDates) {
@@ -622,6 +629,6 @@ import ICAL from '../vendor/ical.min.js';
     load().then(refreshCalendar);
   }
 
-  window.CalendarRecurrence = { parseICS, serializeICS, expand: expandRecurring, expandEvents, editorDatesChanged, recurrenceForSelection };
+  window.CalendarRecurrence = { parseICS, serializeICS, expand: expandRecurring, expandEvents, editorDatesChanged, recurrenceForSelection, normalizeEventColor };
   document.addEventListener('DOMContentLoaded', start, { once: true });
 })();
