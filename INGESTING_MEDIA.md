@@ -74,6 +74,36 @@ python3 ingest-media.py stage \
 
 `--extract-chapters` is accepted only for `stage --category audiobooks` with a `.m4b` input. It requires `ffprobe`; the command uses the existing cgroup, CPU, wall-clock and host-memory limits, and caps ffprobe output. At most 100 chapters are written, with titles limited to 200 characters and unique, ordered start times. Invalid individual entries are ignored with a warning. A missing chapter list still stages the audiobook normally and omits the `chapters` field. Corrupt ffprobe JSON or more than 100 embedded chapter entries fail before the destination file or sidecar is created. The source remains untouched, and this option does not transcode or upload the audiobook.
 
+## Stage a multi-track music album
+
+Run one `stage --category music` command per track, using the same artist and album values. The source file is copied into `Musique/<artist>/<album>/`; staging does not decode or transcode it. `--track-title` sets the track's display title and defaults to the source filename without its extension. Optional track and disc numbers are stored with that entry.
+
+```sh
+python3 ingest-media.py stage \
+  --input '/path/to/01-first-track.mp3' \
+  --output-dir '/srv/media-staging' \
+  --category music \
+  --artist 'Example Artist' \
+  --album 'Example Album' \
+  --track-title 'First Track' \
+  --track-number 1 \
+  --disc-number 1
+
+python3 ingest-media.py stage \
+  --input '/path/to/02-second-track.mp3' \
+  --output-dir '/srv/media-staging' \
+  --category music \
+  --artist 'Example Artist' \
+  --album 'Example Album' \
+  --track-title 'Second Track' \
+  --track-number 2 \
+  --disc-number 1
+```
+
+The album sidecar keeps shared album metadata and a `tracks` array containing up to 1,000 per-file entries (`audioFile`, `title`, and optional `trackNumber`/`discNumber`). Its root `audioFile` remains the first track for older consumers. The Media Center uses a matching entry's track title and otherwise falls back to the filename. A legacy single-track sidecar is accepted and upgraded when a later track is staged.
+
+Staging refuses an existing audio destination, a track already named in the sidecar, an artist/album mismatch, a malformed sidecar or sidecar for another media type. These checks occur before copying. The audio file and sidecar update use temporary files and atomic replacement; if the sidecar cannot be committed, only the newly copied track is removed and prior metadata is retained. The source file is never edited. These commands do not call TMDb, Peergos or another network service.
+
 Inspect the command's help output in the checked-out project before scripting it; it lists the accepted categories and flags for the installed revision.
 
 ## Safe workflow

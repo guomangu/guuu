@@ -263,3 +263,26 @@ L'inspection bornée du Cycle 24 valide une signature, une extension et des dime
 | Annoncer l'échec du décodeur dans tous les modes et libérer l'URL/la capacité résidente après un échec en mode vertical | 8 | 10 | 3 | 26,7 | Retenue |
 
 Approche retenue : installer les handlers avant d'affecter `src`, annoncer un message accessible et remplacer l'image brisée par un état local clair. Révoquer son URL; en vertical, retirer la ressource de la fenêtre sans relancer en boucle tant que le slot reste visible afin que la file puisse traiter une prochaine planche saine. Les plafonds des Cycles 23 et 24, la navigation et la progression restent inchangés. Validation prévue avec des tests synthétiques de l'événement `error` et de la capacité du gestionnaire; aucune image utilisateur ou requête Peergos réelle n'est nécessaire.
+
+## Cycle 26 — Staging multi-piste et métadonnées musicales par morceau
+
+### Audit interne
+
+`ingest-media.py stage --category music` construit le chemin `Musique/<artiste>/<album>/<piste>` mais écrit un seul `metadata.json` pour le répertoire et refuse ensuite tout morceau supplémentaire. Un essai réel antérieur sur plusieurs fichiers du même album s'est arrêté sur ce conflit, sans modifier les sources. Le scanner du Media Center ne lisait pas `audioFile`, `artist`, `album`, `trackNumber` ni `discNumber`; il donnait donc le titre d'album à chaque fichier audio du dossier. Les lignes du catalogue perdaient l'identité de piste et les infos de position pourtant acceptées par le pipeline.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [beets](https://github.com/beetbox/beets) et [son modèle de bibliothèque](https://docs.beets.io/en/latest/dev/library.html) | Dépôt sous licence MIT. Sa documentation distingue l'album et le morceau (`Album` / `Item`); le projet complet est bien plus large et s'appuie sur son propre catalogue. Aucun code ni paquet beets n'est repris ou ajouté. | Distinguer les champs partagés d'album des métadonnées identifiantes de chaque piste, tout en gardant un sidecar Peergos simple et local.
+| Schéma GuUU [`ingest-metadata.schema.json`](ingest-metadata.schema.json) et scanner existant | Contrat interne; `audioFile` et `trackNumber` existent déjà au niveau racine pour le cas unitaire. | Garder les sidecars à piste unique lisibles et ajouter un tableau borné aux albums multi-pistes.
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Ajouter une liste bornée de pistes au sidecar d'album, l'écrire de façon atomique et faire afficher au scanner le titre/position de chaque fichier | 9 | 10 | 5 | 18 | Retenue |
+
+Approche retenue : conserver `audioFile` à la racine pour l'album (première piste, compatibilité historique), et ajouter `tracks`, de 1 à 1 000 objets bornés `{audioFile, title, trackNumber?, discNumber?}`. Les commandes de staging successives peuvent ajouter un fichier distinct si le type du sidecar et l'artiste/l'album correspondent. Le scanner associe par nom exact, choisit le titre de piste, expose artiste/album/position; les fichiers qui ne figurent pas dans `tracks` retombent sur leur nom de fichier. Une piste déjà référencée, un dossier d'album incompatible ou un JSON invalide échoue sans toucher aux anciens fichiers ni au sidecar. La mise à jour est locale, séquentielle et atomique; elle n'ajoute ni base de données, ni dépendance, ni appel réseau ou transcodage. Le benchmark beets sert uniquement à confirmer la distinction album/piste; ses composants ne sont pas repris.
+
+Les suites utiliseront de petits fichiers arbitraires synthétiques, sans décodage. La revue BrowserOS est limitée à la racine `https://guuu.fr/` en lecture seule; si elle n'affiche que la connexion Peergos, l'application musicale authentifiée restera explicitement NON EXÉCUTÉE. Aucun morceau de `Legelungo`, donnée Peergos ou stockage distant n'est utilisé dans ce jalon.

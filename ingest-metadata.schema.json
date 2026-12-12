@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ecotonomica.local/schemas/ingest-metadata.schema.json",
   "title": "GuUU media ingestion metadata",
-  "description": "Sidecar metadata written as metadata.json by the local media ingestion pipeline.",
+  "description": "Sidecar metadata written as metadata.json by the local media ingestion pipeline. Music album sidecars may contain a bounded per-track list while retaining audioFile for legacy consumers.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "type", "title"],
@@ -21,6 +21,24 @@
     "cast": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 50 },
     "videoFile": { "$ref": "#/$defs/relativeFile" },
     "audioFile": { "$ref": "#/$defs/relativeFile" },
+    "tracks": {
+      "description": "Per-track metadata for a music album. The writer also validates that audioFile paths are unique and that the root audioFile is the first track.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["audioFile", "title"],
+        "properties": {
+          "audioFile": { "$ref": "#/$defs/relativeFile" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "trackNumber": { "type": "integer", "minimum": 1, "maximum": 9999 },
+          "discNumber": { "type": "integer", "minimum": 1, "maximum": 999 }
+        }
+      }
+    },
     "comicFile": { "$ref": "#/$defs/relativeFile" },
     "coverFile": { "$ref": "#/$defs/relativeFile" },
     "posterFile": { "$ref": "#/$defs/relativeFile" },
@@ -122,6 +140,10 @@
     {
       "if": { "properties": { "type": { "const": "comic" } }, "required": ["type"] },
       "then": { "required": ["comicFile"] }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["movie", "series", "episode", "audiobook", "comic"] } }, "required": ["type"] },
+      "then": { "properties": { "tracks": false } }
     }
   ],
   "$defs": {
