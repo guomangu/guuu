@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-12T21:14:16+01:00_
+_Dernière mise à jour : 2026-12-12T21:17:42+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -82,3 +82,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Intégration confirmée sur main. Erreurs de décodage annoncées dans page simple/double/vertical; URL révoquée en mode simple/double, ressource résidente/slot libérés en vertical, aucune reprise automatique tant que la page reste visible. Tests main: Comic Reader 27/27, ressource ciblée 8/8, Phase4 112/112, node-check JS/CJS et git diff --check PASS. BrowserOS guuu.fr racine seule en lecture seule; connexion Peergos, app authentifiée non exécutée. Aucun service/API/bucket/média utilisateur touché.
 - [x] **Cycle 26 — Staging multi-piste et métadonnées musicales par morceau** (`DONE` — 2026-12-12T21:14:16+01:00)
   - Intégré sur main: staging musique append atomique avec `--track-title`, sidecar legacy/first audioFile conservé, limite 1000, refus avant copie sur doublon/sidecar invalide/incompatible, rollback en erreur; scanner UI affiche métadonnées par piste. Tests main: Phase5 48/48, Media Center P3 34/34 (scanner ciblé 11/11), Phase4 112/112; node-check, py_compile, JSON parse, diff-check PASS. Post-cycle smoke avec 2 MP3 fournis dans Legelungo (<25 MiB chacun): 6,975,209 octets copiés en temp, 2 tracks dans sidecar, SHA256 identiques, temp supprimé; sans FFmpeg, réseau, Peergos, API ou bucket. BrowserOS guuu.fr racine lecture seule; connexion Peergos, app authentifiée non exécutée.
+- [ ] **Cycle 27 — Phase 3 reproductible sur checkout propre sans configuration générée** (`IN_PROGRESS` — 2026-12-12T21:17:42+01:00)
+  - Audit: le test P3 échoue sur un worktree vierge parce qu’il exige media-limits.generated.js, fichier généré et ignoré. Objectif: rendre P3 indépendant des sorties de build et de .env, puis couvrir le générateur public depuis .env.example en sorties temporaires. Cible navigateur unique: https://guuu.fr/ (Peergos sur 8888). La validation authentifiée/upload/streaming reste bloquée séparément.
