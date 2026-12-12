@@ -175,9 +175,91 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                 )
 
     def test_quota_sample_cadence_enforces_five_second_minimum(self):
-        self.assertTrue(ingest_media.cpu_quota_sample_due(10.0, None, interval=5))
-        self.assertFalse(ingest_media.cpu_quota_sample_due(14.999, 10.0, interval=5))
-        self.assertTrue(ingest_media.cpu_quota_sample_due(15.0, 10.0, interval=5))
+        self.assertFalse(ingest_media.cpu_quota_sample_due(14.999, 10.0, interval_seconds=5))
+        self.assertTrue(ingest_media.cpu_quota_sample_due(15.0, 10.0, interval_seconds=5))
+        self.assertFalse(ingest_media.cpu_quota_sample_due(20.0, 15.0, interval_seconds=5.1))
+
+    def test_initial_zero_budget_waits_in_five_second_samples_until_positive_capacity(self):
+        stats = iter((
+            "cpu 100 0 0 900 0 0 0 0\n",
+            "cpu 200 0 0 900 0 0 0 0\n",
+            "cpu 280 0 0 920 0 0 0 0\n",
+        ))
+        sleeps = []
+        monotonic = [0.0]
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            monotonic[0] += seconds
+
+        with mock.patch.object(ingest_media.time, "monotonic", side_effect=lambda: monotonic[0]):
+            quota, latest = ingest_media.wait_for_initial_cpu_budget(
+                50,
+                cpu_stat_reader=lambda: next(stats),
+                available_cpu_count_provider=lambda: 4,
+                sleeper=fake_sleep,
+                sample_interval_seconds=5,
+                timeout_seconds=30,
+                headroom_check=lambda: None,
+            )
+
+        self.assertEqual(40, quota)
+        self.assertEqual((1200, 920), latest)
+        self.assertEqual([5, 5], sleeps)
+
+    def test_initial_zero_budget_timeout_fails_without_ever_authorizing_media(self):
+        reads = []
+        sleeps = []
+        monotonic = [0.0]
+
+        def fixed_zero_capacity():
+            reads.append(None)
+            return "cpu 100 0 0 900 0 0 0 0\n"
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            monotonic[0] += seconds
+
+        with mock.patch.object(ingest_media.time, "monotonic", side_effect=lambda: monotonic[0]):
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.wait_for_initial_cpu_budget(
+                    50,
+                    cpu_stat_reader=fixed_zero_capacity,
+                    available_cpu_count_provider=lambda: 4,
+                    sleeper=fake_sleep,
+                    sample_interval_seconds=5,
+                    timeout_seconds=10,
+                    headroom_check=lambda: None,
+                )
+
+        self.assertEqual([5, 5], sleeps)
+        self.assertGreaterEqual(len(reads), 2)
+        self.assertLessEqual(len(reads), 3)
+
+    def test_run_program_does_not_create_scope_or_process_when_initial_budget_wait_fails(self):
+        def refuse_initial_budget(*_args, **_kwargs):
+            raise ingest_media.IngestError("synthetic zero CPU budget timeout")
+
+        with (
+            mock.patch.object(ingest_media, "_systemd_media_command") as make_scope,
+            mock.patch.object(ingest_media, "_media_process_lock") as acquire_lock,
+            mock.patch.object(ingest_media.subprocess, "Popen") as popen,
+        ):
+            with self.assertRaisesRegex(ingest_media.IngestError, "zero CPU budget"):
+                ingest_media.run_program(
+                    ["/mock/ffmpeg"],
+                    timeout=30,
+                    memory_limit_bytes=256 * 1024**2,
+                    cpu_quota_percent=50,
+                    host_min_available_bytes=512 * 1024**2,
+                    _headroom_checker=lambda *_args, **_kwargs: None,
+                    _initial_budget_waiter=refuse_initial_budget,
+                    _process_factory=lambda *_args, **_kwargs: self.fail("media child must not start"),
+                )
+
+        make_scope.assert_not_called()
+        acquire_lock.assert_not_called()
+        popen.assert_not_called()
 
     def test_fake_quota_transitions_reduce_freeze_recover_and_cap_at_fifty(self):
         events = []
