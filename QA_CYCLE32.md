@@ -30,6 +30,18 @@ idle observée sur l’hôte, sans dépasser ce plafond configuré.
   FFmpeg WASM reste côté navigateur sans quota OS; les limites de taille et de
   durée sont seulement applicatives.
 
+## Sonde hôte déclenchée par erreur
+
+Une invocation Python de test trop large a inclus une sonde de prérequis
+read-only : `shutil.which()` pour `systemd-run` et `systemctl`, lecture de
+`/sys/fs/cgroup/cgroup.controllers`, puis `systemctl --user show-environment`.
+Le test a ensuite échoué sur l’ancien argument `cpu_cores`, avant d’atteindre
+`systemd-run`, le lancement d’un processus média ou tout FFmpeg/média. Aucun
+service n’a été démarré et aucun quota cgroup n’a été modifié. Les méthodes
+d’intégration qui exigent ces prérequis sont désormais isolées/exclues des
+tests synthétiques ciblés. Aucune valeur de l’environnement du gestionnaire
+n’est reproduite dans ce rapport.
+
 ## Vérifications
 
 Résultats précis à renseigner par le mini-orchestrateur après les tests mock
@@ -45,6 +57,6 @@ légers et la fusion — **EN ATTENTE** :
 La revue BrowserOS est **NON EXÉCUTÉE** par instruction de l’utilisateur; le
 navigateur avait été fermé. Aucun BrowserOS, Chrome, Peergos, service, réseau,
 `.env` local, clé S3, asset généré ignoré, média, conversion, FFmpeg/ffprobe,
-cgroup système ou Podman n’a été utilisé dans cette phase documentaire. Les
-validations CPU réelles demeurent hors du scope en raison de la pression
-mémoire signalée sur l’hôte.
+mutation cgroup ou Podman n’a été utilisé. L’unique accès système read-only est
+la sonde décrite ci-dessus. Les validations CPU réelles demeurent hors du scope
+en raison de la pression mémoire signalée sur l’hôte.
