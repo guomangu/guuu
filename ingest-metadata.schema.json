@@ -12,6 +12,8 @@
     "title": { "type": "string", "minLength": 1, "maxLength": 300 },
     "originalTitle": { "type": "string", "maxLength": 300 },
     "year": { "type": ["integer", "null"], "minimum": 1800, "maximum": 2200 },
+    "releaseDate": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "airDate": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
     "overview": { "type": "string", "maxLength": 20000 },
     "genres": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 100 }, "uniqueItems": true, "maxItems": 30 },
     "rating": { "type": ["number", "null"], "minimum": 0, "maximum": 10 },
@@ -72,6 +74,18 @@
     }
   },
   "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "movie" } }, "required": ["type"] },
+      "then": { "properties": { "airDate": false } }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["series", "episode"] } }, "required": ["type"] },
+      "then": { "properties": { "releaseDate": false } }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["music", "audiobook", "comic"] } }, "required": ["type"] },
+      "then": { "properties": { "releaseDate": false, "airDate": false } }
+    },
     {
       "if": { "properties": { "type": { "enum": ["movie", "episode"] } }, "required": ["type"] },
       "then": { "required": ["videoFile"] }

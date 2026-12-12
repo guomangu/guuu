@@ -55,3 +55,9 @@ Media/
 Le scanner de `peergos-mediacenter` lit `metadata.json` dans un dossier et reconnaît `movie`, `series`, `episode` et `music`. Pour les vidéos, renseigner `videoFile`; pour `series`, placer ses sous-dossiers de saisons en dessous du dossier racine. Chaque dossier d'épisode porte son propre `metadata.json` et `videoFile`. Les pistes audio reconnues sont présentées comme `music`.
 
 Le format de métadonnées permet aussi `audiobook` et `comic`. Pour `comic`, `comicFile` pointe vers l'archive `.cbz` principale et `coverFile` est facultatif. Le Media Center actuel n'indexe pas les BD et ne distingue pas les livres audio de la musique dans son interface. Leur présence dans ce schéma ne prétend pas ajouter ces vues à l'application.
+
+## Dates pour le calendrier partagé
+
+Les sidecars vidéo peuvent porter `releaseDate` pour un film ou `airDate` pour une série ou un épisode, toujours au format ISO strict `YYYY-MM-DD`. Le pipeline TMDb préserve la date cinéma d'un film et la première diffusion d'une série. Pour une date propre à un épisode, `ingest-media.py video --kind tv` accepte `--air-date YYYY-MM-DD`; sans cette option, aucune date d'épisode n'est inventée. Le scanner conserve ces valeurs valides dans ses entrées du catalogue.
+
+Agenda lit seulement le `catalog.json` choisi par l'utilisateur dans le dossier partagé `/Media`. Il affiche les films avec `releaseDate` comme anniversaires annuels et les épisodes avec `airDate` (ou `releaseDate` pour les catalogues compatibles) comme événements uniques. Les entrées dont le type est absent/ambigu utilisent une date unique; les types explicitement audio/musique/BD et les dates mal formées sont ignorés. Voir [`MEDIA_RELEASE_CATALOG.md`](MEDIA_RELEASE_CATALOG.md) pour le contrat de lecture, l'intervalle affiché, les limites et l'isolation des événements privés.
