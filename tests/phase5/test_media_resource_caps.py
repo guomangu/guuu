@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,9 +24,107 @@ if BUILDER_SPEC is None or BUILDER_SPEC.loader is None:
 media_config = importlib.util.module_from_spec(BUILDER_SPEC)
 BUILDER_SPEC.loader.exec_module(media_config)
 
+LIMITED_PROCESS_PATH = PROJECT_ROOT / "tools" / "run_limited_media_process.py"
+LIMITED_PROCESS_SPEC = importlib.util.spec_from_file_location("run_limited_media_process", LIMITED_PROCESS_PATH)
+if LIMITED_PROCESS_SPEC is None or LIMITED_PROCESS_SPEC.loader is None:
+    raise RuntimeError(f"Could not load cgroup verifier at {LIMITED_PROCESS_PATH}")
+limited_process = importlib.util.module_from_spec(LIMITED_PROCESS_SPEC)
+LIMITED_PROCESS_SPEC.loader.exec_module(limited_process)
+
+
+def has_systemd_user_manager() -> bool:
+    if not sys.platform.startswith("linux") or not shutil.which("systemd-run") or not shutil.which("systemctl"):
+        return False
+    if not Path("/sys/fs/cgroup/cgroup.controllers").is_file():
+        return False
+    try:
+        result = subprocess.run(
+            [shutil.which("systemctl") or "systemctl", "--user", "show-environment"],
+            check=False, capture_output=True, text=True, timeout=2, shell=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+HAS_SYSTEMD_USER_MANAGER = has_systemd_user_manager()
+
 
 def default_ingest_limits() -> dict[str, int]:
     return {key: spec[0] for key, spec in ingest_media.MEDIA_LIMIT_SPECS.items()}
+
+
+class CgroupLimitTests(unittest.TestCase):
+    def test_child_verifier_accepts_only_matching_finite_memory_swap_and_cpu_caps(self):
+        cases = (
+            (1610612736, 0, "100000 100000", True),
+            (1610612737, 0, "100000 100000", False),
+            (1610612736, 1, "100000 100000", False),
+            (1610612736, 0, "200000 100000", False),
+            ("max", 0, "100000 100000", False),
+        )
+        for memory_max, swap_max, cpu_max, expected in cases:
+            with self.subTest(memory_max=memory_max, swap_max=swap_max, cpu_max=cpu_max), tempfile.TemporaryDirectory() as temporary:
+                cgroup = Path(temporary)
+                (cgroup / "memory.max").write_text(f"{memory_max}\n", encoding="ascii")
+                (cgroup / "memory.swap.max").write_text(f"{swap_max}\n", encoding="ascii")
+                (cgroup / "cpu.max").write_text(f"{cpu_max}\n", encoding="ascii")
+                with mock.patch.object(limited_process, "_read_cgroup_dir", return_value=cgroup):
+                    if expected:
+                        limited_process.verify_limits(1610612736, 1)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            limited_process.verify_limits(1610612736, 1)
+
+    @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER and shutil.which("ffmpeg"),
+                         "requires Linux systemd user cgroups and local FFmpeg")
+    def test_actual_child_cgroup_limits_and_synthetic_ffmpeg_rss(self):
+        time_binary = shutil.which("/usr/bin/time")
+        if not time_binary:
+            self.skipTest("/usr/bin/time is unavailable for peak RSS measurement")
+        probe = (
+            "from pathlib import Path; import json; "
+            "cg=next(x.split('::',1)[1] for x in Path('/proc/self/cgroup').read_text().splitlines() if x.startswith('0::')); "
+            "d=Path('/sys/fs/cgroup')/cg.lstrip('/'); "
+            "print(json.dumps({'memory':(d/'memory.max').read_text().strip(),"
+            "'swap':(d/'memory.swap.max').read_text().strip(),'cpu':(d/'cpu.max').read_text().strip()}))"
+        )
+        cap = 1536 * 1024**2
+        completed = ingest_media.run_program(
+            [sys.executable, "-c", probe], timeout=10, memory_limit_bytes=cap, cpu_cores=1,
+        )
+        cgroup_limits = json.loads(completed.stdout)
+        self.assertEqual(str(cap), cgroup_limits["memory"])
+        self.assertEqual("0", cgroup_limits["swap"])
+        quota, period = (int(value) for value in cgroup_limits["cpu"].split())
+        self.assertEqual(1, quota // period)
+
+        ffmpeg = shutil.which("ffmpeg")
+        assert ffmpeg
+        command = [
+            time_binary, "-v", ffmpeg, "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=5", "-t", "1",
+            "-c:v", "libx264", "-preset", "ultrafast", "-threads:v", "1", "-an", "-f", "null", "-",
+        ]
+        measurement = ingest_media.run_program(command, timeout=30, memory_limit_bytes=cap, cpu_cores=1)
+        rss_match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", measurement.stderr)
+        cpu_match = re.search(r"Percent of CPU this job got:\s*(\d+)%", measurement.stderr)
+        self.assertIsNotNone(rss_match, measurement.stderr)
+        peak_rss_kib = int(rss_match.group(1))
+        cpu_percent = int(cpu_match.group(1)) if cpu_match else 0
+        self.assertGreater(peak_rss_kib, 0)
+        self.assertLess(peak_rss_kib, cap // 1024)
+        self.assertLessEqual(cpu_percent, 100)
+        print(f"Synthetic FFmpeg: peak RSS {peak_rss_kib} KiB; CPU {cpu_percent}%; cgroup memory.max {cgroup_limits['memory']}; cpu.max {cgroup_limits['cpu']}.")
+
+    @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER,
+                         "requires Linux systemd user cgroups")
+    def test_actual_cgroup_memory_max_stops_an_oversized_synthetic_child(self):
+        script = "data=bytearray(512*1024*1024); [data.__setitem__(i,1) for i in range(0,len(data),4096)]"
+        with self.assertRaisesRegex(ingest_media.IngestError, "cgroup memory ceiling"):
+            ingest_media.run_program(
+                [sys.executable, "-c", script], timeout=20, memory_limit_bytes=256 * 1024**2, cpu_cores=1,
+            )
 
 
 class IngestLimitTests(unittest.TestCase):
@@ -30,8 +132,9 @@ class IngestLimitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / ".env.synthetic"
             path.write_text(
-                "MEDIA_FFMPEG_THREADS=1\n"
+                "MEDIA_FFMPEG_THREADS=2\n"
                 "MEDIA_FFMPEG_TIMEOUT_SECONDS=3600\n"
+                "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES=1610612736\n"
                 "MEDIA_MAX_INPUT_BYTES=1073741824\n"
                 "MEDIA_MAX_OUTPUT_BYTES=2147483648\n"
                 "S3_SECRET_KEY=private-sentinel-value\n",
@@ -44,6 +147,7 @@ class IngestLimitTests(unittest.TestCase):
 
         self.assertEqual(2, limits["MEDIA_FFMPEG_THREADS"])
         self.assertEqual(3600, limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
+        self.assertEqual(1610612736, limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"])
         self.assertEqual(1073741824, limits["MEDIA_MAX_INPUT_BYTES"])
         self.assertEqual(2147483648, limits["MEDIA_MAX_OUTPUT_BYTES"])
         self.assertNotIn("S3_SECRET_KEY", limits)
@@ -51,14 +155,17 @@ class IngestLimitTests(unittest.TestCase):
 
     def test_media_limit_defaults_and_hard_bounds(self):
         defaults = ingest_media.load_media_limits(env_file=None, environ={})
-        self.assertEqual(2, defaults["MEDIA_FFMPEG_THREADS"])
+        self.assertEqual(1, defaults["MEDIA_FFMPEG_THREADS"])
         self.assertEqual(7200, defaults["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
+        self.assertEqual(1536 * 1024**2, defaults["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"])
         self.assertEqual(20 * 1024**3, defaults["MEDIA_MAX_INPUT_BYTES"])
         self.assertEqual(30 * 1024**3, defaults["MEDIA_MAX_OUTPUT_BYTES"])
 
         for key, value in (
-            ("MEDIA_FFMPEG_THREADS", "5"),
+            ("MEDIA_FFMPEG_THREADS", "3"),
             ("MEDIA_FFMPEG_TIMEOUT_SECONDS", "14401"),
+            ("MEDIA_FFMPEG_MEMORY_LIMIT_BYTES", str(2 * 1024**3 + 1)),
+            ("MEDIA_FFMPEG_MEMORY_LIMIT_BYTES", str(256 * 1024**2 - 1)),
             ("MEDIA_MAX_INPUT_BYTES", str(100 * 1024**3 + 1)),
             ("MEDIA_MAX_OUTPUT_BYTES", str(120 * 1024**3 + 1)),
             ("MEDIA_FFMPEG_THREADS", "2; touch /tmp/should-not-run"),
@@ -96,6 +203,7 @@ class IngestLimitTests(unittest.TestCase):
             limits = default_ingest_limits()
             limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"] = 90
             limits["MEDIA_MAX_OUTPUT_BYTES"] = 1024
+            limits["MEDIA_FFMPEG_THREADS"] = 2
             calls = []
 
             def fake_run(argv, **kwargs):
@@ -119,6 +227,7 @@ class IngestLimitTests(unittest.TestCase):
 
             argv, kwargs = calls[0]
             self.assertEqual(90, kwargs["timeout"])
+            self.assertEqual(1536 * 1024**2, kwargs["memory_limit_bytes"])
             self.assertEqual("1", argv[argv.index("-filter_threads") + 1])
             self.assertEqual("2", argv[argv.index("-threads:v") + 1])
             self.assertIn("-threads:a", argv)
@@ -154,6 +263,7 @@ class IngestLimitTests(unittest.TestCase):
 
             argv, kwargs = calls[0]
             self.assertEqual(7200, kwargs["timeout"])
+            self.assertEqual(1536 * 1024**2, kwargs["memory_limit_bytes"])
             self.assertNotIn("-threads:v", argv)
             self.assertNotIn("-filter_threads", argv)
             self.assertEqual("32212254720", argv[argv.index("-fs") + 1])
@@ -191,6 +301,7 @@ class PublicMediaConfigTests(unittest.TestCase):
         return (
             "MEDIA_CLIP_INPUT_MAX_BYTES=33554432\n"
             "MEDIA_CLIP_OUTPUT_MAX_BYTES=67108864\n"
+            "MEDIA_CLIP_TIMEOUT_SECONDS=300\n"
             "MEDIA_UPLOAD_CHUNK_BYTES=5242880\n"
             "MEDIA_UPLOAD_MAX_FILES=1000\n"
             "MEDIA_UPLOAD_MAX_BYTES=2199023255552\n"
@@ -213,6 +324,7 @@ class PublicMediaConfigTests(unittest.TestCase):
             expected_props = (
                 "clipInputMaxBytes: 33554432",
                 "clipOutputMaxBytes: 67108864",
+                "clipTimeoutSeconds: 300",
                 "uploadChunkBytes: 5242880",
                 "uploadMaxFiles: 1000",
                 "uploadMaxBytes: 2199023255552",
@@ -225,6 +337,7 @@ class PublicMediaConfigTests(unittest.TestCase):
                 self.assertNotIn("private-sentinel-value", source)
                 self.assertNotIn("private-bucket", source)
                 self.assertNotIn("S3_SECRET_KEY", source)
+                self.assertNotIn("MEDIA_FFMPEG_MEMORY_LIMIT_BYTES", source, "private native memory settings never enter app JavaScript")
 
     def test_public_builder_rejects_shell_syntax_duplicates_and_oversized_chunks(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -235,6 +348,8 @@ class PublicMediaConfigTests(unittest.TestCase):
                 self._dotenv().replace("MEDIA_UPLOAD_CHUNK_BYTES=5242880", "MEDIA_UPLOAD_CHUNK_BYTES=5242881"),
                 self._dotenv().replace("MEDIA_CLIP_INPUT_MAX_BYTES=33554432", "MEDIA_CLIP_INPUT_MAX_BYTES=33554433"),
                 self._dotenv().replace("MEDIA_CLIP_OUTPUT_MAX_BYTES=67108864", "MEDIA_CLIP_OUTPUT_MAX_BYTES=67108865"),
+                self._dotenv().replace("MEDIA_CLIP_TIMEOUT_SECONDS=300", "MEDIA_CLIP_TIMEOUT_SECONDS=29"),
+                self._dotenv().replace("MEDIA_CLIP_TIMEOUT_SECONDS=300", "MEDIA_CLIP_TIMEOUT_SECONDS=901"),
                 self._dotenv().replace("MEDIA_UPLOAD_MAX_FILES=1000", "MEDIA_UPLOAD_MAX_FILES=1001"),
                 self._dotenv().replace("MEDIA_UPLOAD_MAX_BYTES=2199023255552", "MEDIA_UPLOAD_MAX_BYTES=2199023255553"),
             )
@@ -249,6 +364,7 @@ class PublicMediaConfigTests(unittest.TestCase):
         values = media_config.load_public_limits(example)
         self.assertEqual(32 * 1024**2, values["MEDIA_CLIP_INPUT_MAX_BYTES"])
         self.assertEqual(64 * 1024**2, values["MEDIA_CLIP_OUTPUT_MAX_BYTES"])
+        self.assertEqual(300, values["MEDIA_CLIP_TIMEOUT_SECONDS"])
         self.assertEqual(5 * 1024**2, values["MEDIA_UPLOAD_CHUNK_BYTES"])
         self.assertEqual(1000, values["MEDIA_UPLOAD_MAX_FILES"])
         self.assertEqual(2 * 1024**4, values["MEDIA_UPLOAD_MAX_BYTES"])
@@ -283,7 +399,7 @@ class ComposeResourceConfigTests(unittest.TestCase):
         active_processors = int(sample_values["JAVA_TOOL_OPTIONS"].split("-XX:ActiveProcessorCount=", 1)[1])
         self.assertLess(heap_limit_mib, memory_limit_mib, "JVM heap leaves headroom for native allocations")
         self.assertEqual(cpu_limit, active_processors, "JVM sees no more CPUs than the cgroup permits")
-        self.assertEqual(2, int(sample_values["MEDIA_FFMPEG_THREADS"]))
+        self.assertEqual(1, int(sample_values["MEDIA_FFMPEG_THREADS"]))
         self.assertEqual(7200, int(sample_values["MEDIA_FFMPEG_TIMEOUT_SECONDS"]))
         self.assertEqual(20 * 1024**3, int(sample_values["MEDIA_MAX_INPUT_BYTES"]))
         self.assertEqual(30 * 1024**3, int(sample_values["MEDIA_MAX_OUTPUT_BYTES"]))
