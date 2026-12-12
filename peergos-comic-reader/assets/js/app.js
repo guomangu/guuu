@@ -6,9 +6,21 @@
   const MAX_COMPRESSED = 150 * 1024 * 1024;
   const MAX_UNCOMPRESSED = 500 * 1024 * 1024;
   const MAX_PAGES = 2000;
+  const MAX_VERTICAL_INFLIGHT = 2;
+  const MAX_VERTICAL_RESIDENT = 3;
+  const progressStore = new window.ComicReaderProgressStore({
+    url: `${API}/data/comics-progress.json`,
+    fetcher: window.fetch.bind(window)
+  });
   const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
   const $ = (selector) => document.querySelector(selector);
-  const state = { zip: null, archivePath: '', pages: [], index: 0, mode: 'single', direction: 'ltr', urls: [], saveTimer: null, scrollTimer: null };
+  const state = {
+    zip: null, archivePath: '', pages: [], index: 0, mode: 'single', direction: 'ltr',
+    urls: new Set(), saveTimer: null, scrollTimer: null, renderGeneration: 0,
+    archiveLoadGeneration: 0, archiveAbortController: null, verticalWindow: null, verticalObserver: null,
+    verticalSettling: Promise.resolve(),
+    verticalCandidates: new Map(), verticalSlots: []
+  };
 
   function status(message, kind = 'info') { const node = $('#status'); node.textContent = message; node.dataset.kind = kind; }
   function safeAbsolute(path) {
@@ -26,98 +38,268 @@
     return result;
   }
 
-  async function loadProgress() {
+  async function saveProgress(options = {}) {
+    const snapshot = Object.freeze({ path: state.archivePath, page: state.index });
+    const quiet = Boolean(options && options.quiet);
+    if (!snapshot.path || !state.zip) return;
     try {
-      const result = await fetch(`${API}/data/comics-progress.json`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-      if (result.status === 404) return { items: {} };
-      if (!result.ok) throw new Error(`HTTP ${result.status}`);
-      const body = await result.json();
-      return body && body.items && typeof body.items === 'object' && !Array.isArray(body.items) ? body : { items: {} };
-    } catch (error) { return { items: {} }; }
+      await progressStore.save(snapshot);
+      if (!quiet) status(`Page ${snapshot.page + 1} mémorisée dans les données privées de l’application.`, 'success');
+    } catch (error) {
+      if (!quiet) status('La progression n’a pas pu être enregistrée dans Peergos. Aucune progression existante n’a été remplacée.', 'error');
+    }
   }
 
-  async function saveProgress() {
-    if (!state.archivePath || !state.zip) return;
-    try {
-      const progress = await loadProgress();
-      progress.items[state.archivePath] = { page: state.index, updatedAt: Date.now() };
-      await response(`${API}/data/comics-progress.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(progress) });
-      status(`Page ${state.index + 1} mémorisée dans les données privées de l’application.`, 'success');
-    } catch (error) { status('La progression n’a pas pu être enregistrée dans Peergos.', 'error'); }
+  function releaseUrl(url) {
+    if (!state.urls.delete(url)) return;
+    URL.revokeObjectURL(url);
+  }
+  function revokeUrls() {
+    for (const url of state.urls) URL.revokeObjectURL(url);
+    state.urls.clear();
   }
 
-  function revokeUrls() { state.urls.forEach((url) => URL.revokeObjectURL(url)); state.urls = []; }
-  function rememberUrl(url) { state.urls.push(url); return url; }
-
-  async function pageImage(page) {
-    const entry = state.zip.file(page.name);
+  async function pageImage(page, zip = state.zip) {
+    const entry = zip.file(page.name);
+    if (!entry) throw new Error('Planche absente de l’archive.');
     const blob = await entry.async('blob');
-    return rememberUrl(URL.createObjectURL(blob));
+    const url = URL.createObjectURL(blob);
+    state.urls.add(url);
+    return url;
+  }
+
+  function disposeVertical() {
+    if (state.verticalObserver) state.verticalObserver.disconnect();
+    state.verticalObserver = null;
+    const settling = state.verticalWindow ? state.verticalWindow.dispose() : Promise.resolve();
+    state.verticalWindow = null;
+    state.verticalCandidates.clear();
+    state.verticalSlots = [];
+    const stage = $('#reader-stage');
+    if (stage) stage.onscroll = null;
+    clearTimeout(state.scrollTimer);
+    state.scrollTimer = null;
+    state.verticalSettling = Promise.all([state.verticalSettling, settling]).then(() => undefined);
+    return state.verticalSettling;
+  }
+
+  function supportsVertical() {
+    return typeof window.IntersectionObserver === 'function' && typeof window.ComicReaderPageWindow === 'function';
   }
 
   async function loadArchive(path) {
     if (!window.JSZip || typeof window.JSZip.loadAsync !== 'function') throw new Error('JSZip local est introuvable. Vérifiez assets/vendor/jszip.min.js.');
     if (!['cbz', 'zip'].includes(extension(path))) throw new Error('Sélectionnez une archive .cbz ou .zip.');
+    const loadGeneration = ++state.archiveLoadGeneration;
+    if (state.archiveAbortController) state.archiveAbortController.abort();
+    const requestController = typeof AbortController === 'function' ? new AbortController() : null;
+    state.archiveAbortController = requestController;
+    clearTimeout(state.saveTimer); state.saveTimer = null;
+    const priorProgressSave = state.archivePath && state.zip ? saveProgress({ quiet: true }) : Promise.resolve();
+    const priorResourcesSettled = disposeVertical();
+    revokeUrls();
+    state.zip = null; state.pages = []; state.archivePath = ''; state.index = 0;
+    $('#save-progress').disabled = true;
+    $('#book-title').textContent = 'Chargement de l’archive…';
+    $('#page-count').textContent = '—';
+    await render();
+    await priorResourcesSettled;
+    await priorProgressSave;
+    if (loadGeneration !== state.archiveLoadGeneration) return;
+    revokeUrls();
     status('Chargement de l’archive depuis Peergos…');
-    const result = await response(archiveUrl(path));
+    let progress = { items: {} };
+    let progressError = false;
+    try { progress = await progressStore.load(); }
+    catch (error) { progressError = true; }
+    if (loadGeneration !== state.archiveLoadGeneration) return;
+    const requestOptions = requestController ? { signal: requestController.signal } : {};
+    let result;
+    try { result = await response(archiveUrl(path), requestOptions); }
+    catch (error) { if (loadGeneration !== state.archiveLoadGeneration) return; throw error; }
+    if (loadGeneration !== state.archiveLoadGeneration) return;
     const declaredSize = Number(result.headers.get('Content-Length'));
     if (Number.isFinite(declaredSize) && declaredSize > MAX_COMPRESSED) throw new Error('Archive trop volumineuse : limite compressée de 150 Mio.');
-    const bytes = await result.arrayBuffer();
+    let bytes;
+    try { bytes = await result.arrayBuffer(); }
+    catch (error) { if (loadGeneration !== state.archiveLoadGeneration) return; throw error; }
+    if (loadGeneration !== state.archiveLoadGeneration) return;
     if (bytes.byteLength > MAX_COMPRESSED) throw new Error('Archive trop volumineuse : limite compressée de 150 Mio.');
     const zip = await window.JSZip.loadAsync(bytes, { checkCRC32: false, createFolders: false });
+    if (loadGeneration !== state.archiveLoadGeneration) return;
+    state.archiveAbortController = null;
     const pages = Object.values(zip.files).filter((entry) => !entry.dir && IMAGE_EXTENSIONS.has(extension(entry.name)) && !entry.name.split('/').some((part) => part.startsWith('.')));
     pages.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
     if (!pages.length) throw new Error('Aucune planche JPG, PNG, WebP ou GIF dans l’archive.');
     if (pages.length > MAX_PAGES) throw new Error(`Archive trop grande : maximum ${MAX_PAGES} planches.`);
     const expanded = pages.reduce((total, entry) => total + Number(entry._data && entry._data.uncompressedSize || 0), 0);
     if (expanded > MAX_UNCOMPRESSED) throw new Error('Les planches dépassent la limite décompressée de 500 Mio.');
+    disposeVertical();
     revokeUrls();
     state.zip = zip; state.pages = pages; state.archivePath = path;
-    const progress = await loadProgress();
+    if (loadGeneration !== state.archiveLoadGeneration) return;
     const saved = progress.items[path];
     state.index = saved && Number.isInteger(saved.page) ? Math.min(Math.max(0, saved.page), pages.length - 1) : 0;
     $('#book-title').textContent = path.split('/').pop();
     $('#page-count').textContent = `${pages.length} planche(s) · tri alphanumérique`;
     $('#save-progress').disabled = false;
     await render();
-    status(`Archive ouverte. Reprise à la page ${state.index + 1} sur ${pages.length}.`);
+    if (loadGeneration === state.archiveLoadGeneration) {
+      status(progressError
+        ? `Archive ouverte à la page 1. La progression n’a pas pu être lue; elle ne sera pas remplacée par une valeur vide.`
+        : `Archive ouverte. Reprise à la page ${state.index + 1} sur ${pages.length}.`);
+    }
   }
 
   function visibleIndices() {
-    if (state.mode === 'vertical') return state.pages.map((_, index) => index);
     if (state.mode === 'double') return [state.index, state.index + 1].filter((index) => index < state.pages.length);
     return [state.index];
   }
 
-  async function render() {
-    const stage = $('#reader-stage');
-    stage.replaceChildren(); stage.classList.toggle('spread', state.mode === 'double'); stage.classList.toggle('vertical', state.mode === 'vertical'); stage.classList.toggle('rtl', state.direction === 'rtl');
-    if (!state.pages.length) { const empty = document.createElement('p'); empty.className = 'empty-reader'; empty.textContent = 'Ouvrez une archive pour commencer la lecture.'; stage.append(empty); updateControls(); return; }
-    revokeUrls();
-    const indices = visibleIndices();
-    try {
-      for (const index of indices) {
-        const url = await pageImage(state.pages[index]);
-        const img = document.createElement('img'); img.className = 'page-image'; img.alt = `Planche ${index + 1}`; img.loading = state.mode === 'vertical' ? 'lazy' : 'eager'; img.src = url;
-        if (state.mode === 'vertical') img.dataset.pageIndex = String(index);
-        stage.append(img);
-      }
-      if (state.mode === 'vertical') observeVertical();
+  function updateVerticalIndex(stage) {
+    if (!state.verticalCandidates.size) return;
+    const stageTop = stage.getBoundingClientRect().top + (stage.clientTop || 0);
+    let closest = -1; let distance = Infinity;
+    for (const [index, slot] of state.verticalCandidates) {
+      const candidateDistance = Math.abs(slot.getBoundingClientRect().top - stageTop);
+      if (candidateDistance < distance) { distance = candidateDistance; closest = index; }
+    }
+    if (closest >= 0 && closest !== state.index) {
+      state.index = closest;
       updateControls();
-    } catch (error) { status('Impossible de décompresser cette planche.', 'error'); }
+      clearTimeout(state.saveTimer);
+      state.saveTimer = setTimeout(saveProgress, 500);
+    }
   }
 
-  function observeVertical() {
-    const stage = $('#reader-stage');
+  function trackVerticalIndex(stage) {
     stage.onscroll = () => {
       clearTimeout(state.scrollTimer);
-      state.scrollTimer = setTimeout(() => {
-        const images = [...stage.querySelectorAll('[data-page-index]')];
-        let closest = null; let distance = Infinity;
-        images.forEach((image) => { const d = Math.abs(image.getBoundingClientRect().top - stage.getBoundingClientRect().top); if (d < distance) { distance = d; closest = image; } });
-        if (closest) { state.index = Number(closest.dataset.pageIndex); updateControls(); }
-      }, 120);
+      state.scrollTimer = setTimeout(() => updateVerticalIndex(stage), 100);
     };
+  }
+
+  function makeVerticalSlot(index) {
+    const slot = document.createElement('div');
+    slot.className = 'vertical-page-slot';
+    slot.dataset.pageIndex = String(index);
+    slot.setAttribute('aria-label', `Planche ${index + 1}`);
+    return slot;
+  }
+
+  function renderVertical(stage, renderGeneration) {
+    const archive = state.zip;
+    const pages = state.pages;
+    const slots = pages.map((_, index) => makeVerticalSlot(index));
+    state.verticalSlots = slots;
+    state.verticalCandidates = new Map();
+    const windowed = new window.ComicReaderPageWindow({
+      maxInflight: MAX_VERTICAL_INFLIGHT,
+      maxResident: MAX_VERTICAL_RESIDENT,
+      load: (index) => pageImage(pages[index], archive),
+      release: (url, index) => {
+        const slot = slots[index];
+        if (slot) {
+          const image = slot.firstElementChild;
+          if (image) image.removeAttribute('src');
+          slot.replaceChildren();
+          slot.classList.remove('is-loaded', 'is-loading', 'is-error');
+        }
+        releaseUrl(url);
+      },
+      onReady: (index, url) => {
+        const slot = slots[index];
+        if (!slot || state.renderGeneration !== renderGeneration || state.verticalSlots !== slots) { releaseUrl(url); return; }
+        const image = document.createElement('img');
+        image.className = 'page-image';
+        image.alt = `Planche ${index + 1}`;
+        image.loading = 'eager';
+        image.addEventListener('load', () => {
+          if (state.verticalSlots !== slots || !slot.contains(image)) return;
+          if (image.naturalWidth > 0 && image.naturalHeight > 0) slot.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
+          slot.classList.add('is-loaded');
+          slot.classList.remove('is-loading');
+        }, { once: true });
+        image.addEventListener('error', () => {
+          if (state.verticalSlots === slots && slot.contains(image)) status(`Impossible de lire la planche ${index + 1}.`, 'error');
+        }, { once: true });
+        slot.classList.add('is-loading');
+        slot.classList.remove('is-error');
+        slot.replaceChildren(image);
+        image.src = url;
+      },
+      onError: (index) => {
+        const slot = slots[index];
+        if (slot && state.renderGeneration === renderGeneration && state.verticalSlots === slots) {
+          slot.classList.add('is-error');
+          slot.classList.remove('is-loading');
+          status(`Impossible de décompresser la planche ${index + 1}.`, 'error');
+        }
+      }
+    });
+    state.verticalWindow = windowed;
+    for (const slot of slots) stage.append(slot);
+    const resumeSlot = slots[state.index];
+    if (resumeSlot) {
+      const stageTop = stage.getBoundingClientRect().top + (stage.clientTop || 0);
+      stage.scrollTop += resumeSlot.getBoundingClientRect().top - stageTop;
+    }
+    state.verticalObserver = new window.IntersectionObserver((entries) => {
+      if (state.renderGeneration !== renderGeneration || state.verticalWindow !== windowed) return;
+      for (const entry of entries) {
+        const index = Number(entry.target.dataset.pageIndex);
+        if (!Number.isInteger(index)) continue;
+        if (entry.isIntersecting) {
+          state.verticalCandidates.set(index, entry.target);
+          windowed.activate(index);
+        } else if (state.verticalCandidates.has(index)) {
+          state.verticalCandidates.delete(index);
+          windowed.deactivate(index);
+        }
+      }
+      updateVerticalIndex(stage);
+    }, { root: stage, rootMargin: '120px 0px', threshold: 0 });
+    slots.forEach((slot) => state.verticalObserver.observe(slot));
+    trackVerticalIndex(stage);
+  }
+
+  async function render() {
+    const renderGeneration = ++state.renderGeneration;
+    const stage = $('#reader-stage');
+    const pendingVerticalLoads = disposeVertical();
+    revokeUrls();
+    stage.replaceChildren();
+    await pendingVerticalLoads;
+    if (renderGeneration !== state.renderGeneration) return;
+    revokeUrls();
+    stage.classList.toggle('spread', state.mode === 'double');
+    stage.classList.toggle('vertical', state.mode === 'vertical');
+    stage.classList.toggle('rtl', state.direction === 'rtl');
+    if (!state.pages.length) {
+      const empty = document.createElement('p'); empty.className = 'empty-reader'; empty.textContent = 'Ouvrez une archive pour commencer la lecture.';
+      stage.append(empty); updateControls(); return;
+    }
+    if (state.mode === 'vertical') {
+      if (!supportsVertical()) {
+        state.mode = 'single'; $('#mode').value = 'single';
+        stage.classList.remove('vertical');
+        status('Le défilement continu nécessite IntersectionObserver. Le mode Page simple est activé pour garder le chargement borné.');
+      } else {
+        renderVertical(stage, renderGeneration);
+        updateControls();
+        return;
+      }
+    }
+    const zip = state.zip;
+    try {
+      for (const index of visibleIndices()) {
+        const url = await pageImage(state.pages[index], zip);
+        if (renderGeneration !== state.renderGeneration || zip !== state.zip) { releaseUrl(url); return; }
+        const image = document.createElement('img'); image.className = 'page-image'; image.alt = `Planche ${index + 1}`; image.loading = 'eager'; image.src = url;
+        stage.append(image);
+      }
+      updateControls();
+    } catch (error) { status('Impossible de décompresser cette planche.', 'error'); }
   }
 
   function updateControls() {
@@ -131,8 +313,8 @@
     if (!state.pages.length) return;
     state.index = Math.min(Math.max(0, state.index + delta), state.pages.length - 1);
     if (state.mode === 'vertical') {
-      const image = $('#reader-stage').querySelector(`[data-page-index="${state.index}"]`);
-      if (image) image.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const slot = state.verticalSlots[state.index];
+      if (slot) slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else await render();
     updateControls();
     clearTimeout(state.saveTimer); state.saveTimer = setTimeout(saveProgress, 500);
@@ -149,14 +331,32 @@
     } catch (error) { status(error.message || 'Impossible d’ouvrir l’archive.', 'error'); }
   }
 
+  function changeMode() {
+    const requested = $('#mode').value;
+    if (requested === 'vertical' && !supportsVertical()) {
+      $('#mode').value = state.mode;
+      status('Le défilement continu nécessite IntersectionObserver. Choisissez Page simple ou Double-page; aucun chargement massif ne sera lancé.', 'error');
+      return;
+    }
+    state.mode = requested;
+    render();
+  }
+
   function bind() {
     $('#open-archive').addEventListener('click', chooseArchive);
     $('#save-progress').addEventListener('click', saveProgress);
     $('#previous').addEventListener('click', () => move(state.mode === 'double' ? -2 : -1));
     $('#next').addEventListener('click', () => move(state.mode === 'double' ? 2 : 1));
-    $('#mode').addEventListener('change', async () => { state.mode = $('#mode').value; await render(); });
+    $('#mode').addEventListener('change', changeMode);
     $('#direction').addEventListener('change', async () => { state.direction = $('#direction').value; await render(); });
-    window.addEventListener('pagehide', () => { if (state.zip) saveProgress(); revokeUrls(); });
+    window.addEventListener('pagehide', () => {
+      if (state.zip) saveProgress();
+      disposeVertical();
+      revokeUrls();
+    });
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted && state.zip && state.mode === 'vertical') render();
+    });
   }
 
   async function initialize() {
