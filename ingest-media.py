@@ -46,6 +46,9 @@ MIN_FFMPEG_MEMORY_LIMIT_BYTES = 256 * 1024**2
 MAX_FFMPEG_MEMORY_LIMIT_BYTES = 2 * 1024**3
 DEFAULT_FFMPEG_CPU_QUOTA_PERCENT = 50
 MAX_FFMPEG_CPU_QUOTA_PERCENT = 50
+CPU_BUDGET_SAMPLE_INTERVAL_SECONDS = 5.0
+CPU_BUDGET_START_WAIT_SECONDS = 30.0
+CPU_BUDGET_PAUSE_QUOTA_PERCENT = 1
 DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 1024 * 1024**2
 MIN_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 512 * 1024**2
 MAX_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 4 * 1024**3
@@ -129,6 +132,123 @@ def load_media_limits(*, environ: dict[str, str] | None = None,
             raise IngestError(f"{key} is outside its supported safe range.")
         limits[key] = value
     return limits
+
+
+def parse_proc_stat_counters(text: str) -> tuple[int, int]:
+    """Return aggregate CPU total and idle ticks from synthetic or host proc data."""
+    cpu_line = next((line for line in text.splitlines() if line.startswith("cpu ")), None)
+    if cpu_line is None:
+        raise ValueError("/proc/stat has no aggregate CPU counters")
+    fields = cpu_line.split()[1:]
+    if len(fields) < 4 or any(not field.isdecimal() for field in fields):
+        raise ValueError("/proc/stat aggregate CPU counters are malformed")
+    counters = [int(field) for field in fields[:8]]
+    if len(counters) < 4:
+        raise ValueError("/proc/stat aggregate CPU counters are incomplete")
+    total_ticks = sum(counters)
+    idle_ticks = counters[3] + (counters[4] if len(counters) > 4 else 0)
+    if total_ticks <= 0 or idle_ticks > total_ticks:
+        raise ValueError("/proc/stat aggregate CPU counters are invalid")
+    return total_ticks, idle_ticks
+
+
+def read_proc_stat_counters(path: Path | str = "/proc/stat") -> tuple[int, int]:
+    try:
+        return parse_proc_stat_counters(Path(path).read_text(encoding="ascii"))
+    except (OSError, UnicodeError, ValueError):
+        raise IngestError("Could not sample host CPU availability; media work was not allowed to continue.") from None
+
+
+def cpu_idle_fraction(previous: tuple[int, int], current: tuple[int, int]) -> float:
+    """Compute an idle fraction from aggregate counter deltas, rejecting bad samples."""
+    previous_total, previous_idle = previous
+    current_total, current_idle = current
+    if (any(isinstance(value, bool) or not isinstance(value, int)
+            for value in (*previous, *current))
+            or min(previous_total, previous_idle, current_total, current_idle) < 0):
+        raise ValueError("CPU counter samples must be non-negative integers")
+    total_delta = current_total - previous_total
+    idle_delta = current_idle - previous_idle
+    if total_delta <= 0 or idle_delta < 0 or idle_delta > total_delta:
+        raise ValueError("CPU counter samples did not advance monotonically")
+    return idle_delta / total_delta
+
+
+def available_cpu_count() -> int:
+    """Return online CPUs capped by the current process's affinity mask."""
+    counts: list[int] = []
+    try:
+        count = os.cpu_count()
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            counts.append(count)
+    except (OSError, NotImplementedError):
+        pass
+    affinity_reader = getattr(os, "sched_getaffinity", None)
+    if affinity_reader is not None:
+        try:
+            affinity_count = len(affinity_reader(0))
+            if affinity_count > 0:
+                counts.append(affinity_count)
+        except (OSError, NotImplementedError, TypeError, ValueError):
+            pass
+    if not counts:
+        raise IngestError("Could not determine available CPU capacity; media work was not allowed to continue.")
+    return min(counts)
+
+
+def compute_cpu_quota_percent(idle_fraction: float, available_cpus: int,
+                              hard_cap_percent: int = DEFAULT_FFMPEG_CPU_QUOTA_PERCENT) -> int:
+    """Use at most half of sampled free host CPU, capped by the configured ceiling."""
+    if (isinstance(idle_fraction, bool) or not isinstance(idle_fraction, (int, float))
+            or not math.isfinite(idle_fraction) or not 0 <= idle_fraction <= 1):
+        raise ValueError("idle_fraction must be finite and between zero and one")
+    if isinstance(available_cpus, bool) or not isinstance(available_cpus, int) or available_cpus <= 0:
+        raise ValueError("available_cpus must be a positive integer")
+    if (isinstance(hard_cap_percent, bool) or not isinstance(hard_cap_percent, int)
+            or not 1 <= hard_cap_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT):
+        raise ValueError("hard_cap_percent is outside the safe range")
+    return max(0, min(hard_cap_percent, math.floor(idle_fraction * available_cpus * 50)))
+
+
+def wait_for_initial_cpu_budget(
+    hard_cap_percent: int, *,
+    cpu_stat_reader: Callable[[], tuple[int, int]] = read_proc_stat_counters,
+    available_cpu_count_provider: Callable[[], int] = available_cpu_count,
+    sleeper: Callable[[float], None] = time.sleep,
+    sample_interval_seconds: float = CPU_BUDGET_SAMPLE_INTERVAL_SECONDS,
+    timeout_seconds: float = CPU_BUDGET_START_WAIT_SECONDS,
+    headroom_check: Callable[[], None] | None = None,
+) -> tuple[int, tuple[int, int]]:
+    """Wait outside any scope until a synthetic-testable host sample grants CPU."""
+    if (isinstance(hard_cap_percent, bool) or not isinstance(hard_cap_percent, int)
+            or not 1 <= hard_cap_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT):
+        raise IngestError("The configured CPU budget is outside its safe range.")
+    if (isinstance(sample_interval_seconds, bool) or not isinstance(sample_interval_seconds, (int, float))
+            or not math.isfinite(sample_interval_seconds) or sample_interval_seconds <= 0
+            or isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
+        raise IngestError("The adaptive CPU sampling interval or startup timeout is invalid.")
+    try:
+        cpu_count = available_cpu_count_provider()
+        baseline = cpu_stat_reader()
+        sample_count = max(1, math.ceil(timeout_seconds / sample_interval_seconds))
+        for sample_index in range(sample_count):
+            wait_seconds = min(sample_interval_seconds, timeout_seconds - sample_index * sample_interval_seconds)
+            if wait_seconds > 0:
+                sleeper(wait_seconds)
+            current = cpu_stat_reader()
+            idle_fraction = cpu_idle_fraction(baseline, current)
+            budget = compute_cpu_quota_percent(idle_fraction, cpu_count, hard_cap_percent)
+            if budget > 0:
+                if headroom_check is not None:
+                    headroom_check()
+                return budget, current
+            baseline = current
+            if headroom_check is not None:
+                headroom_check()
+    except (OSError, ValueError, TypeError) as error:
+        raise IngestError("Could not calculate a safe initial CPU budget; media work was not started.") from error
+    raise IngestError("No free CPU budget became available before the media startup timeout.")
 
 
 def check_input_size(source: Path, maximum: int) -> int:
@@ -503,6 +623,143 @@ def _media_process_lock() -> int:
         raise IngestError("Impossible de créer ou verrouiller le fichier de tâches FFmpeg.") from None
 
 
+def _run_user_systemctl(arguments: list[str], *, timeout: int = 10) -> subprocess.CompletedProcess[str]:
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        raise IngestError("systemctl est requis pour piloter le budget CPU adaptatif.")
+    try:
+        result = subprocess.run(
+            [systemctl, "--user", *arguments], check=False, capture_output=True,
+            text=True, timeout=timeout, shell=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise IngestError("Impossible de piloter le budget CPU de la scope média.") from None
+    if result.returncode != 0:
+        raise IngestError("systemd a refusé la mise à jour du budget CPU média.")
+    return result
+
+
+def _scope_cgroup_directory(unit: str) -> Path:
+    if not re.fullmatch(r"guuu-media-[0-9]+-[a-f0-9]{32}\.scope", unit):
+        raise IngestError("Le nom de scope CPU média est invalide.")
+    control_group = _run_user_systemctl(["show", unit, "--property=ControlGroup", "--value"]).stdout.strip()
+    if not control_group.startswith("/"):
+        raise IngestError("systemd n’a pas retourné le chemin cgroup de la scope média.")
+    relative = PurePosixPath(control_group.lstrip("/"))
+    if not relative.parts or any(part in {".", ".."} for part in relative.parts):
+        raise IngestError("systemd a retourné un chemin cgroup invalide.")
+    root = Path("/sys/fs/cgroup").resolve()
+    directory = root.joinpath(*relative.parts).resolve()
+    try:
+        directory.relative_to(root)
+    except ValueError:
+        raise IngestError("Le chemin cgroup de la scope sort de la racine autorisée.") from None
+    if not directory.is_dir():
+        raise IngestError("Le cgroup de la scope média est absent.")
+    return directory
+
+
+def _read_finite_cgroup_integer(path: Path) -> int:
+    try:
+        raw = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        raise IngestError(f"Impossible de lire la limite cgroup {path.name}.") from None
+    if not raw.isdecimal():
+        raise IngestError(f"La limite cgroup {path.name} est invalide.")
+    return int(raw)
+
+
+def _verify_scope_limits(unit: str, memory_limit_bytes: int, cpu_quota_percent: int) -> None:
+    if (isinstance(cpu_quota_percent, bool) or not isinstance(cpu_quota_percent, int)
+            or not 1 <= cpu_quota_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT):
+        raise IngestError("Le budget CPU appliqué à la scope est invalide.")
+    directory = _scope_cgroup_directory(unit)
+    memory_max = _read_finite_cgroup_integer(directory / "memory.max")
+    swap_max = _read_finite_cgroup_integer(directory / "memory.swap.max")
+    try:
+        cpu_values = (directory / "cpu.max").read_text(encoding="ascii").split()
+    except (OSError, UnicodeError):
+        raise IngestError("Impossible de lire cpu.max pour vérifier le budget média.") from None
+    if len(cpu_values) != 2 or not all(value.isdecimal() for value in cpu_values):
+        raise IngestError("cpu.max ne contient pas un quota fini vérifiable.")
+    quota, period = map(int, cpu_values)
+    if period <= 0 or quota <= 0 or quota * 100 != cpu_quota_percent * period:
+        raise IngestError("cpu.max ne correspond pas au budget CPU demandé.")
+    if memory_max <= 0 or memory_max > memory_limit_bytes:
+        raise IngestError("La scope média a dépassé son plafond mémoire.")
+    if swap_max != 0:
+        raise IngestError("Le swap est actif dans la scope média.")
+
+
+def _scope_frozen_state(unit: str) -> bool:
+    directory = _scope_cgroup_directory(unit)
+    try:
+        lines = (directory / "cgroup.events").read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError):
+        raise IngestError("Impossible de vérifier l’état freezer de la scope média.") from None
+    values = [line.split() for line in lines if line.startswith("frozen ")]
+    if len(values) != 1 or len(values[0]) != 2 or values[0][1] not in {"0", "1"}:
+        raise IngestError("L’état freezer de la scope média est inconnu.")
+    return values[0][1] == "1"
+
+
+def _verify_scope_frozen(unit: str, expected_frozen: bool) -> None:
+    if _scope_frozen_state(unit) is not expected_frozen:
+        state = "gelée" if expected_frozen else "active"
+        raise IngestError(f"La scope média n’a pas confirmé son état {state}.")
+
+
+def _set_scope_cpu_quota(unit: str, cpu_quota_percent: int) -> None:
+    if (isinstance(cpu_quota_percent, bool) or not isinstance(cpu_quota_percent, int)
+            or not 1 <= cpu_quota_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT):
+        raise IngestError("Le budget CPU demandé à systemd est invalide.")
+    _run_user_systemctl(["set-property", "--runtime", unit, f"CPUQuota={cpu_quota_percent}%"])
+
+
+def _set_scope_frozen(unit: str, frozen: bool) -> None:
+    _run_user_systemctl(["freeze" if frozen else "thaw", unit])
+
+
+def apply_adaptive_cpu_budget(
+    unit: str, memory_limit_bytes: int, desired_quota_percent: int,
+    applied_quota_percent: int, frozen: bool, *,
+    quota_setter: Callable[[str, int], None] = _set_scope_cpu_quota,
+    freezer: Callable[[str, bool], None] = _set_scope_frozen,
+    limits_verifier: Callable[[str, int, int], None] = _verify_scope_limits,
+    state_verifier: Callable[[str, bool], None] = _verify_scope_frozen,
+) -> tuple[int, bool]:
+    """Apply one adaptive budget step; fail closed unless quota and freezer verify."""
+    if (isinstance(desired_quota_percent, bool) or not isinstance(desired_quota_percent, int)
+            or not 0 <= desired_quota_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT):
+        raise IngestError("Le budget CPU calculé est invalide.")
+    if (isinstance(applied_quota_percent, bool) or not isinstance(applied_quota_percent, int)
+            or not 1 <= applied_quota_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT
+            or not isinstance(frozen, bool)):
+        raise IngestError("L’état courant du budget CPU média est invalide.")
+    effective_quota = max(CPU_BUDGET_PAUSE_QUOTA_PERCENT, desired_quota_percent)
+    try:
+        if effective_quota != applied_quota_percent:
+            quota_setter(unit, effective_quota)
+        limits_verifier(unit, memory_limit_bytes, effective_quota)
+        should_freeze = desired_quota_percent == 0
+        if frozen != should_freeze:
+            freezer(unit, should_freeze)
+        state_verifier(unit, should_freeze)
+    except IngestError:
+        raise
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        raise IngestError("La mise à jour ou la vérification du budget CPU média a échoué.") from None
+    return effective_quota, should_freeze
+
+
+def cpu_quota_sample_due(now: float, last_sample_at: float,
+                         interval_seconds: float = CPU_BUDGET_SAMPLE_INTERVAL_SECONDS) -> bool:
+    if (not math.isfinite(now) or not math.isfinite(last_sample_at)
+            or not math.isfinite(interval_seconds) or interval_seconds <= 0):
+        raise ValueError("CPU sampling times must be finite and the interval positive")
+    return now - last_sample_at >= interval_seconds
+
+
 def _systemd_media_command(
     argv: list[str], *, memory_limit_bytes: int,
     cpu_quota_percent: int = DEFAULT_FFMPEG_CPU_QUOTA_PERCENT,
@@ -593,18 +850,48 @@ def _systemd_scope_result(unit: str) -> str:
 def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
                 memory_limit_bytes: int = DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
                 cpu_quota_percent: int = DEFAULT_FFMPEG_CPU_QUOTA_PERCENT,
-                host_min_available_bytes: int = DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES) -> subprocess.CompletedProcess[str]:
+                host_min_available_bytes: int = DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES,
+                _cpu_stat_reader: Callable[[], tuple[int, int]] | None = None,
+                _available_cpu_count_provider: Callable[[], int] | None = None,
+                _budget_applier: Callable[[str, int, int, int, bool], tuple[int, bool]] | None = None,
+                _process_factory: Callable[..., Any] | None = None,
+                _clock: Callable[[], float] | None = None,
+                _sleeper: Callable[[float], None] | None = None,
+                _headroom_checker: Callable[[], None] | None = None,
+                _initial_budget_waiter: Callable[..., tuple[int, tuple[int, int]]] | None = None
+                ) -> subprocess.CompletedProcess[str]:
     """Run ffmpeg/ffprobe under cgroup caps and a live host-memory reserve."""
-    check_host_memory_headroom(memory_limit_bytes, host_min_available_bytes)
-    limited_command, unit = _systemd_media_command(
-        argv, memory_limit_bytes=memory_limit_bytes, cpu_quota_percent=cpu_quota_percent,
+    cpu_stat_reader = _cpu_stat_reader or read_proc_stat_counters
+    cpu_count_provider = _available_cpu_count_provider or available_cpu_count
+    budget_applier = _budget_applier or apply_adaptive_cpu_budget
+    process_factory = _process_factory or subprocess.Popen
+    clock = _clock or time.monotonic
+    sleeper = _sleeper or time.sleep
+    headroom_checker = _headroom_checker or (
+        lambda: check_host_memory_headroom(memory_limit_bytes, host_min_available_bytes)
     )
+    initial_budget_waiter = _initial_budget_waiter or wait_for_initial_cpu_budget
+    headroom_checker()
     lock_fd = _media_process_lock()
     scope_confirmed_stopped = False
+    unit: str | None = None
     try:
         try:
-            process = subprocess.Popen(limited_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       shell=False, bufsize=0)
+            initial_quota, previous_cpu_sample = initial_budget_waiter(
+                cpu_quota_percent, cpu_stat_reader=cpu_stat_reader,
+                available_cpu_count_provider=cpu_count_provider,
+                sleeper=sleeper, headroom_check=headroom_checker,
+            )
+        except IngestError:
+            raise
+        except (OSError, ValueError, TypeError):
+            raise IngestError("Could not calculate an initial CPU budget; media work was not started.") from None
+        limited_command, unit = _systemd_media_command(
+            argv, memory_limit_bytes=memory_limit_bytes, cpu_quota_percent=initial_quota,
+        )
+        try:
+            process = process_factory(limited_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      shell=False, bufsize=0)
         except (OSError, subprocess.SubprocessError, ValueError):
             raise IngestError(f"Could not start {Path(argv[0]).name} with the configured resource limits.") from None
 
@@ -650,9 +937,13 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
         stderr_thread.start()
         timed_out = False
         host_memory_failure = ""
-        deadline = time.monotonic() + timeout
+        adaptive_cpu_failure = ""
+        applied_cpu_quota = initial_quota
+        scope_frozen = False
+        last_cpu_sample_at = clock()
+        deadline = last_cpu_sample_at + timeout
         while True:
-            remaining = deadline - time.monotonic()
+            remaining = deadline - clock()
             if remaining <= 0:
                 timed_out = True
                 break
@@ -661,19 +952,30 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
                 break
             except subprocess.TimeoutExpired:
                 try:
-                    available = read_host_mem_available_bytes()
+                    headroom_checker()
                 except IngestError as error:
                     host_memory_failure = str(error)
-                else:
-                    if available < host_min_available_bytes:
-                        host_memory_failure = (
-                            f"Host MemAvailable fell to {available} bytes, below the configured "
-                            f"{host_min_available_bytes}-byte reserve."
-                        )
                 if host_memory_failure:
                     break
+                now = clock()
+                if cpu_quota_sample_due(now, last_cpu_sample_at):
+                    try:
+                        current_cpu_sample = cpu_stat_reader()
+                        idle_fraction = cpu_idle_fraction(previous_cpu_sample, current_cpu_sample)
+                        desired_quota = compute_cpu_quota_percent(
+                            idle_fraction, cpu_count_provider(), cpu_quota_percent,
+                        )
+                        applied_cpu_quota, scope_frozen = budget_applier(
+                            unit, memory_limit_bytes, desired_quota,
+                            applied_cpu_quota, scope_frozen,
+                        )
+                        previous_cpu_sample = current_cpu_sample
+                        last_cpu_sample_at = clock()
+                    except (IngestError, OSError, ValueError, TypeError) as error:
+                        adaptive_cpu_failure = str(error)
+                        break
 
-        if timed_out or host_memory_failure:
+        if timed_out or host_memory_failure or adaptive_cpu_failure:
             _stop_systemd_scope(unit)
             scope_confirmed_stopped = True
             try:
@@ -690,6 +992,8 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
 
         if host_memory_failure:
             raise IngestError("FFmpeg was stopped to preserve host memory: " + host_memory_failure)
+        if adaptive_cpu_failure:
+            raise IngestError("FFmpeg was stopped because its adaptive CPU budget could not be verified: " + adaptive_cpu_failure)
         if timed_out:
             raise IngestError(f"{Path(argv[0]).name} timed out after {timeout} seconds and was stopped.")
         if output_limit_hit.is_set():
@@ -714,7 +1018,9 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
             raise IngestError(f"{Path(argv[0]).name} exited with status {process.returncode}.")
         return completed
     finally:
-        if not scope_confirmed_stopped:
+        if unit is None:
+            scope_confirmed_stopped = True
+        if unit is not None and not scope_confirmed_stopped:
             try:
                 _stop_systemd_scope(unit)
                 scope_confirmed_stopped = True
