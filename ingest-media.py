@@ -44,6 +44,8 @@ PROCESS_TIMEOUT = 60 * 60 * 2
 DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES = 1024 * 1024**2
 MIN_FFMPEG_MEMORY_LIMIT_BYTES = 256 * 1024**2
 MAX_FFMPEG_MEMORY_LIMIT_BYTES = 2 * 1024**3
+DEFAULT_FFMPEG_CPU_QUOTA_PERCENT = 50
+MAX_FFMPEG_CPU_QUOTA_PERCENT = 50
 DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 1024 * 1024**2
 MIN_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 512 * 1024**2
 MAX_FFMPEG_HOST_MIN_AVAILABLE_BYTES = 4 * 1024**3
@@ -58,6 +60,11 @@ _ENV_FILE_UNSET = object()
 # accidental .env value from removing the resource limits altogether.
 MEDIA_LIMIT_SPECS = {
     "MEDIA_FFMPEG_THREADS": (1, 1, 2),
+    "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": (
+        DEFAULT_FFMPEG_CPU_QUOTA_PERCENT,
+        1,
+        MAX_FFMPEG_CPU_QUOTA_PERCENT,
+    ),
     "MEDIA_FFMPEG_TIMEOUT_SECONDS": (PROCESS_TIMEOUT, 60, 60 * 60 * 4),
     "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": (
         DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
@@ -496,15 +503,19 @@ def _media_process_lock() -> int:
         raise IngestError("Impossible de créer ou verrouiller le fichier de tâches FFmpeg.") from None
 
 
-def _systemd_media_command(argv: list[str], *, memory_limit_bytes: int, cpu_cores: int) -> tuple[list[str], str]:
+def _systemd_media_command(
+    argv: list[str], *, memory_limit_bytes: int,
+    cpu_quota_percent: int = DEFAULT_FFMPEG_CPU_QUOTA_PERCENT,
+) -> tuple[list[str], str]:
     """Place a media child in a verified user cgroup with RAM, swap and CPU caps."""
+    if (isinstance(cpu_quota_percent, bool) or not isinstance(cpu_quota_percent, int)
+            or not 1 <= cpu_quota_percent <= MAX_FFMPEG_CPU_QUOTA_PERCENT):
+        raise IngestError("Le plafond CPU FFmpeg est invalide.")
     if not sys.platform.startswith("linux") or not Path("/sys/fs/cgroup/cgroup.controllers").is_file():
         raise IngestError("Le plafonnement mémoire/CPU par cgroup v2 n’est pas disponible; FFmpeg n’a pas été lancé.")
     systemd_run = shutil.which("systemd-run")
     if not systemd_run or not shutil.which("systemctl"):
         raise IngestError("systemd-run/systemctl est requis pour borner les ressources de FFmpeg; aucun processus n’a été lancé.")
-    if isinstance(cpu_cores, bool) or not isinstance(cpu_cores, int) or not 1 <= cpu_cores <= 2:
-        raise IngestError("Le plafond CPU FFmpeg est invalide.")
     helper = Path(__file__).resolve().parent / "tools" / "run_limited_media_process.py"
     if not helper.is_file():
         raise IngestError("Le vérificateur de plafonds cgroup FFmpeg est absent; aucun processus n’a été lancé.")
@@ -512,8 +523,8 @@ def _systemd_media_command(argv: list[str], *, memory_limit_bytes: int, cpu_core
     command = [
         systemd_run, "--user", "--scope", "--quiet", f"--unit={unit}",
         f"--property=MemoryMax={memory_limit_bytes}", "--property=MemorySwapMax=0",
-        f"--property=CPUQuota={cpu_cores * 100}%", "--",
-        sys.executable, str(helper), str(memory_limit_bytes), str(cpu_cores), "--", *argv,
+        f"--property=CPUQuota={cpu_quota_percent}%", "--",
+        sys.executable, str(helper), str(memory_limit_bytes), str(cpu_quota_percent), "--", *argv,
     ]
     return command, unit
 
@@ -581,11 +592,13 @@ def _systemd_scope_result(unit: str) -> str:
 
 def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
                 memory_limit_bytes: int = DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
-                cpu_cores: int = 1,
+                cpu_quota_percent: int = DEFAULT_FFMPEG_CPU_QUOTA_PERCENT,
                 host_min_available_bytes: int = DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES) -> subprocess.CompletedProcess[str]:
     """Run ffmpeg/ffprobe under cgroup caps and a live host-memory reserve."""
     check_host_memory_headroom(memory_limit_bytes, host_min_available_bytes)
-    limited_command, unit = _systemd_media_command(argv, memory_limit_bytes=memory_limit_bytes, cpu_cores=cpu_cores)
+    limited_command, unit = _systemd_media_command(
+        argv, memory_limit_bytes=memory_limit_bytes, cpu_quota_percent=cpu_quota_percent,
+    )
     lock_fd = _media_process_lock()
     scope_confirmed_stopped = False
     try:
@@ -719,10 +732,11 @@ def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
 
 def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT,
                 memory_limit_bytes: int = DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
-                cpu_cores: int = 1,
+                cpu_quota_percent: int = DEFAULT_FFMPEG_CPU_QUOTA_PERCENT,
                 host_min_available_bytes: int = DEFAULT_FFMPEG_HOST_MIN_AVAILABLE_BYTES) -> dict[str, Any]:
     completed = run_program([ffprobe, "-v", "error", "-show_streams", "-of", "json", str(source)],
-                            timeout=timeout, memory_limit_bytes=memory_limit_bytes, cpu_cores=cpu_cores,
+                            timeout=timeout, memory_limit_bytes=memory_limit_bytes,
+                            cpu_quota_percent=cpu_quota_percent,
                             host_min_available_bytes=host_min_available_bytes)
     try:
         result = json.loads(completed.stdout)
@@ -745,7 +759,7 @@ def probe_m4b_chapters(source: Path, ffprobe: str, *, limits: dict[str, int]) ->
          "chapter=start_time:chapter_tags=title:format=duration", "-of", "json", str(source)],
         timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
         memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-        cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+        cpu_quota_percent=limits["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"],
         host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"],
     )
     try:
@@ -813,7 +827,7 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
     if streams is None:
         streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
                               memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-                              cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+                              cpu_quota_percent=limits["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"],
                               host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])["streams"]
     video = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
     audios = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"]
@@ -847,7 +861,7 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
         args.extend(["-movflags", "+faststart", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)])
         run_program(args, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
                     memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-                    cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+                    cpu_quota_percent=limits["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"],
                     host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
         if not temporary.is_file() or temporary.stat().st_size == 0:
             raise IngestError("ffmpeg completed without producing an output file.")
@@ -877,7 +891,7 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
                 run_program([ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source), "-map", f"0:{stream['index']}", "-c:s", "webvtt", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)],
                             timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
                             memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-                            cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+                            cpu_quota_percent=limits["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"],
                             host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
                 if not temporary.is_file() or temporary.stat().st_size == 0:
                     raise IngestError("ffmpeg did not produce the expected WebVTT subtitle.")
@@ -1069,7 +1083,7 @@ def video_command(args: argparse.Namespace) -> None:
     ffmpeg = require_program("ffmpeg")
     streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
                           memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
-                          cpu_cores=limits["MEDIA_FFMPEG_THREADS"],
+                          cpu_quota_percent=limits["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"],
                           host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])["streams"]
     metadata: dict[str, Any] = {"schemaVersion": 1, "type": "movie" if kind == "movie" else "series",
                                 "title": title, "originalTitle": title, "year": year, "overview": "", "genres": [],
