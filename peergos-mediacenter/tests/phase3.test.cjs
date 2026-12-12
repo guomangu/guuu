@@ -480,7 +480,7 @@ test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', a
     ['/peergos-api/v0/folder/grant-1/', { files: [], subFolders: ['Films'] }],
     ['/peergos-api/v0/folder/grant-1/Films', { files: ['Outliers.mp4', 'metadata.json'], subFolders: [] }],
     ['/peergos-api/v0/folder/grant-1/Films/metadata.json', {
-      type: 'movie', title: 'Outliers', year: 2301, rating: 10.1, durationMinutes: -1,
+      type: 'movie', title: 'Outliers', year: 2301, rating: 10.1, durationMinutes: -1, releaseDate: '2024-02-30',
     }],
   ]);
   const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
@@ -493,14 +493,16 @@ test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', a
   assert.equal(records[0].year, null);
   assert.equal(records[0].rating, null);
   assert.equal(records[0].durationMinutes, null);
+  assert.equal(records[0].releaseDate, undefined, 'an impossible release date is not copied into the catalog');
 
   responses.set('/peergos-api/v0/folder/grant-1/Films/metadata.json', {
-    type: 'movie', title: 'Outliers', year: '2024', rating: '8.5', durationMinutes: '90',
+    type: 'movie', title: 'Outliers', year: '2024', rating: '8.5', durationMinutes: '90', releaseDate: '2024-2-29',
   });
   const stringNumbers = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-1', stale: false, path: '/Media' }]);
   assert.equal(stringNumbers[0].year, null);
   assert.equal(stringNumbers[0].rating, null);
   assert.equal(stringNumbers[0].durationMinutes, null);
+  assert.equal(stringNumbers[0].releaseDate, undefined, 'non-canonical date strings are omitted');
 });
 
 test('scanner indexes pipeline movie, series, episode and music sidecars without inventing audiobook/comic views', async () => {
@@ -511,17 +513,18 @@ test('scanner indexes pipeline movie, series, episode and music sidecars without
     [`${root}/Media/Films`, { files: ['Inception (2010).mp4', 'poster.png', 'backdrop.jpg', 'metadata.json'], subFolders: [] }],
     [`${root}/Media/Films/metadata.json`, {
       schemaVersion: 1, type: 'movie', title: 'Inception', year: 2010,
+      releaseDate: '2010-07-16',
       videoFile: 'Inception (2010).mp4', posterFile: 'poster.png', backdropFile: 'backdrop.jpg',
     }],
     [`${root}/Media/Series`, { files: ['poster.jpg', 'metadata.json'], subFolders: ['Saison 01'] }],
     [`${root}/Media/Series/metadata.json`, {
-      schemaVersion: 1, type: 'series', title: 'Example Series', year: 2024, posterFile: 'poster.jpg',
+      schemaVersion: 1, type: 'series', title: 'Example Series', year: 2024, airDate: '2024-01-05', posterFile: 'poster.jpg',
     }],
     [`${root}/Media/Series/Saison 01`, { files: [], subFolders: ['S01E01 - Pilot'] }],
     [`${root}/Media/Series/Saison 01/S01E01 - Pilot`, { files: ['S01E01 - Pilot.mp4', 'metadata.json'], subFolders: [] }],
     [`${root}/Media/Series/Saison 01/S01E01 - Pilot/metadata.json`, {
       schemaVersion: 1, type: 'episode', title: 'Pilot', seriesTitle: 'Example Series',
-      seasonNumber: 1, episodeNumber: 1, videoFile: 'S01E01 - Pilot.mp4',
+      seasonNumber: 1, episodeNumber: 1, airDate: '2024-02-29', videoFile: 'S01E01 - Pilot.mp4',
     }],
     [`${root}/Media/Musique`, { files: ['01 - Track.flac', 'metadata.json'], subFolders: [] }],
     [`${root}/Media/Musique/metadata.json`, {
@@ -545,15 +548,18 @@ test('scanner indexes pipeline movie, series, episode and music sidecars without
   const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-1', stale: false, persist: true, path: '/Media' }]);
   const byType = new Map(records.map((record) => [record.title, record]));
   assert.equal(byType.get('Inception').type, 'movie');
+  assert.equal(byType.get('Inception').releaseDate, '2010-07-16');
   assert.equal(byType.get('Inception').posterPath, 'Media/Films/poster.png');
   assert.equal(byType.get('Inception').backdropPath, 'Media/Films/backdrop.jpg');
   const series = byType.get('Example Series');
   assert.equal(series.type, 'series');
+  assert.equal(series.airDate, '2024-01-05');
   assert.equal(series.children.length, 1);
   assert.equal(series.children[0].title, 'Pilot');
   assert.equal(series.children[0].type, 'episode');
   assert.equal(series.children[0].seasonNumber, 1);
   assert.equal(series.children[0].episodeNumber, 1);
+  assert.equal(series.children[0].airDate, '2024-02-29');
   assert.equal(series.children[0].videoFile, 'S01E01 - Pilot.mp4');
   assert.equal(byType.get('Track').type, 'music');
   assert.equal(byType.get('Book').type, 'music', 'audiobook remains a generic audio record in the current catalogue');
@@ -568,11 +574,11 @@ test('scanner keeps safe episode numbering metadata and rejects invalid values',
     [`${root}/Saison 04`, { files: [], subFolders: ['Episode prioritaire', 'Episode invalide'] }],
     [`${root}/Saison 04/Episode prioritaire`, { files: ['prioritaire.mp4', 'metadata.json'], subFolders: [] }],
     [`${root}/Saison 04/Episode prioritaire/metadata.json`, {
-      type: 'episode', title: 'Prioritaire', seasonNumber: 2, episodeNumber: 10, videoFile: 'prioritaire.mp4',
+      type: 'episode', title: 'Prioritaire', seasonNumber: 2, episodeNumber: 10, airDate: '2024-02-29', videoFile: 'prioritaire.mp4',
     }],
     [`${root}/Saison 04/Episode invalide`, { files: ['invalide.mp4', 'metadata.json'], subFolders: [] }],
     [`${root}/Saison 04/Episode invalide/metadata.json`, {
-      type: 'episode', title: 'Invalide', seasonNumber: 10000, episodeNumber: '3', videoFile: 'invalide.mp4',
+      type: 'episode', title: 'Invalide', seasonNumber: 10000, episodeNumber: '3', airDate: '2023-02-29', videoFile: 'invalide.mp4',
     }],
     [`${root}/Spéciaux`, { files: ['special.mp4', 'metadata.json'], subFolders: [] }],
     [`${root}/Spéciaux/metadata.json`, {
@@ -614,6 +620,8 @@ test('scanner keeps safe episode numbering metadata and rejects invalid values',
   );
   assert.equal(byTitle.get('Prioritaire').grantId, 'grant-episodes');
   assert.equal(byTitle.get('Prioritaire').relativePath, 'Saison 04/Episode prioritaire/prioritaire.mp4');
+  assert.equal(byTitle.get('Prioritaire').airDate, '2024-02-29');
+  assert.equal(byTitle.get('Invalide').airDate, undefined, 'an impossible episode air date is omitted');
 });
 
 test('scanner retains deduplicated empty season folders without turning folders into playable children', async () => {

@@ -381,12 +381,23 @@ function kanbanAppHarness({ search = '', fileStatus = 200, fileBoard = null, pri
 const calendarICAL = require(path.join(repoRoot, 'peergos-calendar-view/assets/vendor/ical.min.js')).default;
 const calendarColorModule = require(path.join(repoRoot, 'peergos-calendar-view/assets/js/event-color.mjs'));
 
+function calendarMediaCatalogStub() {
+  return {
+    loadSharedMediaCatalog: async () => ({ events: [], accepted: 0, skipped: 0, truncated: false, folderLabel: '', cancelled: true }),
+    expandMediaReleaseEvents: (events) => ({ events: Array.isArray(events) ? events : [], truncated: false }),
+  };
+}
+
 function calendarRecurrenceApi(colorModule = calendarColorModule) {
   const source = calendarAppSource()
     .replace(/^import ICAL from ['"]\.\.\/vendor\/ical\.min\.js['"];[ \t]*\r?\n/, 'const ICAL = window.ICAL;\n')
     .replace(/^import \{ DEFAULT_EVENT_COLOR, normalizeEventColor \} from ['"]\.\/event-color\.mjs['"];[ \t]*\r?\n?/m,
-      'const { DEFAULT_EVENT_COLOR, normalizeEventColor } = window.CalendarColor;\n');
-  const window = { ICAL: calendarICAL, CalendarColor: colorModule };
+      'const { DEFAULT_EVENT_COLOR, normalizeEventColor } = window.CalendarColor;\n')
+    .replace(/^import \{ loadSharedMediaCatalog \} from ['"]\.\/media-catalog-client\.mjs['"];[ \t]*\r?\n?/m,
+      'const { loadSharedMediaCatalog } = window.MediaCatalog;\n')
+    .replace(/^import \{ expandMediaReleaseEvents \} from ['"]\.\/media-catalog\.mjs['"];[ \t]*\r?\n?/m,
+      'const { expandMediaReleaseEvents } = window.MediaCatalog;\n');
+  const window = { ICAL: calendarICAL, CalendarColor: colorModule, MediaCatalog: calendarMediaCatalogStub() };
   const document = {
     getElementById() { return null; },
     addEventListener() {},
@@ -420,7 +431,7 @@ function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) 
     'event-dialog', 'status', 'dialog-title', 'event-id', 'event-title', 'event-all-day',
     'event-start', 'event-end', 'event-location', 'event-description', 'event-color',
     'event-recurrence', 'delete-event', 'event-form', 'new-event', 'cancel-event',
-    'close-dialog', 'export-ics', 'import-drive', 'import-file', 'calendar',
+    'close-dialog', 'export-ics', 'load-media-catalog', 'import-drive', 'import-file', 'calendar',
   ];
   const elements = new Map(ids.map((id) => {
     const element = {
@@ -503,6 +514,7 @@ function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) 
   const window = {
     ICAL: calendarICAL,
     CalendarColor: calendarColorModule,
+    MediaCatalog: calendarMediaCatalogStub(),
     FullCalendar: { Calendar: CalendarStub },
     PEERGOS_API_BASE: '/peergos-api/v0',
     location: { search: '' },
@@ -510,7 +522,11 @@ function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) 
   const source = calendarAppSource()
     .replace(/^import ICAL from ['"]\.\.\/vendor\/ical\.min\.js['"];[ \t]*\r?\n/, 'const ICAL = window.ICAL;\n')
     .replace(/^import \{ DEFAULT_EVENT_COLOR, normalizeEventColor \} from ['"]\.\/event-color\.mjs['"];[ \t]*\r?\n?/m,
-      'const { DEFAULT_EVENT_COLOR, normalizeEventColor } = window.CalendarColor;\n');
+      'const { DEFAULT_EVENT_COLOR, normalizeEventColor } = window.CalendarColor;\n')
+    .replace(/^import \{ loadSharedMediaCatalog \} from ['"]\.\/media-catalog-client\.mjs['"];[ \t]*\r?\n?/m,
+      'const { loadSharedMediaCatalog } = window.MediaCatalog;\n')
+    .replace(/^import \{ expandMediaReleaseEvents \} from ['"]\.\/media-catalog\.mjs['"];[ \t]*\r?\n?/m,
+      'const { expandMediaReleaseEvents } = window.MediaCatalog;\n');
   vm.runInNewContext(source, {
     window,
     document,

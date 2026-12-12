@@ -207,6 +207,7 @@ class TmdbTests(unittest.TestCase):
         self.assertEqual("movie", metadata["type"])
         self.assertEqual("A Film Original", metadata["originalTitle"])
         self.assertEqual(2020, metadata["year"])
+        self.assertEqual("2020-03-04", metadata["releaseDate"])
         self.assertEqual(["Drama"], metadata["genres"])
         self.assertEqual(["Actor"], metadata["cast"])
         self.assertEqual(99, metadata["durationMinutes"])
@@ -459,18 +460,22 @@ def assert_schema_record(test_case, record):
         if field in record:
             test_case.assertFalse(record[field].startswith("/"))
             test_case.assertNotIn("..", Path(record[field]).parts)
+    for field in ("releaseDate", "airDate"):
+        if field in record:
+            test_case.assertIsNotNone(ingest_media.normalized_iso_date(record[field]))
     if "source" in record:
         test_case.assertIn(record["source"]["provider"], ["TMDb", "manual", "other"])
 
 
 class VideoCommandTests(unittest.TestCase):
     @staticmethod
-    def _args(source, output, kind="movie", season=None, episode=None):
+    def _args(source, output, kind="movie", season=None, episode=None, air_date=None):
         return type("Args", (), {
             "input": str(source), "output_dir": str(output), "kind": kind,
             "title": "Inception" if kind == "movie" else "Example Series",
             "year": 2010 if kind == "movie" else 2024, "language": "fr-FR", "no_tmdb": True,
             "season": season, "episode": episode, "episode_title": "Pilot", "subtitle_language": "fr",
+            "air_date": air_date,
         })()
 
     @staticmethod
@@ -536,6 +541,37 @@ class VideoCommandTests(unittest.TestCase):
             assert_schema_record(self, episode_metadata)
             assert_schema_record(self, series_metadata)
 
+    def test_tv_air_date_is_written_for_an_episode_and_invalid_dates_are_rejected_before_conversion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "episode-source.mkv"
+            source.write_bytes(b"synthetic video fixture; no media decoding")
+            output = root / "selected-output"
+            args = self._args(source, output, "tv", 1, 2, air_date="2024-02-29")
+            with contextlib.ExitStack() as stack:
+                for patcher in self._patch_pipeline():
+                    stack.enter_context(patcher)
+                ingest_media.video_command(args)
+            episode = output / "Series" / "Example Series (2024)" / "Saison 01" / "S01E02 - Pilot" / "metadata.json"
+            episode_metadata = json.loads(episode.read_text(encoding="utf-8"))
+            self.assertEqual("2024-02-29", episode_metadata["airDate"])
+            assert_schema_record(self, episode_metadata)
+
+        for kind, air_date in (("tv", "2023-02-29"), ("movie", "2024-02-29")):
+            with self.subTest(kind=kind, air_date=air_date), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "source.mkv"
+                source.write_bytes(b"synthetic video fixture; no media decoding")
+                output = root / "output"
+                with contextlib.ExitStack() as stack:
+                    pipeline_mocks = [stack.enter_context(patcher) for patcher in self._patch_pipeline()]
+                    with self.assertRaises(ingest_media.IngestError):
+                        ingest_media.video_command(self._args(source, output, kind, 1, 2, air_date=air_date))
+                    for pipeline_mock in pipeline_mocks:
+                        pipeline_mock.assert_not_called()
+                self.assertEqual(b"synthetic video fixture; no media decoding", source.read_bytes())
+                self.assertFalse(output.exists(), "invalid air dates are rejected before creating library output")
+
     def test_existing_movie_destination_refuses_to_overwrite_before_conversion(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -577,6 +613,8 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual({"schemaVersion", "type", "title"}, set(schema["required"]))
         self.assertEqual({"movie", "series", "episode", "music", "audiobook", "comic"}, set(schema["properties"]["type"]["enum"]))
         self.assertIn("comicFile", schema["properties"])
+        self.assertEqual({"type": "string", "format": "date", "pattern": r"^\d{4}-\d{2}-\d{2}$"}, schema["properties"]["releaseDate"])
+        self.assertEqual({"type": "string", "format": "date", "pattern": r"^\d{4}-\d{2}-\d{2}$"}, schema["properties"]["airDate"])
         self.assertIn("relativeFile", schema["$defs"])
         self.assertIn("source", schema["properties"])
 
