@@ -47,11 +47,63 @@ def has_systemd_user_manager() -> bool:
     return result.returncode == 0
 
 
-HAS_SYSTEMD_USER_MANAGER = has_systemd_user_manager()
-
-
 def default_ingest_limits() -> dict[str, int]:
     return {key: spec[0] for key, spec in ingest_media.MEDIA_LIMIT_SPECS.items()}
+
+
+def require_systemd_user_manager(test_case: unittest.TestCase) -> None:
+    """Skip only a real systemd integration test when its host prerequisites are absent."""
+    if not has_systemd_user_manager():
+        test_case.skipTest("requires Linux systemd user cgroups")
+
+
+class ModuleImportIsolationTests(unittest.TestCase):
+    def test_import_does_not_probe_systemd_or_start_process(self):
+        script = r"""
+import pathlib
+import shutil
+import subprocess
+import sys
+
+process_invocations = []
+cgroup_probes = []
+sys.platform = "linux"
+original_which = shutil.which
+def fake_which(command, *args, **kwargs):
+    if command in {"systemd-run", "systemctl"}:
+        return f"/mock/{command}"
+    return original_which(command, *args, **kwargs)
+shutil.which = fake_which
+def reject_process(*args, **kwargs):
+    process_invocations.append(args[0] if args else None)
+    raise AssertionError("system process invocation during module import")
+subprocess.run = reject_process
+subprocess.Popen = reject_process
+
+original_is_file = pathlib.Path.is_file
+def reject_cgroup_probe(path):
+    if str(path) == "/sys/fs/cgroup/cgroup.controllers":
+        cgroup_probes.append(str(path))
+        return True
+    return original_is_file(path)
+pathlib.Path.is_file = reject_cgroup_probe
+
+import test_media_resource_caps
+print(f"IMPORT_OK_WITHOUT_SYSTEM_PROBE process_invocations={len(process_invocations)} cgroup_probes={len(cgroup_probes)}")
+"""
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=PROJECT_ROOT / "tests" / "phase5",
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual(
+            "IMPORT_OK_WITHOUT_SYSTEM_PROBE process_invocations=0 cgroup_probes=0\n",
+            completed.stdout,
+        )
 
 
 class CgroupLimitTests(unittest.TestCase):
@@ -76,9 +128,10 @@ class CgroupLimitTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             limited_process.verify_limits(1610612736, 1)
 
-    @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER and shutil.which("ffmpeg"),
-                         "requires Linux systemd user cgroups and local FFmpeg")
     def test_actual_child_cgroup_limits_and_synthetic_ffmpeg_rss(self):
+        require_systemd_user_manager(self)
+        if not shutil.which("ffmpeg"):
+            self.skipTest("requires local FFmpeg")
         time_binary = shutil.which("/usr/bin/time")
         if not time_binary:
             self.skipTest("/usr/bin/time is unavailable for peak RSS measurement")
@@ -124,9 +177,8 @@ class CgroupLimitTests(unittest.TestCase):
         self.assertLessEqual(cpu_percent, 110)
         print(f"Synthetic FFmpeg: peak RSS {peak_rss_kib} KiB; CPU {cpu_percent}%; cgroup memory.max {cgroup_limits['memory']}; cpu.max {cgroup_limits['cpu']}.")
 
-    @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER,
-                         "requires Linux systemd user cgroups")
     def test_actual_cgroup_memory_max_stops_an_oversized_synthetic_child(self):
+        require_systemd_user_manager(self)
         script = "data=bytearray(512*1024*1024); [data.__setitem__(i,1) for i in range(0,len(data),4096)]"
         with self.assertRaisesRegex(ingest_media.IngestError, "cgroup memory ceiling"):
             ingest_media.run_program(
@@ -201,8 +253,8 @@ class HostMemoryGateTests(unittest.TestCase):
                 systemd_run.assert_not_called()
                 systemd_run_process.assert_not_called()
 
-    @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER, "requires Linux systemd user cgroups")
     def test_runtime_headroom_drop_kills_and_confirms_scope_inactive(self):
+        require_systemd_user_manager(self)
         cap = 256 * 1024**2
         reserve = 512 * 1024**2
         headroom = cap + reserve
