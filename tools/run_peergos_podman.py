@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Start the pinned Peergos image with explicit rootless Podman cgroup limits.
+
+S3 credentials are read only by build_peergos_config.py and written to the
+private mounted config file. This module never places them in argv, env, logs,
+or Podman inspect metadata.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import re
+import shlex
+import socket
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Callable, Mapping, Sequence
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
+CONTAINER_NAME = "guuu-peergos-test"
+CGROUP_FILES = ("memory.max", "memory.swap.max", "cpu.max")
+SAFE_PROCESS_ENV = (
+    "PATH", "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS", "TMPDIR", "LANG", "LC_ALL",
+)
+SIZE_RE = re.compile(r"^(\d+)([bBkKmMgGtT]?)$")
+HOST_RE = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\d{1,3}(?:\.\d{1,3}){3})$")
+IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$")
+
+
+class RunnerError(ValueError):
+    """Safe-to-print operator error that never includes .env values."""
+
+
+def _load_builder():
+    path = PROJECT_ROOT / "tools" / "build_peergos_config.py"
+    spec = importlib.util.spec_from_file_location("build_peergos_config", path)
+    if spec is None or spec.loader is None:
+        raise RunnerError("The secure Peergos config builder is unavailable.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def parse_size(value: str) -> int:
+    """Parse a Podman byte quantity using binary k/m/g/t suffixes."""
+    match = SIZE_RE.fullmatch(value)
+    if not match:
+        raise RunnerError("A memory limit has an unsupported format.")
+    number = int(match.group(1))
+    suffix = match.group(2).lower()
+    exponent = {"": 0, "b": 0, "k": 1, "m": 2, "g": 3, "t": 4}[suffix]
+    result = number * (1024**exponent)
+    if result <= 0:
+        raise RunnerError("Memory limits must be positive.")
+    return result
+
+
+def _required(values: Mapping[str, str], key: str, default: str | None = None) -> str:
+    value = values.get(key, default)
+    if value is None or value == "":
+        raise RunnerError(f"Missing required non-secret setting: {key}.")
+    if value != value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise RunnerError(f"Invalid non-secret setting: {key}.")
+    return value
+
+
+def _port(values: Mapping[str, str], key: str, default: str) -> int:
+    raw = _required(values, key, default)
+    if not raw.isdecimal() or not 1 <= int(raw) <= 65535:
+        raise RunnerError(f"Invalid port setting: {key}.")
+    return int(raw)
+
+
+def _bool(values: Mapping[str, str], key: str, default: str) -> str:
+    result = _required(values, key, default).lower()
+    if result not in {"true", "false"}:
+        raise RunnerError(f"Invalid boolean setting: {key}.")
+    return result
+
+
+def _safe_java_options(value: str) -> str:
+    try:
+        options = shlex.split(value, posix=True)
+    except ValueError:
+        raise RunnerError("JAVA_TOOL_OPTIONS has unsupported syntax.") from None
+    allowed = re.compile(r"^(?:-Xms\d+[kKmMgG]?|-Xmx\d+[kKmMgG]?|-XX:ActiveProcessorCount=\d+)$")
+    if not options or any(not allowed.fullmatch(option) for option in options):
+        raise RunnerError("JAVA_TOOL_OPTIONS must contain only bounded heap and processor options.")
+    return " ".join(options)
+
+
+def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]:
+    """Construct an argv allowlist. S3 settings are intentionally not read here."""
+    image = _required(values, "PEERGOS_IMAGE")
+    if not IMAGE_RE.fullmatch(image) or not ("@sha256:" in image or ":" in image.rsplit("/", 1)[-1]):
+        raise RunnerError("PEERGOS_IMAGE must be an explicitly tagged or digest-pinned image.")
+    domain = _required(values, "PEERGOS_DOMAIN")
+    if not HOST_RE.fullmatch(domain):
+        raise RunnerError("PEERGOS_DOMAIN must be a hostname without a scheme.")
+
+    ram = parse_size(_required(values, "PEERGOS_MEMORY_LIMIT"))
+    total = parse_size(_required(values, "PEERGOS_MEMORY_SWAP_LIMIT"))
+    if total < ram:
+        raise RunnerError("PEERGOS_MEMORY_SWAP_LIMIT must be at least PEERGOS_MEMORY_LIMIT.")
+    cpu = _required(values, "PEERGOS_CPU_LIMIT")
+    try:
+        cpus = float(cpu)
+    except ValueError:
+        raise RunnerError("PEERGOS_CPU_LIMIT must be a positive number.") from None
+    if not (0 < cpus <= 64):
+        raise RunnerError("PEERGOS_CPU_LIMIT must be between 0 and 64.")
+
+    data_path = Path(values.get("PEERGOS_DATA_DIR", "./peergos-data"))
+    if not data_path.is_absolute():
+        data_path = PROJECT_ROOT / data_path
+    data_path = data_path.resolve(strict=False)
+    if ":" in str(data_path):
+        raise RunnerError("PEERGOS_DATA_DIR cannot contain a colon for a Podman volume.")
+    if not config_path.is_file() or config_path.is_symlink():
+        raise RunnerError("The generated Peergos config is missing or unsafe.")
+    config_stat = config_path.stat()
+    if stat.S_IMODE(config_stat.st_mode) != 0o600 or config_stat.st_uid != os.getuid():
+        raise RunnerError("The generated Peergos config must be owned by this user with mode 0600.")
+    if config_path.parent.resolve() != data_path:
+        raise RunnerError("The generated config is outside PEERGOS_DATA_DIR.")
+
+    web_host = _required(values, "PEERGOS_WEB_PUBLISHED_HOST", "10.8.0.4")
+    if not HOST_RE.fullmatch(web_host):
+        raise RunnerError("PEERGOS_WEB_PUBLISHED_HOST must be an IP address or hostname.")
+    web_port = _port(values, "PEERGOS_WEB_PUBLISHED_PORT", "8888")
+    p2p_host = _required(values, "PUBLIC_BIND_HOST", "0.0.0.0")
+    if not HOST_RE.fullmatch(p2p_host):
+        raise RunnerError("PUBLIC_BIND_HOST must be an IP address or hostname.")
+    p2p_port = _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001")
+    java_options = _safe_java_options(_required(values, "JAVA_TOOL_OPTIONS"))
+    max_users = _required(values, "PEERGOS_MAX_USERS", "5")
+    quota = _required(values, "PEERGOS_DEFAULT_QUOTA", "2199023255552")
+    if not max_users.isdecimal() or int(max_users) < 1 or not quota.isdecimal() or int(quota) < 1:
+        raise RunnerError("Peergos account defaults must be positive integers.")
+
+    return [
+        "podman", "run", "--detach", "--pull=never", "--name", CONTAINER_NAME,
+        "--memory", _required(values, "PEERGOS_MEMORY_LIMIT"),
+        "--memory-swap", _required(values, "PEERGOS_MEMORY_SWAP_LIMIT"),
+        "--cpus", cpu,
+        "--env", "PEERGOS_PATH=/opt/peergos/data",
+        "--env", f"JAVA_TOOL_OPTIONS={java_options}",
+        "--volume", f"{data_path}:/opt/peergos/data:rw",
+        "--publish", f"{web_host}:{web_port}:8000/tcp",
+        "--publish", f"{p2p_host}:{p2p_port}:4001/tcp",
+        "--publish", f"{p2p_host}:{p2p_port}:4001/udp",
+        image,
+        "daemon", "-listen-host", "0.0.0.0", "-port", "8000",
+        "-public-domain", domain, "-public-server", "true", "-use-s3", "true",
+        "-authed-s3-reads", _bool(values, "PEERGOS_AUTHED_S3_READS", "true"),
+        "-direct-s3-writes", _bool(values, "PEERGOS_DIRECT_S3_WRITES", "true"),
+        "-max-users", max_users, "-default-quota", quota,
+    ]
+
+
+def verify_cgroup_limits(
+    container_name: str,
+    memory_limit: int,
+    swap_total: int,
+    cpu_limit: float,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    process_env: Mapping[str, str] | None = None,
+) -> bool:
+    """Read and compare the effective v2 cgroup controls from inside the container."""
+    result = command_runner(
+        ["podman", "exec", container_name, "cat", *(f"/sys/fs/cgroup/{name}" for name in CGROUP_FILES)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+        env=dict(process_env) if process_env is not None else _safe_process_environment(),
+    )
+    if result.returncode != 0:
+        raise RunnerError("Could not read the Peergos cgroup limits; the container will be stopped.")
+    lines = result.stdout.splitlines()
+    if len(lines) != 3:
+        raise RunnerError("The Peergos cgroup response is incomplete; the container will be stopped.")
+    try:
+        actual_memory = int(lines[0])
+        actual_swap = int(lines[1])
+        quota_text, period_text = lines[2].split()
+        actual_cpus = int(quota_text) / int(period_text) if quota_text != "max" else float("inf")
+    except (ValueError, ZeroDivisionError):
+        raise RunnerError("The Peergos cgroup values are invalid; the container will be stopped.") from None
+    expected_swap = swap_total - memory_limit
+    if actual_memory != memory_limit or actual_swap != expected_swap or abs(actual_cpus - cpu_limit) > 0.001:
+        raise RunnerError("Effective Peergos cgroup limits do not match configuration; the container will be stopped.")
+    return True
+
+
+def verify_image_cgroup_limits(
+    image: str,
+    memory: str,
+    memory_swap: str,
+    cpus: str,
+    memory_limit: int,
+    swap_total: int,
+    cpu_limit: float,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    process_env: Mapping[str, str] | None = None,
+) -> bool:
+    """Probe the pinned image with no network/config before starting Peergos."""
+    result = command_runner(
+        [
+            "podman", "run", "--rm", "--pull=never", "--network", "none",
+            "--memory", memory, "--memory-swap", memory_swap, "--cpus", cpus,
+            "--entrypoint", "cat", image,
+            *(f"/sys/fs/cgroup/{name}" for name in CGROUP_FILES),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+        env=dict(process_env) if process_env is not None else _safe_process_environment(),
+    )
+    if result.returncode != 0:
+        raise RunnerError("The isolated image cgroup probe failed; Peergos will not be started.")
+    lines = result.stdout.splitlines()
+    if len(lines) != 3:
+        raise RunnerError("The isolated image cgroup probe returned incomplete values; Peergos will not be started.")
+    try:
+        actual_memory = int(lines[0])
+        actual_swap = int(lines[1])
+        quota_text, period_text = lines[2].split()
+        actual_cpus = int(quota_text) / int(period_text) if quota_text != "max" else float("inf")
+    except (ValueError, ZeroDivisionError):
+        raise RunnerError("The isolated image cgroup probe returned invalid values; Peergos will not be started.") from None
+    if (
+        actual_memory != memory_limit
+        or actual_swap != swap_total - memory_limit
+        or abs(actual_cpus - cpu_limit) > 0.001
+    ):
+        raise RunnerError("The isolated image does not enforce the requested cgroup limits; Peergos will not be started.")
+    return True
+
+
+def config_path_for(values: Mapping[str, str]) -> Path:
+    data_dir = Path(values.get("PEERGOS_DATA_DIR", "./peergos-data"))
+    if not data_dir.is_absolute():
+        data_dir = PROJECT_ROOT / data_dir
+    return data_dir.resolve(strict=False) / "config"
+
+
+def validate_existing_config(values: Mapping[str, str], config_path: Path, builder) -> bool:
+    """Check existing private config is current without writing or printing it."""
+    if config_path.is_symlink() or not config_path.is_file():
+        raise RunnerError("A private Peergos config must already exist for dry-run.")
+    info = config_path.stat()
+    if stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
+        raise RunnerError("The existing Peergos config must be owned by this user with mode 0600.")
+    try:
+        current = config_path.read_text(encoding="utf-8")
+        expected = builder.render_config(values, existing=current)
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise RunnerError("The existing Peergos config cannot be safely validated.") from None
+    if expected != current:
+        raise RunnerError("The existing Peergos config does not match the selected .env.")
+    return True
+
+
+def ensure_config(values: Mapping[str, str], builder, env_file: Path) -> Path:
+    """Refuse insecure existing files, then atomically create/update mode 0600."""
+    config_path = config_path_for(values)
+    if config_path.exists() or config_path.is_symlink():
+        if config_path.is_symlink() or not config_path.is_file():
+            raise RunnerError("The existing Peergos config is not a regular file.")
+        info = config_path.stat()
+        if stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
+            raise RunnerError("The existing Peergos config must be owned by this user with mode 0600.")
+    try:
+        generated = builder.build(env_file=env_file)
+    except ValueError:
+        raise RunnerError("Peergos config generation failed safely.") from None
+    if generated != config_path:
+        raise RunnerError("The generated Peergos config path is inconsistent.")
+    return config_path
+
+
+def _read_meminfo(path: Path) -> int:
+    for row in path.read_text(encoding="ascii").splitlines():
+        if row.startswith("MemAvailable:"):
+            return int(row.split()[1]) * 1024
+    raise RunnerError("MemAvailable is unavailable; refusing to start Peergos.")
+
+
+def _read_swap_pages(path: Path) -> tuple[int, int]:
+    values = {}
+    for row in path.read_text(encoding="ascii").splitlines():
+        key, _, value = row.partition(" ")
+        if key in {"pswpin", "pswpout"}:
+            values[key] = int(value)
+    if set(values) != {"pswpin", "pswpout"}:
+        raise RunnerError("Swap activity counters are unavailable; refusing to start Peergos.")
+    return values["pswpin"], values["pswpout"]
+
+
+def check_resource_gate(
+    proc_root: Path = Path("/proc"),
+    sleeper: Callable[[float], None] = time.sleep,
+    samples: int = 5,
+    interval: float = 2.0,
+) -> None:
+    """Require 2 GiB available for ten seconds and zero swap traffic throughout."""
+    previous_swap = _read_swap_pages(proc_root / "vmstat")
+    for index in range(samples):
+        if _read_meminfo(proc_root / "meminfo") < 2 * 1024**3:
+            raise RunnerError("MemAvailable fell below 2 GiB; refusing to start Peergos.")
+        current_swap = _read_swap_pages(proc_root / "vmstat")
+        if current_swap != previous_swap:
+            raise RunnerError("Swap activity changed during preflight; refusing to start Peergos.")
+        previous_swap = current_swap
+        if index + 1 < samples:
+            sleeper(interval)
+
+
+def _check_host(command_runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
+    result = command_runner(
+        ["podman", "info", "--format", "{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+        env=_safe_process_environment(),
+    )
+    if result.returncode != 0 or result.stdout.strip() != "true v2":
+        raise RunnerError("A rootless Podman host with cgroups v2 is required.")
+
+
+def _assert_container_name_free(command_runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
+    result = command_runner(
+        ["podman", "container", "exists", CONTAINER_NAME],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+        env=_safe_process_environment(),
+    )
+    if result.returncode == 0:
+        raise RunnerError(f"A container named {CONTAINER_NAME} already exists; inspect it before proceeding.")
+    if result.returncode != 1:
+        raise RunnerError("Could not safely check the Peergos container name.")
+
+
+def _assert_ports_free(values: Mapping[str, str]) -> None:
+    bindings = (
+        (_required(values, "PEERGOS_WEB_PUBLISHED_HOST", "10.8.0.4"), _port(values, "PEERGOS_WEB_PUBLISHED_PORT", "8888"), socket.SOCK_STREAM),
+        (_required(values, "PUBLIC_BIND_HOST", "0.0.0.0"), _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"), socket.SOCK_STREAM),
+        (_required(values, "PUBLIC_BIND_HOST", "0.0.0.0"), _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"), socket.SOCK_DGRAM),
+    )
+    for host, port, socktype in bindings:
+        try:
+            address = socket.gethostbyname(host)
+            with socket.socket(socket.AF_INET, socktype) as probe:
+                probe.bind((address, port))
+        except OSError:
+            raise RunnerError("A required Peergos host port is unavailable; refusing to start.") from None
+
+
+def _stop_safely(command_runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
+    command_runner(
+        ["podman", "stop", "--time", "10", CONTAINER_NAME],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+        env=_safe_process_environment(),
+    )
+
+
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Safely run pinned Peergos with rootless Podman cgroup caps.")
+    parser.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE)
+    parser.add_argument("--dry-run", action="store_true", help="validate config and print only the non-secret argv")
+    return parser.parse_args(argv)
+
+
+def _safe_process_environment() -> dict[str, str]:
+    """Keep inherited secrets and remote Podman selectors out of engine env."""
+    result = {key: os.environ[key] for key in SAFE_PROCESS_ENV if key in os.environ}
+    result.setdefault("PATH", os.defpath)
+    return result
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    sleeper: Callable[[float], None] = time.sleep,
+    proc_root: Path = Path("/proc"),
+) -> int:
+    try:
+        args = _parse_args(argv)
+        builder = _load_builder()
+        values = builder.parse_env(args.env_file)
+        config_path = config_path_for(values)
+        if args.dry_run:
+            validate_existing_config(values, config_path, builder)
+            _check_host(command_runner)
+            command = build_run_command(values, config_path)
+            print(shlex.join(command))
+            return 0
+        else:
+            # Validate the cgroup quantities before any container is created.
+            ram_bytes = parse_size(_required(values, "PEERGOS_MEMORY_LIMIT"))
+            swap_total_bytes = parse_size(_required(values, "PEERGOS_MEMORY_SWAP_LIMIT"))
+            try:
+                cpu_limit = float(_required(values, "PEERGOS_CPU_LIMIT"))
+            except ValueError:
+                raise RunnerError("PEERGOS_CPU_LIMIT must be a positive number.") from None
+            if swap_total_bytes < ram_bytes:
+                raise RunnerError("PEERGOS_MEMORY_SWAP_LIMIT must be at least PEERGOS_MEMORY_LIMIT.")
+            if not (0 < cpu_limit <= 64):
+                raise RunnerError("PEERGOS_CPU_LIMIT must be between 0 and 64.")
+            _check_host(command_runner)
+            _assert_container_name_free(command_runner)
+            _assert_ports_free(values)
+            check_resource_gate(proc_root=proc_root, sleeper=sleeper)
+            # Test effective cgroups before creating/mounting the S3 config or
+            # starting the Peergos server; this ephemeral container has no
+            # network, env, config, or data volume.
+            verify_image_cgroup_limits(
+                _required(values, "PEERGOS_IMAGE"),
+                _required(values, "PEERGOS_MEMORY_LIMIT"),
+                _required(values, "PEERGOS_MEMORY_SWAP_LIMIT"),
+                _required(values, "PEERGOS_CPU_LIMIT"),
+                ram_bytes,
+                swap_total_bytes,
+                cpu_limit,
+                command_runner=command_runner,
+                process_env=_safe_process_environment(),
+            )
+            config_path = ensure_config(values, builder, args.env_file)
+        command = build_run_command(values, config_path)
+
+        started = command_runner(command, capture_output=True, text=True, check=False, timeout=60,
+                                 env=_safe_process_environment())
+        if started.returncode != 0:
+            print("Podman failed to start Peergos; command diagnostics suppressed for config safety.", file=sys.stderr)
+            return 3
+        try:
+            verify_cgroup_limits(
+                CONTAINER_NAME,
+                parse_size(values["PEERGOS_MEMORY_LIMIT"]),
+                parse_size(values["PEERGOS_MEMORY_SWAP_LIMIT"]),
+                float(values["PEERGOS_CPU_LIMIT"]),
+                command_runner=command_runner,
+                process_env=_safe_process_environment(),
+            )
+        except (RunnerError, OSError, subprocess.SubprocessError):
+            _stop_safely(command_runner)
+            raise
+        print("Peergos started with verified memory, swap, and CPU cgroup limits.")
+        print("The direct HTTP endpoint is available at the configured VPN host and web port; Caddy/TLS is not started by this runner.")
+        return 0
+    except (RunnerError, OSError, subprocess.SubprocessError) as error:
+        message = str(error) if isinstance(error, RunnerError) else "A local file or Podman operation failed safely."
+        print(message, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

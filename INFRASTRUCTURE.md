@@ -131,6 +131,63 @@ cette option en charge en rootless sur cgroups v1. Le poste indique cgroups v2
 avec le gestionnaire systemd, mais l’application effective de la limite n’a
 pas encore été vérifiée sur un conteneur Peergos réel.
 
+Pour un essai Peergos rootless, `tools/run_peergos_podman.py` utilise Podman
+directement; il ne lance ni Compose ni Caddy. Avant le démarrage du serveur, le
+lanceur utilise la même image épinglée avec `--pull=never --network none`,
+`--memory`, `--memory-swap`, `--cpus` et `--entrypoint cat` pour lire les trois
+fichiers cgroup. Cette sonde éphémère ne monte aucun volume, ne reçoit aucun
+environnement ni fichier de configuration et ne peut pas joindre S3. Si les
+valeurs `memory.max`, `memory.swap.max` et `cpu.max` ne correspondent pas aux
+plafonds demandés, le serveur Peergos n’est jamais lancé. Après son démarrage,
+le lanceur relit aussi les limites effectives du conteneur Peergos et l’arrête
+gracieusement si elles diffèrent.
+
+Le lanceur transmet à Peergos seulement l’image, le domaine, les options
+non secrètes, le chemin de données et les plafonds. Les paramètres S3 ne sont
+jamais passés en arguments ou variables d’environnement : ils sont générés dans
+`PEERGOS_DATA_DIR/config` en mode `0600` juste avant le serveur. Le mode normal
+refuse un fichier de config existant non régulier ou qui n’appartient pas à
+l’utilisateur en mode `0600`, un nom de conteneur ou port déjà pris, un hôte
+qui n’est pas rootless/cgroups v2, moins de 2 GiB disponibles ou une activité
+swap pendant le préflight.
+
+Générer d’abord le fichier privé (cette commande n’affiche pas son contenu),
+puis faire un `--dry-run` strictement en lecture seule. Celui-ci exige une
+config existante en mode `0600` qui correspond au `.env`, ne vérifie pas la
+disponibilité du port HTTP de test et n’écrit aucun fichier ou conteneur :
+
+```sh
+python3 -B tools/build_peergos_config.py
+python3 -B tools/run_peergos_podman.py --dry-run
+```
+
+Lors d’une fenêtre de test, arrêter explicitement le processus de prévisualisation
+UI qui écoute sur `10.8.0.4:8888`; garder l’API preview sur `10.8.0.4:3333`.
+Le lanceur refuse une collision et ne stoppe ni ne redémarre automatiquement
+aucun listener. Une fois le test terminé, arrêter Peergos puis restaurer le
+serveur de prévisualisation UI sur `10.8.0.4:8888`. Le démarrage de l’instance
+de test, nommée `guuu-peergos-test`, se fait avec :
+
+```sh
+python3 -B tools/run_peergos_podman.py
+```
+
+L’arrêt gracieux est `podman stop --time 10 guuu-peergos-test`. L’HTTP Peergos
+est lié temporairement à `10.8.0.4:8888`, ce qui expose l’interface via le
+chemin VPN configuré pour `guuu.fr`; les ports P2P restent liés à
+`PUBLIC_BIND_HOST:PEERGOS_P2P_PUBLISHED_PORT` en TCP et UDP (défaut
+`0.0.0.0:4001`). Le runner ne configure pas Caddy, TLS ou DNS. `api.guuu.fr`
+reste l’API preview sur `10.8.0.4:3333`; le test de la queue réelle nécessite
+que l’application installée dans Peergos utilise son API same-origin réelle,
+sans passer par le mock preview. Ne pas effacer les objets S3 partiels en cas
+d’arrêt.
+
+Le support de `memswap_limit` par Docker Compose décrit ci-dessus ne garantit
+pas le même comportement avec `podman-compose` 1.6.0 : cette version ignore ce
+champ. Utiliser le lanceur Podman direct ci-dessus pour cet essai, puis vérifier
+les trois fichiers cgroup effectifs avant tout transfert média. Aucun objet
+S3 partiel ne doit être effacé en cas d’arrêt.
+
 Avant tout upload de média volumineux, vérifier depuis le conteneur les limites
 cgroup v2 attendues (`memory.max=1610612736` et
 `memory.swap.max=536870912` avec les valeurs par défaut) :
