@@ -48,13 +48,14 @@ reprise avant un essai réel.
 `.env.example` propose désormais `MEDIA_FFMPEG_CPU_QUOTA_PERCENT=30` et
 `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT=30`. Le générateur utilise 30 % comme défaut
 et borne la configuration publique à 30 %, y compris pour les valeurs
-historiques acceptées. Avant ce rapport, l’orchestrateur a appliqué un patch
-à sortie supprimée aux seules clés `MEDIA_FFMPEG_CPU_QUOTA_PERCENT` et
-`MEDIA_UPLOAD_DUTY_CYCLE_PERCENT`; leurs valeurs et le reste du fichier n’ont
-pas été affichés ici. Ce worker n’a pas ouvert ni modifié la copie `.env`; elle
-reste non suivie et en mode 0600. Si la configuration native dépasse le
-nouveau hard cap, le CLI doit la rejeter
-fail-closed; aucune autre entrée de configuration n’a été exposée ou modifiée.
+historiques acceptées. En amont de ce rapport, l’orchestrateur a lu le contenu
+du `.env` en mémoire pour préserver les autres paramètres, puis appliqué un
+patch ciblé sans sortie aux deux seules clés CPU
+`MEDIA_FFMPEG_CPU_QUOTA_PERCENT` et `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT`. Ces deux
+clés ont été modifiées; le fichier reste en mode 0600. Aucun autre contenu ni
+secret n’a été affiché ou modifié. Ce worker n’a pas ouvert le fichier `.env`.
+Si la configuration native dépasse le nouveau hard cap, le CLI doit la rejeter
+fail-closed.
 Le plafond serveur Peergos (`PEERGOS_CPU_LIMIT=2.0` dans `.env.example`) et le
 Compose restent inchangés; il est indépendant du quota du processus FFmpeg.
 Le contrôleur navigateur ne mesure que le retard indirect de sa boucle
@@ -63,7 +64,7 @@ Le contrôleur navigateur ne mesure que le retard indirect de sa boucle
 Ce rapport couvre l’audit d’architecture et les changements de configuration
 et de documentation dans `worker_db`. Les tests automatisés sont à effectuer
 par `worker_tests`; aucun test n’a été lancé par ce worker. BrowserOS, Chrome,
-service, réseau, `.env`, secrets, média, conversion, API réelle, bucket et
-cgroup réel n’ont pas été consultés ou démarrés. Ce worker n’a pas ouvert la
-copie `.env`; le patch local ciblé décrit ci-dessus a été fait en amont et
-aucun contenu supplémentaire de cette copie n’a été affiché.
+service, réseau, secret, média, conversion, API réelle, bucket et cgroup réel
+n’ont pas été consultés ou démarrés par ce worker. Le patch `.env` ciblé décrit
+ci-dessus a été fait en amont; aucun autre contenu de cette copie n’a été
+affiché ou modifié.
