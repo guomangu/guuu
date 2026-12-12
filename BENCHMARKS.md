@@ -170,3 +170,26 @@ L'aperçu du Wiki construit bien ses nœuds avec `textContent` et laisse le HTML
 | Étendre l'aperçu Wiki avec un sous-ensemble Markdown courant, sûr et borné, sans CDN ni HTML brut | 5 | 8 | 4 | 10 | Retenue; prochain score du backlog après les chapitres M4B |
 
 Approche : conserver titres, listes à puces, citations et HTML brut visible; ajouter listes ordonnées, emphase, code inline, blocs de code clôturés et liens HTTP(S) validés. Limiter le nombre de caractères transformés par événement de saisie, signaler si l'aperçu est tronqué et laisser le texte source intégral dans l'éditeur. Couvrir les charges XSS, liens `javascript:`/`data:`, listes mal formées et clôtures de code manquantes avec des fixtures. Aucun parseur général ni contenu externe n'est chargé.
+
+## Cycle 22 — Fraîcheur des preuves et état du service Peergos
+
+### Audit interne
+
+Le résumé de `FUNCTIONAL_STATUS.md` plaçait au premier plan des comptes de tests du Cycle 19 et la disponibilité de huit routes du preview mock. Ces résultats restaient valides pour leurs exécutions, mais pouvaient être lus comme l'état actuel de `guuu.fr`. La revue actuelle montre que le domaine dessert Peergos sur le port 8888 et présente son écran de connexion; elle ne donne pas accès aux interfaces des apps dans une session non authentifiée. Le serveur preview statique et le runtime Peergos partagent le port et ne doivent pas être lancés simultanément.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| Rapports QA Cycle 19 à 21 et matrice fonctionnelle | Documents internes; aucune licence de code ou réutilisation logicielle en jeu. | Afficher pour chaque suite son compte le plus récent connu et son cycle de provenance; conserver les anciens résultats comme historique. |
+| État de `https://guuu.fr/` et configuration documentée dans `.env.example` / `INFRASTRUCTURE.md` | Observation de service et configuration du dépôt; aucun contenu utilisateur, secret ou compte Peergos utilisé. | Distinguer « l'hôte Peergos répond sur 8888 » de « l'interface d'une app a été parcourue avec une session ». |
+
+Aucun benchmark externe de fonctionnalité ni code externe n'est pertinent pour cette correction de traçabilité documentaire; le besoin est d'aligner les affirmations avec les preuves internes et l'observation runtime autorisée.
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Dater la matrice, distinguer les derniers comptes par suite, et clarifier la disponibilité de Peergos versus les routes d'apps non authentifiées | 6 | 10 | 2 | 30 | Retenue |
+
+Approche : conserver la réussite du preview mock 8/8 comme résultat historique, ajouter un snapshot d'exploitation daté, documenter la contrainte de port partagé sans interrompre Peergos, et garder les parcours UI authentifiés ainsi que l'upload/stream réel en attente. Aucun code ni changement de service n'est repris ou réalisé.
