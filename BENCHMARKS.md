@@ -371,3 +371,30 @@ n'ajoute aucune dépendance et ne reprend aucun code Python externe.
 | Différer la sonde systemd hors de l’import, protéger l’absence de processus à l’import et valider la liste synthétique depuis un export propre | 8 | 10 | 3 | 26,7 | Retenue |
 
 L’audit cible uniquement l’isolation des tests et leur reproductibilité. Les références servent à comparer les pratiques de remplacement de dépendances; aucun code Python externe, exécutable ou paquet n’est repris ou ajouté.
+
+## Cycle 31 — Tests hermétiques du lanceur Podman
+
+### Audit interne et comparaison
+
+La suite `tests/phase5/test_run_peergos_podman.py` avait été exclue au Cycle 28
+par prudence, car elle couvre les ports, Podman et les contrôles cgroup du runner.
+L'audit du code de test distingue les appels réels de leurs frontières injectées :
+`command_runner` simule Podman, `ss` et `cat`; les résolveurs de ports sont mockés;
+les contrôles de resource gate utilisent un `proc_root` temporaire, un sleeper
+injecté et `os.sysconf` patché. Les `.env.synthetic` sont créés sous
+`TemporaryDirectory`.
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [Documentation officielle Python — `unittest.mock`](https://docs.python.org/3/library/unittest.mock.html) et [licence Python](https://docs.python.org/3/license.html) | La documentation décrit `Mock`, `patch` et les frontières substituables; la distribution Python publiée par la PSF est sous Python Software Foundation License Version 2. Aucun code n'est repris. | Garder les processus, lectures `ss`/Podman et vérifications de ports derrière des dépendances injectées, puis exécuter la suite sous des gardes qui échouent si un vrai processus ou socket est demandé. |
+| `tests/phase5/test_run_peergos_podman.py` et `tools/run_peergos_podman.py` | Code interne; aucune dépendance ajoutée. | Comparer les tests hermétiques dans un export Git vierge et le worktree principal; exclure explicitement toute exécution de runtime réel si un chemin n'est pas mocké. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Auditer puis exécuter sous gardes la suite synthétique du runner Podman dans un export vierge et sur `main` | 7 | 10 | 3 | 23,3 | Retenue |
+
+Les sources Python servent à comparer les mécanismes de remplacement et de
+contrôle des dépendances, sans reprise de code. Aucun Podman, `ss`, systemd,
+socket réseau ou cgroup réel n'est nécessaire pour les tests hermétiques.
