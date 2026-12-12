@@ -1075,7 +1075,7 @@ class PublicMediaConfigTests(unittest.TestCase):
                 "clipInputMaxBytes: 33554432",
                 "clipOutputMaxBytes: 67108864",
                 "clipTimeoutSeconds: 300",
-                "uploadChunkBytes: 5242880",
+                "uploadChunkBytes: 1048576",
                 "uploadDutyCyclePercent: 30",
                 "uploadMaxFiles: 1000",
                 "uploadMaxBytes: 2199023255552",
@@ -1117,7 +1117,7 @@ class PublicMediaConfigTests(unittest.TestCase):
         self.assertEqual(32 * 1024**2, values["MEDIA_CLIP_INPUT_MAX_BYTES"])
         self.assertEqual(64 * 1024**2, values["MEDIA_CLIP_OUTPUT_MAX_BYTES"])
         self.assertEqual(300, values["MEDIA_CLIP_TIMEOUT_SECONDS"])
-        self.assertEqual(5 * 1024**2, values["MEDIA_UPLOAD_CHUNK_BYTES"])
+        self.assertEqual(1024 * 1024, values["MEDIA_UPLOAD_CHUNK_BYTES"])
         self.assertEqual(30, values["MEDIA_UPLOAD_DUTY_CYCLE_PERCENT"])
         self.assertEqual(1000, values["MEDIA_UPLOAD_MAX_FILES"])
         self.assertEqual(2 * 1024**4, values["MEDIA_UPLOAD_MAX_BYTES"])

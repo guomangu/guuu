@@ -53,7 +53,7 @@ class PublicMediaConfigBuilderTests(unittest.TestCase):
         example = ENV_EXAMPLE.read_text(encoding="utf-8")
         cases = (
             ("MEDIA_UPLOAD_CHUNK_BYTES", str(5 * 1024 * 1024 + 1)),
-            ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "31"),
+            ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "51"),
             ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "75"),
             ("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT", "0"),
         )
@@ -70,6 +70,28 @@ class PublicMediaConfigBuilderTests(unittest.TestCase):
                 synthetic_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
                 with self.assertRaises(builder.ConfigError):
                     builder.load_public_limits(env_path=synthetic_env)
+
+    def test_legacy_duty_above_public_target_is_clamped_in_generated_config(self):
+        builder = load_builder()
+        lines = ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
+        replaced = 0
+        for index, line in enumerate(lines):
+            if line.startswith("MEDIA_UPLOAD_DUTY_CYCLE_PERCENT="):
+                lines[index] = "MEDIA_UPLOAD_DUTY_CYCLE_PERCENT=31"
+                replaced += 1
+        self.assertEqual(1, replaced, ".env.example must contain exactly one duty cycle setting")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            synthetic_env = root / ".env.synthetic"
+            synthetic_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            output = root / "media-limits.generated.js"
+            builder.build(env_path=synthetic_env, outputs=(output,))
+            values = builder.load_public_limits(env_path=synthetic_env)
+            generated = output.read_text(encoding="utf-8")
+
+        self.assertEqual(30, values["MEDIA_UPLOAD_DUTY_CYCLE_PERCENT"])
+        self.assertIn("uploadDutyCyclePercent: 30", generated)
 
     def test_legacy_config_defaults_duty_and_clamps_published_chunk(self):
         builder = load_builder()
