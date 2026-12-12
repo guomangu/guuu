@@ -16,10 +16,22 @@ The music checks cover multi-invocation append, explicit and filename-derived tr
 
 ## Main worktree validation
 
-Not run by this worker. The mini-orchestrator must run and record the full acceptance commands on `main` after merging the test branch. Keep those results distinct from the focused worker checks above.
+The mini-orchestrator ran these checks on `main` after integrating the test branch (main at `863246b`):
 
-The full Media Center Phase 3 suite has a generated-file precondition: `peergos-mediacenter/assets/js/media-limits.generated.js` is ignored and is produced by `python3 tools/build_public_media_config.py` from the root project directory. That command requires the local `.env` to contain all allow-listed public integer settings. This worker did not read `.env` or create the generated file. Run the documented generator in an appropriately configured local checkout before the full suite, and do not commit its outputs.
+| Check | Command | Result |
+| --- | --- | --- |
+| Phase 5 ingestion | `python3 -m unittest discover -s tests/phase5 -p test_ingest_media.py -v` | PASS, 48 tests |
+| Media Center Phase 3 | `node --test peergos-mediacenter/tests/phase3.test.cjs` | PASS, 34 tests (30 top-level and 4 subtests) |
+| Phase 4 | `node --test peergos-phase4-tests/*.test.cjs` | PASS, 112 tests |
+| JavaScript syntax | `node --check` on scanner, app, and test files | PASS |
+| Python syntax | `python3 -m py_compile` on the ingestion script and tests | PASS |
+| Schema parsing | JSON parse of `ingest-metadata.schema.json` | PASS |
+| Integrated diff | `git diff --check 1aced20..HEAD` | PASS |
+
+The mini-orchestrator confirms that the main-worktree checks used no user media.
+
+The ignored `peergos-mediacenter/assets/js/media-limits.generated.js` already existed in the main worktree; the mini-orchestrator did not run its generator for these checks. If it is absent in a future checkout, `python3 tools/build_public_media_config.py` from the project root deterministically generates it (and the corresponding Clip Studio config) using the explicitly allow-listed public integer settings in root `.env`. Do not commit the generated files.
 
 ## BrowserOS Neo
 
-The coordinated read-only check visited only `https://guuu.fr/` in one tab. The root page showed the Peergos connection screen. No form fields were touched, and no additional route, API, domain, account, storage, or media was accessed. The authenticated Media Center journey is **NON EXÉCUTÉ** because the root page did not expose the authenticated application without signing in.
+The mini-orchestrator reused one existing user tab and visited only `https://guuu.fr/`. A read-only snapshot showed the Peergos connection screen with a prefilled form. No field value was recorded; no field or action was touched. No additional route, API, domain, account, storage, or media was accessed. The authenticated Media Center journey is **NON EXÉCUTÉ** because the page did not expose the authenticated application without signing in.
