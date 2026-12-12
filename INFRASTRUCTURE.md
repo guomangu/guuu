@@ -225,21 +225,44 @@ l’hôte.
 
 ## Limites des outils média
 
-Les variables `MEDIA_FFMPEG_THREADS`, `MEDIA_FFMPEG_TIMEOUT_SECONDS`,
-`MEDIA_MAX_INPUT_BYTES` et `MEDIA_MAX_OUTPUT_BYTES` bornent le traitement
-local par FFmpeg. Les valeurs d’exemple utilisent deux threads, deux heures
-par défaut (quatre heures au maximum accepté par l’outil), 20 Gio par entrée
-et 30 Gio par sortie. Le traitement ne charge pas volontairement l’entrée
-complète en mémoire; les limites de taille protègent aussi le temps de calcul
-et l’espace de travail. Un dépassement arrête le travail et supprime la sortie
-temporaire, sans modifier la source.
+Les variables `MEDIA_FFMPEG_THREADS`, `MEDIA_FFMPEG_CPU_QUOTA_PERCENT`,
+`MEDIA_FFMPEG_TIMEOUT_SECONDS`, `MEDIA_MAX_INPUT_BYTES` et
+`MEDIA_MAX_OUTPUT_BYTES` bornent le traitement local par FFmpeg. L’exemple
+utilise un thread FFmpeg, mais son quota cgroup est indépendant :
+`MEDIA_FFMPEG_CPU_QUOTA_PERCENT=50` limite chaque tâche lancée par l’outil à
+50 % d’un cœur logique; la plage acceptée est de 1 à 50 %. Le vérificateur
+contrôle le quota effectif du cgroup avant l’exécution. Ce paramètre ne change
+pas le nombre de threads et ne plafonne pas le conteneur Peergos ni les autres
+processus. Le délai par défaut est de deux heures (quatre heures au maximum
+accepté par l’outil), avec 20 Gio par entrée et 30 Gio par sortie. Le
+traitement ne charge pas volontairement l’entrée complète en mémoire; les
+limites de taille protègent aussi le temps de calcul et l’espace de travail.
+Un dépassement arrête le travail et supprime la sortie temporaire, sans
+modifier la source.
+
+La file d’import du Media Center conserve une seule tâche et un seul bloc en
+vol, limité à 1 Mio. `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT` vise 50 % par défaut et
+est borné à 1–50 %; l’application temporise après chaque bloc selon le temps
+écoulé sur la requête. C’est une régulation coopérative, pas un compteur CPU :
+JavaScript dans le navigateur ne peut pas mesurer la part réelle du CPU, et la
+durée inclut l’attente réseau. La pause/arrêt sont vérifiés pendant cette
+temporisation; la progression ne valide que les blocs confirmés par le
+serveur. Cela peut réduire le débit même quand la requête consomme peu de CPU.
+Ce mécanisme ne pose pas de limite de ressources système.
+
+Le téléverseur natif intégré de Peergos s’exécute dans le Chrome de
+l’utilisateur; les paramètres `.env` et les cgroups du CLI de ce dépôt ne le
+contrôlent pas. Clip Studio s’exécute aussi dans le navigateur via FFmpeg WASM
+mono-thread : ses plafonds de taille et de durée restent applicatifs, sans
+quota CPU du système d’exploitation.
 
 Clip Studio et la file d’import du Media Center sont des applications statiques
 isolées dans Peergos et ne doivent jamais télécharger ni lire `.env`. Leurs
 seules valeurs publiques autorisées sont `MEDIA_CLIP_INPUT_MAX_BYTES`,
 `MEDIA_CLIP_OUTPUT_MAX_BYTES`, `MEDIA_CLIP_TIMEOUT_SECONDS`,
-`MEDIA_UPLOAD_CHUNK_BYTES`, `MEDIA_UPLOAD_MAX_FILES` et
-`MEDIA_UPLOAD_MAX_BYTES`. Avant de créer le paquet destiné à Peergos après une
+`MEDIA_UPLOAD_CHUNK_BYTES`, `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT`,
+`MEDIA_UPLOAD_MAX_FILES` et `MEDIA_UPLOAD_MAX_BYTES`. Le quota cgroup natif
+n’est pas publié dans JavaScript. Avant de créer le paquet destiné à Peergos après une
 modification de ces valeurs, générer `media-limits.generated.js` à partir de
 cette liste blanche :
 
@@ -249,7 +272,12 @@ python3 tools/build_public_media_config.py
 
 Le générateur accepte uniquement des entiers validés, écrit un petit objet
 `window.PEERGOS_MEDIA_LIMITS` dans les dossiers Clip Studio et Media Center,
-et ne copie aucune autre valeur de `.env`. Les deux fichiers générés sont
+et ne copie aucune autre valeur de `.env`. Il continue d’accepter la valeur
+historique de bloc jusqu’à 5 Mio, mais borne la valeur publiée à 1 Mio; une
+ancienne configuration ne peut ainsi agrandir les blocs. Si une ancienne
+configuration n’a pas encore `MEDIA_UPLOAD_DUTY_CYCLE_PERCENT`, le générateur
+utilise le défaut prudent de 50 %. Une valeur présente hors de 1–50 est
+refusée. Les deux fichiers générés sont
 ignorés par Git. Ils ne sont pas requis pour tester le contrat statique P3 ni
 pour lancer l'application en développement : le test vérifie que le HTML
 référence le chemin public attendu, mais ne confond pas cette référence avec
