@@ -352,7 +352,7 @@ class FfmpegTests(unittest.TestCase):
 
         common_limits = {
             "memory_limit_bytes": 256 * 1024**2,
-            "cpu_cores": 1,
+            "cpu_quota_percent": 50,
             "host_min_available_bytes": 512 * 1024**2,
         }
         with (
@@ -398,6 +398,7 @@ class StagingTests(unittest.TestCase):
         # .env while this synthetic suite is running.
         self.synthetic_limits = {
             "MEDIA_FFMPEG_THREADS": 1,
+            "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 50,
             "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60,
             "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
             "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
