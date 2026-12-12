@@ -514,6 +514,29 @@
       return running ? runPromise : Promise.resolve();
     }
 
+    function stopAfterCurrentFile() {
+      stopRequested = true;
+      pauseRequested = false;
+      emit();
+      return running ? runPromise : Promise.resolve();
+    }
+
+    function markPartialForReview(message) {
+      const explanation = typeof message === "string" && message.trim()
+        ? message.trim()
+        : "L’envoi est incomplet. Vérifiez le fichier dans Peergos avant toute nouvelle tentative.";
+      let changed = false;
+      for (const item of entries) {
+        if ((item.offset > 0 || item.status === "needs-review" || item.status === "conflict") && item.status !== "done") {
+          item.status = "needs-review";
+          item.error = explanation;
+          changed = true;
+        }
+      }
+      if (changed) emit();
+      return changed;
+    }
+
     function remove(id) {
       const index = entries.findIndex((item) => item.id === id);
       if (index < 0) return false;
@@ -598,6 +621,8 @@
       start,
       pause,
       stopAfterCurrentBlock,
+      stopAfterCurrentFile,
+      markPartialForReview,
       remove,
       retry,
       getItems,

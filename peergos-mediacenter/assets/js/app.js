@@ -981,6 +981,16 @@
       client: state.client,
       onChange: scheduleUploadQueueRender,
     });
+    const navigationGuardFactory = window.MediaCenterNavigationGuard;
+    if (navigationGuardFactory && typeof navigationGuardFactory.createUploadNavigationGuard === 'function') {
+      window.MediaCenterUploadNavigation = navigationGuardFactory.createUploadNavigationGuard({
+        getQueue: () => state.uploadQueue,
+        confirm: (message) => window.confirm(message),
+        onError: (message) => {
+          $('#upload-target-status').textContent = message;
+        },
+      });
+    }
     renderUploadQueue();
   }
 
