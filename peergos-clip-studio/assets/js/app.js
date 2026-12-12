@@ -20,7 +20,7 @@
   const MEDIA_RESOURCE_LOCK_NAME = 'guuu-media-resource-v1';
   const MEDIA_LOCK_BUSY_MESSAGE = 'Un upload ou un traitement média est déjà actif dans ce profil de navigateur. Terminez-le avant de démarrer cette tâche.';
   const MEDIA_LOCK_UNAVAILABLE_MESSAGE = 'Web Locks est indisponible : aucune tâche média ne démarre. Utilisez un navigateur compatible avec Web Locks.';
-  const CLIP_PROCESSING_SUSPENDED_MESSAGE = 'Le traitement dans le navigateur est suspendu en attendant un contrôle CPU adaptatif : FFmpeg WASM s’exécute dans un Worker et ne peut pas être freiné par la page. Pour traiter ce média, utilisez ingest-media.py sous quota CPU adaptatif.';
+  const CLIP_PROCESSING_SUSPENDED_MESSAGE = 'Le traitement Clip Studio dans cette page est suspendu pour sécurité : cette interface ne lance ni ne sauvegarde une conversion. FFmpeg WASM travaille dans un Worker que la page ne peut pas limiter par quota CPU système ni mettre en pause. Le workflow CLI natif est distinct et manuel : python3 ingest-media.py clip --help. Il ne reçoit pas le fichier sélectionné ici.';
 
   function mediaLockError(code, message) {
     const error = new Error(message);
@@ -85,7 +85,7 @@
   }
 
   function inputLimitMessage() {
-    return `Cette édition navigateur accepte des fichiers jusqu’à ${formatLimit(MAX_INPUT_BYTES)}. Pour un média plus volumineux, utilisez ingest-media.py sous quota CPU adaptatif.`;
+    return `La sélection navigateur est limitée à ${formatLimit(MAX_INPUT_BYTES)}. Le workflow CLI natif est séparé et doit être lancé manuellement; il n’utilise pas le fichier sélectionné ici.`;
   }
 
   async function cancelResponse(response) {
@@ -319,9 +319,9 @@
     const limits = byId('clip-resource-limits');
     if (limits) {
       const coordination = window.PeergosMediaResourceLock.isSupported()
-        ? ' Web Locks coordonne Media Center et les autres tâches média actives entre apps et onglets de cette origine dans ce profil. Cette coordination ne plafonne pas le RSS du navigateur.'
-        : ' Web Locks est indisponible : aucune tâche média ne démarre. Utilisez un navigateur compatible avec Web Locks.';
-      limits.textContent = `Le traitement vidéo dans ce navigateur est suspendu en attendant un contrôle CPU adaptatif. FFmpeg WASM travaille dans un Worker et ne peut pas être freiné par la page. Pour traiter un média, utilisez ingest-media.py sous quota CPU adaptatif.${coordination}`;
+        ? ' Web Locks coordonne les tâches média actives entre apps et onglets de cette origine dans ce profil; cela ne plafonne pas le CPU/RSS et ne débloque pas cette conversion.'
+        : ' Web Locks est indisponible; aucune tâche média qui en dépend ne démarre.';
+      limits.textContent = `La conversion navigateur reste suspendue pour sécurité : cette page ne mesure pas le CPU système et ne peut pas limiter ou mettre en pause FFmpeg WASM dans son Worker. Le chemin natif est distinct et manuel : python3 ingest-media.py clip --help; il ne reçoit pas le fichier choisi ici et ne sauvegarde pas son résultat dans Peergos.${coordination}`;
     }
     const contextPath = new URLSearchParams(window.location.search).get('path');
     if (contextPath) loadPeergosPath(contextPath).catch((error) => status(`Ouverture impossible : ${error.message}`, 'error'));
