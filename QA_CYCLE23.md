@@ -20,7 +20,7 @@ Commande de mesure mémoire :
 /usr/bin/time -f 'maxrss=%MKB' node --test peergos-phase4-tests/comic-reader-resources.test.cjs peergos-phase4-tests/comic-reader-progress-store.test.cjs
 ```
 
-Résultat : **63 308 KiB de RSS maximal** pour le processus Node complet. C’est une mesure de processus, pas de cgroup. Les tests sont synthétiques, à faible coût; ils n’utilisent ni archive ni média utilisateur et ne lancent pas FFmpeg.
+Dernière mesure relancée pendant la revue finale : **63 140 KiB de RSS maximal** pour le processus Node complet. C’est une mesure de processus, pas de cgroup. Les tests sont synthétiques, à faible coût; ils n’utilisent ni archive ni média utilisateur et ne lancent pas FFmpeg.
 
 ## Revue BrowserOS Neo
 
