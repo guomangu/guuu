@@ -193,3 +193,31 @@ Aucun benchmark externe de fonctionnalité ni code externe n'est pertinent pour 
 | Dater la matrice, distinguer les derniers comptes par suite, et clarifier la disponibilité de Peergos versus les routes d'apps non authentifiées | 6 | 10 | 2 | 30 | Retenue |
 
 Approche : conserver la réussite du preview mock 8/8 comme résultat historique, ajouter un snapshot d'exploitation daté, documenter la contrainte de port partagé sans interrompre Peergos, et garder les parcours UI authentifiés ainsi que l'upload/stream réel en attente. Aucun code ni changement de service n'est repris ou réalisé.
+
+## Cycle 23 — Borne de ressources et intégrité de progression du Comic Reader
+
+### Audit interne
+
+Le lecteur accepte jusqu'à 2 000 planches et estime la somme de leurs tailles décompressées à 500 Mio. Pourtant, en mode vertical, il demandait immédiatement un `Blob` à JSZip pour chaque planche, créait une URL objet pour chacune et les gardait jusqu'au prochain rendu. `loading="lazy"` ne retardait pas cette décompression puisque le Blob et son URL étaient déjà créés. À chaque événement de défilement, le code mesurait aussi toutes les planches. Ces comportements pouvaient produire un pic mémoire élevé et un travail de layout inutile avec une archive pourtant sous les plafonds déclarés.
+
+L'audit a aussi trouvé un risque d'intégrité dans l'enregistrement de progression : la lecture de `comics-progress.json` est asynchrone, mais le chemin de l'archive et le numéro de page étaient relus dans l'état global après cette attente. Un changement d'archive pendant la requête pouvait donc associer une page au mauvais chemin. En outre, toute erreur de lecture était convertie en catalogue vide; une sauvegarde ultérieure pouvait alors remplacer une progression existante par un objet vide.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [TanStack Virtual](https://github.com/TanStack/virtual) et [son introduction](https://github.com/TanStack/virtual/blob/main/docs/introduction.md) | Dépôt public MIT; API headless de virtualisation de longues listes. Comparaison de principe uniquement; aucun code ni paquet repris. | Traiter les seules ressources proches de la fenêtre de lecture, en laissant le balisage, le CSS et l’intégration Peergos propres à cette Custom App. |
+| Contrat de progression privé du Comic Reader (`comics-progress.json`) et suites locales | Code et tests du dépôt; aucune réutilisation logicielle externe. | Une erreur de lecture doit annuler la sauvegarde; un 404 explicite reste le seul cas où une progression vide peut servir de base. La sauvegarde doit conserver le chemin et la page observés au démarrage de l'opération. |
+
+Le besoin porte sur une liste d'images décompressées dans une application JavaScript native; ajouter une bibliothèque de virtualisation ou un framework augmenterait le bundle et le travail d’intégration CSP sans avantage établi. Aucun benchmark média externe n'a été exécuté; l’audit de départ est statique sur le code et les limites locales.
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Borner les pages décompressées et leurs URL objet dans le mode vertical, limiter le travail de scroll et vérifier les libérations par tests synthétiques | 9 | 10 | 4 | 22,5 | Retenue |
+| Empêcher une progression de changer d'archive ou d'être écrasée après une erreur de lecture | 10 | 10 | 3 | 33,3 | Retenue dans le même jalon car les deux défauts touchent le Comic Reader et ses validations isolées |
+
+Approche intégrée : le défilement observe les slots dans le lecteur avec une marge de 120 pixels; au plus deux décompressions s'exécutent en même temps et trois ressources d'image sont conservées. Les URL sont révoquées à la sortie de fenêtre et au changement de mode/archive ou à pagehide. Si `IntersectionObserver` manque, le lecteur bascule en mode Page simple avec un message; aucune décompression massive n'est lancée. Les 2 000 slots légers restent présents dans le DOM : seule la gestion des images et de leurs URL est fenêtrée, ce n'est pas une virtualisation complète de la liste. Les plafonds de ressources n'imposent pas de plafond à la mémoire décodée par le navigateur pour une image haute résolution.
+
+La progression capture le chemin et l'index avant toute attente réseau, n'écrit pas après une erreur HTTP/réseau/JSON/structure et sérialise les opérations lecture-fusion-écriture pour préserver les autres archives. Seul un HTTP 404 représente l'absence initiale de fichier de progression. Les tests emploient de petites ressources factices, pas de gros CBZ/ZIP ni de fichiers utilisateur.
