@@ -9,8 +9,8 @@
   const PACING_SLICE_MS = 25;
   const EVENT_LOOP_LAG_REDUCTION_THRESHOLD_MS = 50;
   const EVENT_LOOP_LAG_RECOVERY_THRESHOLD_MS = 25;
-  const DUTY_CYCLE_RECOVERY_SAMPLE_COUNT = 20;
-  const DUTY_CYCLE_RECOVERY_STEP_PERCENT = 5;
+  const DUTY_CYCLE_RECOVERY_INTERVAL_MS = 30_000;
+  const DUTY_CYCLE_RECOVERY_STEP_PERCENT = 1;
   const MAX_QUEUE_FILES = 1000;
   const MAX_QUEUE_BYTES = 2 * 1024 * 1024 * 1024 * 1024;
   const MEDIA_RESOURCE_LOCK_NAME = "guuu-media-resource-v1";
@@ -296,7 +296,7 @@
     let effectiveUploadDutyCyclePercent = uploadDutyCyclePercent;
     let lastEventLoopLagMs = 0;
     let lastDutyCycleAdjustmentPercent = 0;
-    let consecutiveResponsiveSleepSamples = 0;
+    let responsiveSleepMsSinceRecovery = 0;
 
     function snapshotItem(item) {
       return {
@@ -493,18 +493,18 @@
         const previousDutyCyclePercent = effectiveUploadDutyCyclePercent;
         if (lastEventLoopLagMs > EVENT_LOOP_LAG_REDUCTION_THRESHOLD_MS) {
           effectiveUploadDutyCyclePercent = Math.max(1, effectiveUploadDutyCyclePercent / 2);
-          consecutiveResponsiveSleepSamples = 0;
+          responsiveSleepMsSinceRecovery = 0;
         } else if (lastEventLoopLagMs <= EVENT_LOOP_LAG_RECOVERY_THRESHOLD_MS) {
-          consecutiveResponsiveSleepSamples += 1;
-          if (consecutiveResponsiveSleepSamples >= DUTY_CYCLE_RECOVERY_SAMPLE_COUNT) {
+          responsiveSleepMsSinceRecovery += actualSleepMs;
+          if (responsiveSleepMsSinceRecovery >= DUTY_CYCLE_RECOVERY_INTERVAL_MS) {
             effectiveUploadDutyCyclePercent = Math.min(
               uploadDutyCyclePercent,
               effectiveUploadDutyCyclePercent + DUTY_CYCLE_RECOVERY_STEP_PERCENT,
             );
-            consecutiveResponsiveSleepSamples = 0;
+            responsiveSleepMsSinceRecovery -= DUTY_CYCLE_RECOVERY_INTERVAL_MS;
           }
         } else {
-          consecutiveResponsiveSleepSamples = 0;
+          responsiveSleepMsSinceRecovery = 0;
         }
         if (effectiveUploadDutyCyclePercent !== previousDutyCyclePercent) {
           lastDutyCycleAdjustmentPercent = effectiveUploadDutyCyclePercent - previousDutyCyclePercent;
