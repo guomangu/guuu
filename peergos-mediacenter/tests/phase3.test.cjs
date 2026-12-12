@@ -451,7 +451,7 @@ test('upload duty cycle pauses between acknowledged chunks by the computed idle 
   const sleeps = [];
   let sleepBeforeSecondRequest = null;
   const { queue, uploadCalls } = makeSyntheticUploadQueue({
-    limits: { uploadDutyCyclePercent: 50 },
+    limits: { uploadDutyCyclePercent: 30 },
     options: {
       chunkSize: 2,
       now: () => monotonicNow,
@@ -468,13 +468,31 @@ test('upload duty cycle pauses between acknowledged chunks by the computed idle 
   });
 
   queue.enqueue([syntheticVideoFile(4)]);
-  assert.equal(queue.getState().uploadDutyCyclePercent, 50);
+  assert.equal(queue.getState().uploadDutyCyclePercent, 30);
   await queue.start(syntheticWritableGrant);
 
   assert.equal(uploadCalls.length, 2);
-  assert.equal(sleepBeforeSecondRequest, 40, '50% duty allows 40 ms idle after 40 ms of active transfer');
+  assert.ok(Math.abs(sleepBeforeSecondRequest - 93.33333333333334) < 1e-9,
+    '30% duty allows 93.33 ms idle after 40 ms of active transfer');
   assert.ok(sleeps.length > 0, 'idle time should be split into cooperative waits');
   assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
+});
+
+test('browser upload duty defaults to 30% and hard-clamps generated config above 30%', () => {
+  const defaultQueue = makeSyntheticUploadQueue();
+  const oversizedConfigQueue = makeSyntheticUploadQueue({
+    limits: { uploadDutyCyclePercent: 75 },
+  });
+  const oversizedSettingQueue = makeSyntheticUploadQueue({
+    options: { uploadDutyCyclePercent: 75 },
+  });
+
+  assert.equal(defaultQueue.queue.getState().uploadDutyCyclePercent, 30);
+  assert.equal(defaultQueue.queue.getState().effectiveUploadDutyCyclePercent, 30);
+  assert.equal(oversizedConfigQueue.queue.getState().uploadDutyCyclePercent, 30);
+  assert.equal(oversizedConfigQueue.queue.getState().effectiveUploadDutyCyclePercent, 30);
+  assert.equal(oversizedSettingQueue.queue.getState().uploadDutyCyclePercent, 30);
+  assert.equal(oversizedSettingQueue.queue.getState().effectiveUploadDutyCyclePercent, 30);
 });
 
 test('a late wake recalculates the remaining idle time toward the reduced duty target in the same block', async () => {
@@ -483,7 +501,7 @@ test('a late wake recalculates the remaining idle time toward the reduced duty t
   const sleeps = [];
   const stateSnapshots = [];
   const { queue } = makeSyntheticUploadQueue({
-    limits: { uploadDutyCyclePercent: 50 },
+    limits: { uploadDutyCyclePercent: 30 },
     options: {
       chunkSize: 1,
       now: () => monotonicNow,
@@ -503,12 +521,12 @@ test('a late wake recalculates the remaining idle time toward the reduced duty t
   queue.enqueue([syntheticVideoFile(1)]);
   await queue.start(syntheticWritableGrant);
 
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 25);
-  const reducedState = stateSnapshots.find((state) => state.lastDutyCycleAdjustmentPercent === -25);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15);
+  const reducedState = stateSnapshots.find((state) => state.lastDutyCycleAdjustmentPercent === -15);
   assert.ok(reducedState);
   assert.equal(reducedState.lastEventLoopLagMs, 60);
-  assert.equal(sleeps.reduce((total, durationMs) => total + durationMs, 0), 90,
-    'after 85 ms of rest, the new 150 ms target leaves 65 ms to sleep');
+  assert.ok(Math.abs(sleeps.reduce((total, durationMs) => total + durationMs, 0) - 223.33333333333334) < 1e-9,
+    'after 85 ms of rest, the new 283.33 ms target is recomputed at 15% duty');
   assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
 });
 
@@ -517,7 +535,7 @@ test('severe event-loop lag quickly reduces upload duty to one percent across si
   let queue;
   let slowWakes = 0;
   const { queue: createdQueue } = makeSyntheticUploadQueue({
-    limits: { uploadDutyCyclePercent: 50 },
+    limits: { uploadDutyCyclePercent: 30 },
     options: {
       chunkSize: 1,
       now: () => monotonicNow,
@@ -558,7 +576,7 @@ test('upload duty recovers by one point only after 30000 ms of responsive timer 
   let responsiveWakes = 0;
   let responsiveSleepMs = 0;
   const { queue: createdQueue } = makeSyntheticUploadQueue({
-    limits: { uploadDutyCyclePercent: 50 },
+    limits: { uploadDutyCyclePercent: 30 },
     options: {
       chunkSize: 1,
       now: () => monotonicNow,
@@ -584,21 +602,21 @@ test('upload duty recovers by one point only after 30000 ms of responsive timer 
   queue.enqueue([syntheticVideoFile(512)]);
 
   await queue.start(syntheticWritableGrant);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 25);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15);
 
   await queue.start(syntheticWritableGrant);
   const beforeRecovery = queue.getState();
   assert.equal(responsiveWakes, 1199);
   assert.equal(responsiveSleepMs, 29_975);
-  assert.equal(beforeRecovery.effectiveUploadDutyCyclePercent, 25);
-  assert.equal(beforeRecovery.lastDutyCycleAdjustmentPercent, -25);
+  assert.equal(beforeRecovery.effectiveUploadDutyCyclePercent, 15);
+  assert.equal(beforeRecovery.lastDutyCycleAdjustmentPercent, -15);
   assert.ok(monotonicNow >= 30_000, 'recovery must require a long synthetic pacing window');
 
   await queue.start(syntheticWritableGrant);
   const recovered = queue.getState();
   assert.equal(responsiveWakes, 1200);
   assert.equal(responsiveSleepMs, 30_000);
-  assert.equal(recovered.effectiveUploadDutyCyclePercent, 26);
+  assert.equal(recovered.effectiveUploadDutyCyclePercent, 16);
   assert.equal(recovered.lastDutyCycleAdjustmentPercent, 1);
   assert.equal(queue.getItems()[0].status, 'paused');
   assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
@@ -615,7 +633,7 @@ test('upload chunks stay sequential and clamp configured chunk size to one MiB',
   let activeRequests = 0;
   let maximumActiveRequests = 0;
   const { queue, uploadCalls } = makeSyntheticUploadQueue({
-    limits: { uploadChunkBytes: 64 * 1024 * 1024, uploadDutyCyclePercent: 50 },
+    limits: { uploadChunkBytes: 64 * 1024 * 1024, uploadDutyCyclePercent: 30 },
     options: {
       sleep: async () => {},
     },
@@ -648,7 +666,7 @@ test('pause during duty wait preserves confirmed progress and resume continues a
   const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
     options: {
       chunkSize: 2,
-      uploadDutyCyclePercent: 50,
+      uploadDutyCyclePercent: 30,
       now: () => monotonicNow,
       sleep: async (durationMs) => {
         monotonicNow += durationMs;
