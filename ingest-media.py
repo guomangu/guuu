@@ -12,9 +12,11 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -25,6 +27,11 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any, Callable
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - unavailable on Windows
+    fcntl = None
+
 
 TMDB_API = "https://api.themoviedb.org/3"
 TMDB_IMAGES = "https://image.tmdb.org"
@@ -32,13 +39,19 @@ TMDB_ATTRIBUTION = "This product uses the TMDB API but is not endorsed or certif
 USER_AGENT = "guuu-media-ingest/1.0"
 HTTP_TIMEOUT = 20
 PROCESS_TIMEOUT = 60 * 60 * 2
+DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES = 1536 * 1024**2
+MAX_FFPROBE_STDOUT_BYTES = 16 * 1024**2
+MAX_FFMPEG_STDERR_BYTES = 2 * 1024**2
+PROCESS_PIPE_READ_BYTES = 64 * 1024
+_RETAINED_MEDIA_LOCK_FDS: list[int] = []
 _ENV_FILE_UNSET = object()
 
 # These are safe defaults for modest workstations. Hard bounds prevent an
 # accidental .env value from removing the resource limits altogether.
 MEDIA_LIMIT_SPECS = {
-    "MEDIA_FFMPEG_THREADS": (2, 1, 4),
+    "MEDIA_FFMPEG_THREADS": (1, 1, 2),
     "MEDIA_FFMPEG_TIMEOUT_SECONDS": (PROCESS_TIMEOUT, 60, 60 * 60 * 4),
+    "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": (DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES, 256 * 1024**2, 2 * 1024**3),
     "MEDIA_MAX_INPUT_BYTES": (20 * 1024**3, 1024**2, 100 * 1024**3),
     "MEDIA_MAX_OUTPUT_BYTES": (30 * 1024**3, 1024**2, 120 * 1024**3),
 }
@@ -343,20 +356,240 @@ def require_program(name: str) -> str:
     return path
 
 
-def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT) -> subprocess.CompletedProcess[str]:
+def _media_process_lock() -> int:
+    """Acquire a per-user nonblocking lock so concurrent CLI runs cannot stack FFmpeg RAM."""
+    if os.name != "posix" or fcntl is None or not hasattr(os, "getuid"):
+        raise IngestError("Le verrouillage global des tâches média n’est pas disponible; FFmpeg n’a pas été lancé.")
+    lock_path = Path(tempfile.gettempdir()) / f"guuu-ffmpeg-{os.getuid()}.lock"
+    flags = os.O_CREAT | os.O_RDWR
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise IngestError("L’ouverture sûre du verrou FFmpeg n’est pas disponible; FFmpeg n’a pas été lancé.")
+    flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
     try:
-        return subprocess.run(argv, check=True, capture_output=True, text=True, timeout=timeout, shell=False)
-    except subprocess.TimeoutExpired:
-        raise IngestError(f"{Path(argv[0]).name} timed out.") from None
-    except subprocess.CalledProcessError as exc:
-        # Diagnostics can contain paths and other caller-supplied values.
-        raise IngestError(f"{Path(argv[0]).name} exited with status {exc.returncode}.") from None
+        lock_fd = os.open(lock_path, flags, 0o600)
+        details = os.fstat(lock_fd)
+        if not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid():
+            os.close(lock_fd)
+            raise IngestError("Le fichier de verrouillage FFmpeg est invalide; FFmpeg n’a pas été lancé.")
+        os.fchmod(lock_fd, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock_fd
+    except BlockingIOError:
+        try:
+            os.close(lock_fd)
+        except (OSError, UnboundLocalError):
+            pass
+        raise IngestError("Une autre tâche FFmpeg est déjà active pour cet utilisateur; réessayez après sa fin.") from None
+    except IngestError:
+        raise
     except OSError:
-        raise IngestError(f"Could not start {Path(argv[0]).name}.") from None
+        raise IngestError("Impossible de créer ou verrouiller le fichier de tâches FFmpeg.") from None
 
 
-def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT) -> dict[str, Any]:
-    completed = run_program([ffprobe, "-v", "error", "-show_streams", "-of", "json", str(source)], timeout=timeout)
+def _systemd_media_command(argv: list[str], *, memory_limit_bytes: int, cpu_cores: int) -> tuple[list[str], str]:
+    """Place a media child in a verified user cgroup with RAM, swap and CPU caps."""
+    if not sys.platform.startswith("linux") or not Path("/sys/fs/cgroup/cgroup.controllers").is_file():
+        raise IngestError("Le plafonnement mémoire/CPU par cgroup v2 n’est pas disponible; FFmpeg n’a pas été lancé.")
+    systemd_run = shutil.which("systemd-run")
+    if not systemd_run or not shutil.which("systemctl"):
+        raise IngestError("systemd-run/systemctl est requis pour borner les ressources de FFmpeg; aucun processus n’a été lancé.")
+    if isinstance(cpu_cores, bool) or not isinstance(cpu_cores, int) or not 1 <= cpu_cores <= 2:
+        raise IngestError("Le plafond CPU FFmpeg est invalide.")
+    helper = Path(__file__).resolve().parent / "tools" / "run_limited_media_process.py"
+    if not helper.is_file():
+        raise IngestError("Le vérificateur de plafonds cgroup FFmpeg est absent; aucun processus n’a été lancé.")
+    unit = f"guuu-media-{os.getuid()}-{uuid.uuid4().hex}.scope"
+    command = [
+        systemd_run, "--user", "--scope", "--quiet", f"--unit={unit}",
+        f"--property=MemoryMax={memory_limit_bytes}", "--property=MemorySwapMax=0",
+        f"--property=CPUQuota={cpu_cores * 100}%", "--",
+        sys.executable, str(helper), str(memory_limit_bytes), str(cpu_cores), "--", *argv,
+    ]
+    return command, unit
+
+
+def _stop_systemd_scope(unit: str) -> None:
+    """Kill every process in a timed-out scope and confirm it is inactive."""
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        raise IngestError("systemctl a disparu pendant l’arrêt de la tâche FFmpeg; le scope n’a pas pu être vérifié.")
+    for action in (
+        [systemctl, "--user", "kill", "--kill-whom=all", "--signal=KILL", unit],
+        [systemctl, "--user", "stop", unit],
+    ):
+        try:
+            subprocess.run(action, check=False, capture_output=True, text=True, timeout=5, shell=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        state = subprocess.run([systemctl, "--user", "is-active", unit],
+                               check=False, capture_output=True, text=True, timeout=5, shell=False)
+    except (OSError, subprocess.SubprocessError):
+        raise IngestError("Impossible de confirmer l’arrêt du scope FFmpeg; le verrou média reste nécessaire.") from None
+    state_name = state.stdout.strip()
+    if state_name in {"active", "activating", "deactivating", "reloading"}:
+        raise IngestError("Le scope FFmpeg est encore actif après son arrêt; aucune autre tâche média ne doit démarrer.")
+    if state_name not in {"inactive", "failed"}:
+        raise IngestError("Impossible de confirmer que le scope FFmpeg est arrêté.")
+
+
+def _confirm_systemd_scope_inactive(unit: str) -> None:
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        raise IngestError("systemctl a disparu avant la confirmation d’arrêt du scope FFmpeg.")
+    try:
+        state = subprocess.run([systemctl, "--user", "is-active", unit],
+                               check=False, capture_output=True, text=True, timeout=5, shell=False)
+    except (OSError, subprocess.SubprocessError):
+        raise IngestError("Impossible de confirmer l’arrêt du scope FFmpeg.") from None
+    state_name = state.stdout.strip()
+    if state_name in {"active", "activating", "deactivating", "reloading"}:
+        _stop_systemd_scope(unit)
+        raise IngestError("Le scope FFmpeg contenait encore un processus après la fin du lanceur; il a été arrêté.")
+    if state_name not in {"inactive", "failed"}:
+        raise IngestError("Impossible de confirmer que le scope FFmpeg est arrêté.")
+
+
+def _systemd_scope_result(unit: str) -> str:
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return ""
+    try:
+        result = subprocess.run([systemctl, "--user", "show", unit, "-p", "Result", "--value"],
+                                check=False, capture_output=True, text=True, timeout=5, shell=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    value = result.stdout.strip() if result.returncode == 0 else ""
+    if value == "oom-kill":
+        try:
+            subprocess.run([systemctl, "--user", "reset-failed", unit], check=False,
+                           capture_output=True, text=True, timeout=5, shell=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return value
+
+
+def run_program(argv: list[str], *, timeout: int = PROCESS_TIMEOUT,
+                memory_limit_bytes: int = DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
+                cpu_cores: int = 2) -> subprocess.CompletedProcess[str]:
+    """Run ffmpeg/ffprobe with cgroup memory/CPU caps, timeout, and serialization."""
+    limited_command, unit = _systemd_media_command(argv, memory_limit_bytes=memory_limit_bytes, cpu_cores=cpu_cores)
+    lock_fd = _media_process_lock()
+    scope_confirmed_stopped = False
+    try:
+        try:
+            process = subprocess.Popen(limited_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       shell=False, bufsize=0)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise IngestError(f"Could not start {Path(argv[0]).name} with the configured resource limits.") from None
+
+        stdout_data = bytearray()
+        stderr_data = bytearray()
+        output_limit_hit = threading.Event()
+        reader_errors: list[BaseException] = []
+
+        def drain(pipe: Any, storage: bytearray, limit: int) -> None:
+            try:
+                while True:
+                    chunk = pipe.read(PROCESS_PIPE_READ_BYTES)
+                    if not chunk:
+                        break
+                    if output_limit_hit.is_set():
+                        continue
+                    remaining = limit - len(storage)
+                    if len(chunk) > remaining:
+                        if remaining > 0:
+                            storage.extend(chunk[:remaining])
+                        output_limit_hit.set()
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
+                    else:
+                        storage.extend(chunk)
+            except BaseException as error:
+                reader_errors.append(error)
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+            finally:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+        stdout_thread = threading.Thread(target=drain, args=(process.stdout, stdout_data, MAX_FFPROBE_STDOUT_BYTES), daemon=True)
+        stderr_thread = threading.Thread(target=drain, args=(process.stderr, stderr_data, MAX_FFMPEG_STDERR_BYTES), daemon=True)
+        stdout_thread.start()
+        stderr_thread.start()
+        timed_out = False
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _stop_systemd_scope(unit)
+            scope_confirmed_stopped = True
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                _stop_systemd_scope(unit)
+        else:
+            _confirm_systemd_scope_inactive(unit)
+            scope_confirmed_stopped = True
+        finally:
+            stdout_thread.join()
+            stderr_thread.join()
+
+        if timed_out:
+            raise IngestError(f"{Path(argv[0]).name} timed out after {timeout} seconds and was stopped.")
+        if output_limit_hit.is_set():
+            _stop_systemd_scope(unit)
+            raise IngestError(f"{Path(argv[0]).name} exceeded the bounded diagnostic output; the child was stopped.")
+        if reader_errors:
+            _stop_systemd_scope(unit)
+            raise IngestError(f"Could not safely read the bounded output from {Path(argv[0]).name}.")
+
+        stdout_text = bytes(stdout_data).decode("utf-8", errors="replace")
+        stderr_text = bytes(stderr_data).decode("utf-8", errors="replace")
+        completed = subprocess.CompletedProcess(argv, process.returncode, stdout_text, stderr_text)
+        if process.returncode != 0:
+            if _systemd_scope_result(unit) == "oom-kill":
+                raise IngestError(f"{Path(argv[0]).name} reached the cgroup memory ceiling ({memory_limit_bytes} bytes) and was stopped.")
+            if "Media cgroup resource limits were unavailable" in stderr_text:
+                raise IngestError("Le cgroup n’a pas appliqué les plafonds mémoire/CPU attendus; FFmpeg n’a pas démarré.")
+            if re.search(r"cannot allocate memory|out of memory|failed to allocate", stderr_text, re.IGNORECASE):
+                raise IngestError(f"{Path(argv[0]).name} could not allocate within the configured resource limits (cgroup MemoryMax {memory_limit_bytes} bytes, swap disabled).")
+            if process.returncode < 0:
+                raise IngestError(f"{Path(argv[0]).name} was terminated by signal {-process.returncode}; a process or system resource limit may have stopped it.")
+            raise IngestError(f"{Path(argv[0]).name} exited with status {process.returncode}.")
+        return completed
+    finally:
+        if not scope_confirmed_stopped:
+            try:
+                _stop_systemd_scope(unit)
+                scope_confirmed_stopped = True
+            except IngestError:
+                # Keep the global lock open in this process if the scope might
+                # still contain a child; do not admit another FFmpeg job.
+                _RETAINED_MEDIA_LOCK_FDS.append(lock_fd)
+                raise
+        if scope_confirmed_stopped:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(lock_fd)
+
+
+def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT,
+                memory_limit_bytes: int = DEFAULT_FFMPEG_MEMORY_LIMIT_BYTES,
+                cpu_cores: int = 2) -> dict[str, Any]:
+    completed = run_program([ffprobe, "-v", "error", "-show_streams", "-of", "json", str(source)],
+                            timeout=timeout, memory_limit_bytes=memory_limit_bytes, cpu_cores=cpu_cores)
     try:
         result = json.loads(completed.stdout)
     except json.JSONDecodeError:
@@ -373,7 +606,9 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
         limits = load_media_limits()
     check_input_size(source, limits["MEDIA_MAX_INPUT_BYTES"])
     if streams is None:
-        streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])["streams"]
+        streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
+                              memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
+                              cpu_cores=limits["MEDIA_FFMPEG_THREADS"])["streams"]
     video = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
     audios = [s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"]
     if video is None:
@@ -404,7 +639,9 @@ def transcode_video(source: Path, destination: Path, *, ffmpeg: str, ffprobe: st
                 args.extend(["-threads:v", str(thread_count)])
             args.extend(["-threads:a", "1"])
         args.extend(["-movflags", "+faststart", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)])
-        run_program(args, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
+        run_program(args, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
+                    memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
+                    cpu_cores=limits["MEDIA_FFMPEG_THREADS"])
         if not temporary.is_file() or temporary.stat().st_size == 0:
             raise IngestError("ffmpeg completed without producing an output file.")
         if temporary.stat().st_size >= limits["MEDIA_MAX_OUTPUT_BYTES"]:
@@ -430,7 +667,10 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
             destination = output_dir / filename
             temporary = _temp_path(destination)
             try:
-                run_program([ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source), "-map", f"0:{stream['index']}", "-c:s", "webvtt", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)], timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
+                run_program([ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source), "-map", f"0:{stream['index']}", "-c:s", "webvtt", "-fs", str(limits["MEDIA_MAX_OUTPUT_BYTES"]), str(temporary)],
+                            timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
+                            memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
+                            cpu_cores=limits["MEDIA_FFMPEG_THREADS"])
                 if not temporary.is_file() or temporary.stat().st_size == 0:
                     raise IngestError("ffmpeg did not produce the expected WebVTT subtitle.")
                 if temporary.stat().st_size >= limits["MEDIA_MAX_OUTPUT_BYTES"]:
@@ -552,7 +792,9 @@ def video_command(args: argparse.Namespace) -> None:
         raise IngestError("Input and output paths must be different.")
     ffprobe = require_program("ffprobe")
     ffmpeg = require_program("ffmpeg")
-    streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])["streams"]
+    streams = probe_media(source, ffprobe, timeout=limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"],
+                          memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
+                          cpu_cores=limits["MEDIA_FFMPEG_THREADS"])["streams"]
     metadata: dict[str, Any] = {"schemaVersion": 1, "type": "movie" if kind == "movie" else "series",
                                 "title": title, "originalTitle": title, "year": year, "overview": "", "genres": [],
                                 "rating": None, "durationMinutes": None, "cast": [], "source": {"provider": "manual"}}

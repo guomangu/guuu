@@ -76,6 +76,12 @@ The tool uses `ffprobe` to inspect stream codecs, then selects the supported ffm
 
 Audio, audiobooks, and comics are staged as local copies with metadata; they are not transcoded by this video workflow. The tool does not upload content or contact Peergos.
 
+## Resource ceilings
+
+The video pipeline reads its resource settings from the root `.env` and applies them to every `ffprobe` and `ffmpeg` child. The default profile uses one CPU thread, a 1.5 GiB cgroup memory ceiling, no swap, a two-hour wall-clock timeout, and bounded input/output sizes. `MEDIA_FFMPEG_THREADS` can be raised to two; the code rejects values above that hard limit. A per-user nonblocking lock refuses a second simultaneous media child, so separate CLI invocations cannot stack their FFmpeg memory budgets.
+
+On Linux, FFmpeg is launched in a `systemd-run --user --scope` with cgroup v2 `MemoryMax`, `MemorySwapMax=0`, and `CPUQuota`. A small in-scope helper checks `memory.max`, `memory.swap.max`, and `cpu.max` before it replaces itself with FFmpeg. `RLIMIT_AS` is only a secondary virtual-address-space guard; the cgroup `MemoryMax` is the resident-memory ceiling. Timeout handling stops the entire scope and confirms it is inactive before another media task can start. Captured probe output and diagnostics are read with fixed memory bounds. If user systemd/cgroup v2 cannot enforce the requested limits, the video process is refused instead of launched without a memory cap.
+
 ## TMDb attribution and API use
 
 TMDb requires applications using its API or images to identify TMDb as the source, display the notice “This product uses the TMDB API but is not endorsed or certified by TMDB.” in an About/Credits section, and use an approved, unmodified TMDB logo. See the [official TMDb API FAQ](https://developer.themoviedb.org/docs/faq), [image URL documentation](https://developer.themoviedb.org/docs/image-basics), and [TMDb logos and attribution page](https://www.themoviedb.org/about/logos-attribution).
@@ -86,7 +92,7 @@ TMDb API access and image downloads require internet access and an accepted TMDb
 
 ## Runtime limitations
 
-The pipeline is a local preparation tool. Conversion time, supported codecs, file permissions, available disk space, and mount behavior depend on the workstation. Tests use synthetic inputs and mocked `ffmpeg`, `ffprobe`, and HTTP; no real media, live TMDb request, Peergos mount, or sync is part of the automated validation.
+The pipeline is a local preparation tool. Conversion time, supported codecs, file permissions, available disk space, and mount behavior depend on the workstation. The current bounded FFmpeg runner requires Linux with a cgroup v2 user manager; other platforms can still use non-video staging features, but video processing fails closed until an equivalent OS resource guard is provided. Tests use synthetic inputs and mocked `ffmpeg`, `ffprobe`, and HTTP; no real media, live TMDb request, Peergos mount, or sync is part of the automated validation.
 
 ## Credits
 
