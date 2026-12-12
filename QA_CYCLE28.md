@@ -20,10 +20,13 @@ ne lancer que les tests de configuration synthétiques.
   `peergos-clip-studio/assets/js/media-limits.generated.js` et
   `peergos-mediacenter/assets/js/media-limits.generated.js`.
 - Aucun fichier média utilisateur n'a été consulté ni modifié.
-- Pour vérifier le chemin d'absence en worktree, `worker_tests` a supprimé
-  l'asset généré ignoré Clip Studio qui préexistait dans son worktree; son
-  contenu n'a pas été lu, aucun `.env` n'a été lu, et cet asset reste absent
-  dans ce worktree. L'export `git archive` ne contenait pas ces artefacts.
+- Exception à l'absence de toucher aux artefacts ignorés: pour vérifier le
+  chemin d'absence, `worker_tests` a supprimé temporairement l'asset généré
+  ignoré Clip Studio qui préexistait dans son worktree. Son contenu n'a pas été
+  lu. Le parent l'a ensuite restauré depuis la copie générée de `main` avec
+  `cp -p`, sans afficher ni lire son contenu; l'asset est maintenant restauré
+  dans `worker_tests`. Aucun `.env` n'a été lu. L'export `git archive` ne
+  contenait pas ces artefacts.
 - Les quatre suites sélectionnées donnent les mêmes comptes sur l'export et sur
   `main` au même code.
 
@@ -51,9 +54,9 @@ ce n'est ni une exécution FFmpeg ni un benchmark.
 
 | Contrôle | Commande | Résultat |
 |---|---|---|
-| Syntaxe JavaScript/CJS | `node --check` sur les fichiers concernés dans l'export et sur main | Résultats à ajouter après contrôle final |
-| Compilation Python | `python3 -B -m py_compile` dans l'export temporaire puis sur main | Résultats à ajouter après contrôle final |
-| Whitespace | `git diff --check` | Résultat à ajouter après contrôle final |
+| Syntaxe JavaScript/CJS | `node --check` sur les fichiers concernés dans l'export et sur main | PASS, 8/8 |
+| Compilation Python | `python3 -B -m py_compile` dans un export jetable | PASS, 4/4 |
+| Whitespace | `git diff --check b1e1f0c..HEAD` | PASS avant intégration de ce rapport; à relancer après fusion |
 
 ## BrowserOS Neo
 
