@@ -19,7 +19,9 @@
     uploadQueue: null,
     uploadGrant: null,
     uploadRenderTimer: null,
-    uploadOrderRevision: null,
+    uploadRenderItems: null,
+    uploadRenderQueueState: null,
+    uploadPage: 0,
     uploadScanPromptVisible: false,
     uploadScanPromptDismissed: false,
     uploadScanRunning: false,
@@ -28,6 +30,7 @@
   };
 
   const uploadRowNodes = new Map();
+  const UPLOAD_ROWS_PER_PAGE = 100;
 
   const fileKinds = {
     audio: new Set(['mp3', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'wav', 'm4b']),
@@ -867,18 +870,23 @@
     return { row, path, size, status, progress, progressText, remove, retry, error };
   }
 
-  function renderUploadQueue() {
+  function renderUploadQueue(itemsSnapshot, queueStateSnapshot) {
     if (state.uploadRenderTimer !== null) {
       window.clearTimeout(state.uploadRenderTimer);
       state.uploadRenderTimer = null;
     }
     const queue = state.uploadQueue;
     if (!queue) return;
-    const items = queue.getItems();
-    const queueState = queue.getState();
+    state.uploadRenderItems = null;
+    state.uploadRenderQueueState = null;
+    const items = Array.isArray(itemsSnapshot) ? itemsSnapshot : queue.getItems();
+    const queueState = queueStateSnapshot || queue.getState();
     const list = $('#upload-queue');
-    const reorderRows = state.uploadOrderRevision !== queueState.orderRevision;
-    const liveIds = new Set(items.map((item) => item.id));
+    const pageCount = Math.max(1, Math.ceil(items.length / UPLOAD_ROWS_PER_PAGE));
+    state.uploadPage = Math.min(Math.max(0, state.uploadPage), pageCount - 1);
+    const pageStart = state.uploadPage * UPLOAD_ROWS_PER_PAGE;
+    const visibleItems = items.slice(pageStart, pageStart + UPLOAD_ROWS_PER_PAGE);
+    const visibleIds = new Set(visibleItems.map((item) => item.id));
     const statuses = {
       done: 0,
       queued: 0,
@@ -896,8 +904,8 @@
     let hasSuccessfulUpload = false;
     let hasQueuedWork = false;
 
-    for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
-      const item = items[itemIndex];
+    let activeItem = null;
+    for (const item of items) {
       statuses[item.status] = (statuses[item.status] || 0) + 1;
       if (item.status !== 'duplicate' && item.status !== 'rejected') {
         totalBytes += item.size;
@@ -905,7 +913,11 @@
       }
       if (item.status === 'done') hasSuccessfulUpload = true;
       if (['queued', 'paused', 'checking', 'uploading'].includes(item.status)) hasQueuedWork = true;
+      if (!activeItem && ['checking', 'uploading'].includes(item.status)) activeItem = item;
+    }
 
+    for (let itemIndex = 0; itemIndex < visibleItems.length; itemIndex += 1) {
+      const item = visibleItems[itemIndex];
       let parts = uploadRowNodes.get(item.id);
       if (!parts) {
         parts = createUploadRow(item);
@@ -936,19 +948,19 @@
       if (parts.retry.textContent !== retryText) parts.retry.textContent = retryText;
       if (parts.error.textContent !== (item.error || '')) parts.error.textContent = item.error || '';
       if (parts.error.hidden !== !item.error) parts.error.hidden = !item.error;
-      if (reorderRows && list.children[itemIndex] !== parts.row) list.insertBefore(parts.row, list.children[itemIndex] || null);
+      if (list.children[itemIndex] !== parts.row) {
+        list.insertBefore(parts.row, list.children[itemIndex] || null);
+      }
     }
 
     for (const [id, parts] of uploadRowNodes.entries()) {
-      if (!liveIds.has(id)) {
+      if (!visibleIds.has(id)) {
         parts.row.remove();
         uploadRowNodes.delete(id);
       }
     }
-    state.uploadOrderRevision = queueState.orderRevision;
-
     const completed = statuses.done;
-    const considered = items.filter((item) => item.status !== 'duplicate' && item.status !== 'rejected').length;
+    const considered = items.length - statuses.duplicate - statuses.rejected;
     const total = items.length;
     const progress = $('#upload-total-progress');
     progress.max = totalBytes || 1;
@@ -956,9 +968,29 @@
       ? Math.min(totalBytes, transferredBytes)
       : (considered > 0 && completed === considered ? 1 : 0);
     const summary = $('#upload-progress-summary');
+    const activeNode = $('#upload-active-item');
+    if (activeItem) {
+      const activeLabel = activeItem.status === 'checking'
+        ? `Vérification de ${activeItem.relativePath} dans Peergos…`
+        : `Envoi de ${activeItem.relativePath} · ${formatUploadBytes(activeItem.offset)} / ${formatUploadBytes(activeItem.size)}`;
+      activeNode.textContent = activeLabel;
+      activeNode.hidden = false;
+    } else {
+      activeNode.textContent = '';
+      activeNode.hidden = true;
+    }
+    const pageNav = $('#upload-queue-pages');
+    const pageLabel = $('#upload-page-label');
+    const previousPage = $('#upload-page-prev');
+    const nextPage = $('#upload-page-next');
+    pageNav.hidden = pageCount <= 1;
+    pageLabel.textContent = `Page ${state.uploadPage + 1} sur ${pageCount} · ${items.length} fichiers`;
+    previousPage.disabled = state.uploadPage === 0;
+    nextPage.disabled = state.uploadPage >= pageCount - 1;
+    if (state.uploadPage === 0 && items.length <= UPLOAD_ROWS_PER_PAGE) pageNav.hidden = true;
     const queueNote = $('#upload-queue-note');
     if (queueNote) {
-      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, transferts séquentiels par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum. La pause et l’arrêt attendent la fin du bloc réseau; la navigation via le menu attend le fichier actif. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête; au rechargement, la sélection locale disparaît et aucun offset ne peut être repris automatiquement. Vérifiez tout fichier partiel dans Peergos avant de relancer.`;
+      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, transferts séquentiels par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum. Progression actualisée au plus chaque seconde; 100 lignes affichées par page. La pause et l’arrêt attendent la fin du bloc réseau; la navigation via le menu attend le fichier actif. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête; au rechargement, la sélection locale disparaît et aucun offset ne peut être repris automatiquement. Vérifiez tout fichier partiel dans Peergos avant de relancer.`;
       if (queueNote.textContent !== note) queueNote.textContent = note;
     }
     if (!items.length) {
@@ -974,7 +1006,7 @@
     if (hasSuccessfulUpload && !queueState.running && !hasQueuedWork && !state.uploadScanPromptDismissed) {
       state.uploadScanPromptVisible = true;
     }
-    const canStart = Boolean(state.uploadGrant) && items.some((item) => item.status === 'queued' || item.status === 'paused');
+    const canStart = Boolean(state.uploadGrant) && (statuses.queued > 0 || statuses.paused > 0);
     $('#upload-start').disabled = queueState.running || state.scanningLibrary || !canStart;
     $('#upload-start').textContent = statuses.paused > 0 ? 'Reprendre la file' : 'Démarrer la file';
     $('#upload-pause').disabled = !queueState.running;
@@ -986,11 +1018,13 @@
     $('#upload-scan-library').disabled = state.uploadScanRunning;
   }
 
-  function scheduleUploadQueueRender() {
+  function scheduleUploadQueueRender(itemsSnapshot, queueStateSnapshot) {
+    state.uploadRenderItems = Array.isArray(itemsSnapshot) ? itemsSnapshot : null;
+    state.uploadRenderQueueState = queueStateSnapshot || null;
     if (state.uploadRenderTimer !== null) return;
     state.uploadRenderTimer = window.setTimeout(() => {
       state.uploadRenderTimer = null;
-      renderUploadQueue();
+      renderUploadQueue(state.uploadRenderItems, state.uploadRenderQueueState);
     }, 250);
   }
 
@@ -1132,6 +1166,18 @@
     });
     $('#upload-stop').addEventListener('click', () => {
       if (state.uploadQueue) state.uploadQueue.stopAfterCurrentBlock();
+    });
+    $('#upload-page-prev').addEventListener('click', () => {
+      if (state.uploadPage <= 0) return;
+      state.uploadPage -= 1;
+      renderUploadQueue();
+    });
+    $('#upload-page-next').addEventListener('click', () => {
+      if (!state.uploadQueue) return;
+      const pageCount = Math.max(1, Math.ceil(state.uploadQueue.getItems().length / UPLOAD_ROWS_PER_PAGE));
+      if (state.uploadPage >= pageCount - 1) return;
+      state.uploadPage += 1;
+      renderUploadQueue();
     });
     $('#upload-queue').addEventListener('click', (event) => {
       const button = event.target && typeof event.target.closest === 'function'
