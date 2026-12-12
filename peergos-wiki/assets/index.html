@@ -8,7 +8,26 @@
     <link rel="stylesheet" href="css/app.css">
   </head>
   <body>
-    <main class="shell">
+    <a class="global-skip-link" href="#main">Aller au contenu</a>
+    <nav class="global-nav" data-global-nav data-app-key="wiki" aria-label="Navigation globale des applications">
+      <button class="global-back" data-global-back type="button" aria-label="Retour à la page précédente"><span aria-hidden="true">←</span> Retour</button>
+      <strong class="global-current" data-current-app aria-current="page">Wiki</strong>
+      <details class="global-app-menu">
+        <summary>Applications</summary>
+        <div class="global-app-links" aria-label="Toutes les applications">
+          <a data-app-link="media-center" href="/">Media Center</a>
+          <a data-app-link="pdf-studio" href="/apps/pdf-studio/">PDF Studio</a>
+          <a data-app-link="kanban" href="/apps/kanban/">Kanban</a>
+          <a data-app-link="clip-studio" href="/apps/clip-studio/">Clip Studio</a>
+          <a data-app-link="calendar-view" href="/apps/calendar-view/">Agenda</a>
+          <a data-app-link="podcaster" href="/apps/podcaster/">Podcaster</a>
+          <a data-app-link="comic-reader" href="/apps/comic-reader/">Comics &amp; Manga</a>
+          <a data-app-link="wiki" href="/apps/wiki/" aria-current="page" class="is-current">Wiki</a>
+        </div>
+      </details>
+    </nav>
+
+    <main id="main" tabindex="-1" class="shell">
       <header class="topbar">
         <a class="brand" href="#home" aria-label="Wiki Peergos"><span class="brand-icon">W</span><span><strong>Peergos Wiki</strong><small>Notes Markdown dans votre Drive</small></span></a>
         <div class="toolbar">
@@ -38,5 +57,6 @@
       <footer>Cette app n’envoie pas vos notes vers un service externe. Les aperçus ignorent le HTML brut.</footer>
     </main>
     <script src="js/app.js" defer></script>
-  </body>
+      <script src="js/global-nav.js" defer></script>
+</body>
 </html>

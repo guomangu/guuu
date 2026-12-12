@@ -10,8 +10,27 @@
   <script defer src="js/app.js"></script>
 </head>
 <body>
+    <a class="global-skip-link" href="#main">Aller au contenu</a>
+    <nav class="global-nav" data-global-nav data-app-key="pdf-studio" aria-label="Navigation globale des applications">
+      <button class="global-back" data-global-back type="button" aria-label="Retour à la page précédente"><span aria-hidden="true">←</span> Retour</button>
+      <strong class="global-current" data-current-app aria-current="page">PDF Studio</strong>
+      <details class="global-app-menu">
+        <summary>Applications</summary>
+        <div class="global-app-links" aria-label="Toutes les applications">
+          <a data-app-link="media-center" href="/">Media Center</a>
+          <a data-app-link="pdf-studio" href="/apps/pdf-studio/" aria-current="page" class="is-current">PDF Studio</a>
+          <a data-app-link="kanban" href="/apps/kanban/">Kanban</a>
+          <a data-app-link="clip-studio" href="/apps/clip-studio/">Clip Studio</a>
+          <a data-app-link="calendar-view" href="/apps/calendar-view/">Agenda</a>
+          <a data-app-link="podcaster" href="/apps/podcaster/">Podcaster</a>
+          <a data-app-link="comic-reader" href="/apps/comic-reader/">Comics &amp; Manga</a>
+          <a data-app-link="wiki" href="/apps/wiki/">Wiki</a>
+        </div>
+      </details>
+    </nav>
+
   <header class="topbar"><a class="brand" href="#main">Peergos <span>PDF Studio</span></a><span class="privacy">Traitement local dans votre navigateur</span></header>
-  <main id="main" class="shell">
+  <main id="main" tabindex="-1" class="shell">
     <section class="intro"><p class="eyebrow">DOCUMENTS PRIVÉS</p><h1>Vos PDF, vos outils</h1><p>Choisissez les documents via le sélecteur Peergos. Les opérations sont effectuées dans cette page et le résultat est exporté avec le dialogue Peergos.</p></section>
     <div id="status" class="status" role="status" aria-live="polite"></div>
     <section class="panel">
@@ -31,5 +50,6 @@
     </section>
     <p class="footnote">Aucun PDF n’est envoyé à un service externe. L’export demande une confirmation dans le dialogue de sauvegarde Peergos. Les PDFs très volumineux peuvent dépasser la mémoire disponible dans le navigateur.</p>
   </main>
+    <script src="js/global-nav.js" defer></script>
 </body>
 </html>
