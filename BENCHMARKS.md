@@ -221,3 +221,24 @@ Le besoin porte sur une liste d'images décompressées dans une application Java
 Approche intégrée : le défilement observe les slots dans le lecteur avec une marge de 120 pixels; au plus deux décompressions s'exécutent en même temps et trois ressources d'image sont conservées. Les URL sont révoquées à la sortie de fenêtre et au changement de mode/archive ou à pagehide. Si `IntersectionObserver` manque, le lecteur bascule en mode Page simple avec un message; aucune décompression massive n'est lancée. Les 2 000 slots légers restent présents dans le DOM : seule la gestion des images et de leurs URL est fenêtrée, ce n'est pas une virtualisation complète de la liste. Les plafonds de ressources n'imposent pas de plafond à la mémoire décodée par le navigateur pour une image haute résolution.
 
 La progression capture le chemin et l'index avant toute attente réseau, n'écrit pas après une erreur HTTP/réseau/JSON/structure et sérialise les opérations lecture-fusion-écriture pour préserver les autres archives. Seul un HTTP 404 représente l'absence initiale de fichier de progression. Les tests emploient de petites ressources factices, pas de gros CBZ/ZIP ni de fichiers utilisateur.
+
+## Cycle 24 — Refus des planches Comic Reader à dimensions dangereuses
+
+### Audit interne
+
+Les plafonds du Cycle 23 bornent les décompressions simultanées et le nombre d'URL objet résidentes, sans borner le coût du décodeur natif pour une image unique. Une petite image encodée peut annoncer des dimensions très élevées; attendre `img.src` pour découvrir ces dimensions laisse alors le navigateur allouer une surface de décodage disproportionnée. De plus, la taille `uncompressedSize` est fournie par le répertoire central non fiable d'une archive ZIP et ne suffit pas à garantir la taille de sortie réellement lue.
+
+### Sources comparées
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [Sharp](https://github.com/lovell/sharp) et [sa documentation `limitInputPixels`](https://github.com/lovell/sharp/blob/main/docs/src/content/docs/api-constructor.md) | Projet MIT; documentation d'une limite largeur × hauteur, avec hypothèse de métadonnées fiables. Aucun code ni paquet repris; Sharp n'est pas ajouté à l'application navigateur. | Fixer un plafond de pixels explicite par image et le vérifier à partir de signatures/en-têtes d'image non fiables avant d'envoyer les données au décodeur navigateur. |
+| Bundle JSZip local et tests synthétiques du Comic Reader | Version et provenance figées dans `THIRD_PARTY_NOTICES.md`; aucune dépendance nouvelle. Les informations de taille d'un ZIP ne sont pas une preuve de taille de sortie. | Employer les tailles déclarées seulement pour rejeter tôt; borner également les octets réellement produits par image et interrompre la lecture au dépassement. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Refuser avant chargement les images invalides ou dépassant 48 Mio encodés / 16 Mpx, et ne pas faire confiance à la taille ZIP déclarée seule | 10 | 10 | 6 | 16,7 | Retenue |
+
+Approche intégrée : les constantes de limite sont explicites, la signature et les dimensions sont lues dans un préfixe borné, et l'image n'est pas exposée par URL objet/`img.src` avant validation du format, de l'extension et du compte de pixels. Les formats autorisés restent JPEG, PNG, WebP et GIF. Le nombre d'octets réellement sortis de la décompression est borné à 48 Mio par membre; l'en-tête central permet un rejet rapide mais ne remplace pas ce contrôle. Les limites existantes de 150 Mio par archive compressée, 500 Mio cumulés estimés, 2 000 pages et, en mode vertical, 2 décompressions/3 ressources restent en vigueur. Les tests emploient des en-têtes et flux minuscules synthétiques, jamais de médias utilisateur. Une instance Peergos authentifiée, des archives réelles, les limites réelles du navigateur et la persistance restent hors validation.
