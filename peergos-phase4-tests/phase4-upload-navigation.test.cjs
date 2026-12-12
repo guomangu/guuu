@@ -112,6 +112,8 @@ function makeNavigationHarness(guard, { referrer = 'https://guuu.fr/apps/kanban/
   const window = {
     MediaCenterUploadNavigation: guard,
     location,
+    setTimeout() { return {}; },
+    clearTimeout() {},
     history: {
       length: historyLength,
       back() { historyCalls.push('back'); },
@@ -249,7 +251,7 @@ test('beforeunload requests only the browser warning and never claims the queue 
   assert.equal(event.defaultPrevented, true);
   assert.equal(event.returnValue, '', 'the app requests the native browser warning without promising resumability');
   const html = read('peergos-mediacenter/assets/index.html');
-  assert.match(html, /sélection locale sera perdue|perd la sélection locale/i);
-  assert.match(html, /sans reprise automatique garantie/i);
+  assert.match(html, /sélection locale disparaît/i);
+  assert.match(html, /aucun offset ne peut être restauré automatiquement/i);
   assert.doesNotMatch(html, /\b(?:reprendra|repartira) automatiquement\b/i);
 });

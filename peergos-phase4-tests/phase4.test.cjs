@@ -113,7 +113,12 @@ function globalNavHarness({ historyLength = 1, referrer = '', origin = 'https://
       if (selector === '[data-global-back]') return button;
       return null;
     },
+    querySelectorAll() { return []; },
     getBoundingClientRect() { return { height: 48 }; },
+    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; },
+    setAttribute(name, value) { this.attributes.set(name, value); },
+    removeAttribute(name) { this.attributes.delete(name); },
+    attributes: new Map(),
   };
   const document = {
     referrer,
@@ -124,6 +129,8 @@ function globalNavHarness({ historyLength = 1, referrer = '', origin = 'https://
     location: { origin, assign(href) { actions.assigned.push(href); } },
     history: { length: historyLength, back() { actions.back += 1; } },
     addEventListener(type) { if (type === 'resize') actions.resizeListeners += 1; },
+    setTimeout() { return {}; },
+    clearTimeout() {},
   };
 
   vm.runInNewContext(fs.readFileSync(path.join(repoRoot, 'peergos-mediacenter/assets/js/global-nav.js'), 'utf8'), {
@@ -136,10 +143,14 @@ function globalNavHarness({ historyLength = 1, referrer = '', origin = 'https://
     actions,
     buttonListeners,
     menuListeners,
-    clickBack() {
+    async clickBack() {
       const callback = buttonListeners.get('click');
       assert.equal(typeof callback, 'function', 'the native back button has a click handler');
       callback();
+      for (let attempt = 0; attempt < 30 && nav.getAttribute('aria-busy') === 'true'; attempt += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.notEqual(nav.getAttribute('aria-busy'), 'true', 'the navigation guard has settled');
     },
   };
 }
@@ -1140,12 +1151,12 @@ test('all eight interfaces expose the same-origin global app menu and identify t
   assert.doesNotMatch(sharedNavigationScripts[0], /https?:\/\//i, 'navigation code contains no hard-coded origin');
 });
 
-test('global Back uses same-origin history and falls back home for empty, external, or invalid referrers', () => {
+test('global Back uses same-origin history and falls back home for empty, external, or invalid referrers', async () => {
   const sameOrigin = globalNavHarness({
     historyLength: 2,
     referrer: 'https://preview.guuu.test/apps/kanban/',
   });
-  sameOrigin.clickBack();
+  await sameOrigin.clickBack();
   assert.equal(sameOrigin.actions.back, 1, 'same-origin deep-link history is traversed');
   assert.deepEqual(sameOrigin.actions.assigned, []);
 
@@ -1156,7 +1167,7 @@ test('global Back uses same-origin history and falls back home for empty, extern
     { name: 'malformed referrer', historyLength: 5, referrer: 'not an absolute URL' },
   ]) {
     const harness = globalNavHarness(scenario);
-    harness.clickBack();
+    await harness.clickBack();
     assert.equal(harness.actions.back, 0, `${scenario.name} does not leave the preview origin`);
     assert.deepEqual(harness.actions.assigned, ['/'], `${scenario.name} returns to Media Center`);
   }
