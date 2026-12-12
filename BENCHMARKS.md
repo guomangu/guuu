@@ -354,3 +354,20 @@ sur `main` avec de petits octets synthétiques et `ffprobe` simulé.
 La note de licence ne constitue pas un audit de toute la distribution Python du
 poste; elle identifie la licence de la source officielle consultée. Le jalon
 n'ajoute aucune dépendance et ne reprend aucun code Python externe.
+
+## Cycle 30 — Import isolé des tests de plafonds média
+
+### Comparaison et sources
+
+| Source | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [Documentation officielle Python — `unittest.mock`](https://docs.python.org/3/library/unittest.mock.html) et [licence Python](https://docs.python.org/3/license.html) | La documentation officielle explique l’isolation avec des remplacements contrôlés; la distribution Python publiée par la PSF est sous Python Software Foundation License Version 2. Aucun code n’est repris. | Instrumenter séparément l’import du module et remplacer les frontières système dans les tests qui en ont besoin. La détection de systemd ne doit être évaluée qu’au début d’un test d’intégration qui peut réellement l’utiliser. |
+| `tests/phase5/test_media_resource_caps.py` | Code interne; aucune dépendance ajoutée. | Garder les parseurs, limites mémoire, configurations et chemins de sortie synthétiques utilisables dans un checkout vierge, tout en conservant le skip des tests d’intégration réels. |
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Différer la sonde systemd hors de l’import, protéger l’absence de processus à l’import et valider la liste synthétique depuis un export propre | 8 | 10 | 3 | 26,7 | Retenue |
+
+L’audit cible uniquement l’isolation des tests et leur reproductibilité. Les références servent à comparer les pratiques de remplacement de dépendances; aucun code Python externe, exécutable ou paquet n’est repris ou ajouté.
