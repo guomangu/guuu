@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-13T00:38:13+01:00_
+_Dernière mise à jour : 2026-12-13T00:38:37+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -98,5 +98,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Intégré sur main au commit 4eb9d56. Mesure CPU per-CPU sur l’affinité, fail-closed; nouveau CLI local `ingest-media.py clip` pour cut/remux/MP3/AAC sous cgroup adaptatif, source intacte, sortie bornée/no-clobber, attente initiale et exécution sans échéance avec contrôles mémoire continus. Upload browser : baisse rapide jusqu’à 1 %, recovery +1 point après 30 s réactives. Main/worktrees propres. Tests main : Python synthétique 14/14, Node 3/3, node-check/py_compile/diff-check PASS. UI Clip Studio WASM reste fermée et le CLI séparé manuel; aucune conversion/cgroup/browser réel.
 - [ ] **Cycle 34 — Accès UI sûr au traitement média natif** (`PENDING` — 2026-12-13T00:38:13+01:00)
   - Audit terminé : le plafond 30 % est intégré/tests; l’accès UI reste bloqué tant qu’aucun service authentifié, file bornée/annulable et retour de résultat lié au grant Peergos n’existe. preview_api.py est un mock et ne doit pas recevoir de média. L’UI reste fail-closed. Rapport QA_CYCLE34.md.
-- [ ] **Cycle 35 — Conception d’un service média authentifié et plafonné** (`PENDING` — 2026-12-13T00:38:13+01:00)
-  - Concevoir un contrat/API de jobs Clip sûr avant toute liaison UI : authentification liée à la session/grant Peergos, CSRF/origine, streaming borné, quota disque/RAM/CPU à 30 %, file bornée, annulation confirmée et résultat propre au propriétaire. N’utiliser ni preview_api ni données média réelles. Si l’identité ne peut être vérifiée, conserver le blocage.
+- [ ] **Cycle 35 — Conception d’un service média authentifié et plafonné** (`IN_PROGRESS` — 2026-12-13T00:38:37+01:00)
+  - Audit/conception en cours pour un traitement Clip accessible depuis l’UI/mobile, limité au budget 30 %, avec session/grant vérifiables, streaming, quota disque/RAM, file bornée, annulation et retour propriétaire. Aucun service réel/média/secret; si l’authentification Peergos ne se vérifie pas côté serveur, ne pas exposer l’endpoint.
