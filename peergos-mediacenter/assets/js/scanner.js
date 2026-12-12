@@ -29,6 +29,12 @@
     return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : null;
   }
 
+  function isoCalendarDate(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+    const date = new Date(value + "T00:00:00.000Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : "";
+  }
+
   function seasonNumberFromFolderName(value) {
     const match = typeof value === "string" && value.trim().match(/^(?:saison|season)\s*0*(\d+)$/i);
     if (!match) return null;
@@ -41,6 +47,8 @@
       type: "",
       title: "",
       year: null,
+      releaseDate: "",
+      airDate: "",
       overview: "",
       genres: [],
       rating: null,
@@ -60,6 +68,8 @@
       type,
       title: cleanText(raw.title, "", 300),
       year: Number.isInteger(raw.year) ? boundedNumber(raw.year, 1800, 2200) : null,
+      releaseDate: raw.type === "movie" ? isoCalendarDate(raw.releaseDate) : "",
+      airDate: raw.type === "series" || raw.type === "episode" ? isoCalendarDate(raw.airDate) : "",
       overview: cleanText(raw.overview, "", 20000),
       genres: Array.isArray(raw.genres) ? raw.genres.filter((item) => typeof item === "string").slice(0, 30).map((item) => item.slice(0, 100)) : [],
       rating: boundedNumber(raw.rating, 0, 10),
@@ -123,6 +133,8 @@
       subtitles: kind === "music" ? [] : subtitleEntries(files, meta, path),
       children: [],
     };
+    if (kind === "movie" && meta.releaseDate) record.releaseDate = meta.releaseDate;
+    if (kind === "episode" && meta.airDate) record.airDate = meta.airDate;
     return record;
   }
 
@@ -197,6 +209,7 @@
           subtitles: [],
           children: [],
         };
+        if (metadata.airDate) series.airDate = metadata.airDate;
         for (const subfolder of listing.subFolders) {
           const descendants = await walk(grant, joinPath(folderPath, subfolder), depth + 1);
           series.children.push(...descendants);
