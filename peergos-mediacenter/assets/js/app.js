@@ -485,6 +485,11 @@
       if (!groups.has(key)) groups.set(key, { key, number, label: number === null ? 'Saison inconnue' : number === 0 ? 'Spéciaux' : `Saison ${number}`, entries: [] });
       groups.get(key).entries.push({ episode, index, number: episodeNumber(episode) });
     });
+    (Array.isArray(item.seasonNumbers) ? item.seasonNumbers : []).forEach((number) => {
+      if (!Number.isInteger(number) || number < 0 || number > 9999) return;
+      const key = String(number);
+      if (!groups.has(key)) groups.set(key, { key, number, label: number === 0 ? 'Spéciaux' : `Saison ${number}`, entries: [] });
+    });
     return [...groups.values()]
       .sort((left, right) => compareNumbersWithUnknownLast(left.number, right.number))
       .map((group) => ({
