@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-12T23:35:47+01:00_
+_Dernière mise à jour : 2026-12-12T23:38:29+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -94,5 +94,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Périmètre supersédé par le jalon adaptatif détaillé ci-dessous. Les chemins régulés sont intégrés; la conversion navigateur sans contrôle Clip Studio est suspendue fail-closed, et le téléverseur natif Peergos dans Chrome reste hors contrôle du projet.
 - [x] **Cycle 32 — Budget CPU adaptatif pour upload et conversion média** (`DONE` — 2026-12-12T23:35:47+01:00)
   - Intégré sur main au commit 89386ab. Media Center : blocs de 1 Mio, duty cycle ajusté selon le retard event-loop (signal indirect, pas une mesure/cap CPU global). FFmpeg natif : quota cgroup adaptatif ≤ moitié du CPU libre mesuré, plafond 50 % d’un cœur, vérification fail-closed et freeze à budget nul. Clip Studio FFmpeg WASM suspendu fail-closed avant tout chargement/lecture/Worker/export. Validation ciblée sur main : upload 6/6, config/quota 8/8, CPU natif simulé 9/9, garde Clip 3/3; node-check/diff-check PASS. Aucun test runtime lourd, navigateur, média ou cgroup/service réel; navigateur Peergos uploader et charge inter-échantillons restent hors garantie.
-- [ ] **Cycle 33 — Contrôle CPU adaptatif sûr pour Clip Studio WASM** (`PENDING` — 2026-12-12T23:35:47+01:00)
-  - Concevoir un mécanisme réellement contrôlable pour la conversion navigateur (ou remplacer le chemin WASM par une exécution isolée sous quota natif), avec pause/reprise et vérification sans exécuter de vraie conversion avant critères de sécurité. Garder la conversion WASM suspendue jusqu’à validation; inclure les parcours UI et tests simulés.
+- [ ] **Cycle 33 — Contrôle CPU adaptatif sûr pour Clip Studio WASM** (`IN_PROGRESS` — 2026-12-12T23:38:29+01:00)
+  - Audit/implémentation en cours. Priorité à un chemin de conversion réellement contrôlé (native/cgroup si nécessaire); la conversion WASM reste suspendue fail-closed. Aucun test de conversion réelle, navigateur, service ou média.
