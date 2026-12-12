@@ -34,7 +34,7 @@ services:
     mem_limit: "${PEERGOS_MEMORY_LIMIT:?Set PEERGOS_MEMORY_LIMIT in .env}"
     cpus: "${PEERGOS_CPU_LIMIT:?Set PEERGOS_CPU_LIMIT in .env}"
     volumes:
-      - ${PEERGOS_DATA_DIR:-./peergos-data}:/opt/peergos/data
+      - "${PEERGOS_DATA_DIR:-./peergos-data}:/opt/peergos/data"
     expose:
       - "8000"
     ports:
@@ -54,5 +54,5 @@ services:
       PEERGOS_DOMAIN: ${PEERGOS_DOMAIN:?Set PEERGOS_DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${CADDY_DATA_DIR:-./caddy-data}:/data
-      - ${CADDY_CONFIG_DIR:-./caddy-config}:/config
+      - "${CADDY_DATA_DIR:-./caddy-data}:/data"
+      - "${CADDY_CONFIG_DIR:-./caddy-config}:/config"
