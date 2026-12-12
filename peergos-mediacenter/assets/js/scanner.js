@@ -37,6 +37,8 @@
       genres: [],
       rating: null,
       durationMinutes: null,
+      seasonNumber: null,
+      episodeNumber: null,
       cast: [],
       videoFile: "",
       subtitles: [],
@@ -54,6 +56,9 @@
       genres: Array.isArray(raw.genres) ? raw.genres.filter((item) => typeof item === "string").slice(0, 30).map((item) => item.slice(0, 100)) : [],
       rating: boundedNumber(raw.rating, 0, 10),
       durationMinutes: boundedNumber(raw.durationMinutes, 0),
+      // Episode numbering is optional sidecar metadata; season 0 represents specials.
+      seasonNumber: Number.isInteger(raw.seasonNumber) ? boundedNumber(raw.seasonNumber, 0, 9999) : null,
+      episodeNumber: Number.isInteger(raw.episodeNumber) ? boundedNumber(raw.episodeNumber, 0, 9999) : null,
       cast: Array.isArray(raw.cast) ? raw.cast.filter((item) => typeof item === "string").slice(0, 50).map((item) => item.slice(0, 200)) : [],
       videoFile: cleanText(raw.videoFile),
       subtitles: Array.isArray(raw.subtitles) ? raw.subtitles.filter((item) => item && typeof item === "object" && typeof item.file === "string").slice(0, 32).map((item) => ({
@@ -93,6 +98,8 @@
       title: safeTitle,
       type: kind,
       year: meta.year,
+      seasonNumber: kind === "episode" ? meta.seasonNumber : null,
+      episodeNumber: kind === "episode" ? meta.episodeNumber : null,
       overview: meta.overview,
       genres: meta.genres,
       rating: meta.rating,
