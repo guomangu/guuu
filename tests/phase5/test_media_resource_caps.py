@@ -180,11 +180,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         self.assertFalse(ingest_media.cpu_quota_sample_due(20.0, 15.0, interval_seconds=5.1))
 
     def test_initial_zero_budget_waits_in_five_second_samples_until_positive_capacity(self):
-        stats = iter((
-            "cpu 100 0 0 900 0 0 0 0\n",
-            "cpu 200 0 0 900 0 0 0 0\n",
-            "cpu 280 0 0 920 0 0 0 0\n",
-        ))
+        stats = iter(((1000, 900), (1100, 900), (1200, 920)))
         sleeps = []
         monotonic = [0.0]
 
@@ -211,10 +207,11 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         reads = []
         sleeps = []
         monotonic = [0.0]
+        zero_samples = iter(((1000, 900), (1100, 900), (1200, 900)))
 
         def fixed_zero_capacity():
             reads.append(None)
-            return "cpu 100 0 0 900 0 0 0 0\n"
+            return next(zero_samples)
 
         def fake_sleep(seconds):
             sleeps.append(seconds)
@@ -242,7 +239,9 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
 
         with (
             mock.patch.object(ingest_media, "_systemd_media_command") as make_scope,
-            mock.patch.object(ingest_media, "_media_process_lock") as acquire_lock,
+            mock.patch.object(ingest_media, "_media_process_lock", return_value=987654) as acquire_lock,
+            mock.patch.object(ingest_media.fcntl, "flock") as unlock_fake_fd,
+            mock.patch.object(ingest_media.os, "close") as close_lock,
             mock.patch.object(ingest_media.subprocess, "Popen") as popen,
         ):
             with self.assertRaisesRegex(ingest_media.IngestError, "zero CPU budget"):
@@ -258,8 +257,71 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
                 )
 
         make_scope.assert_not_called()
-        acquire_lock.assert_not_called()
+        acquire_lock.assert_called_once_with()
+        unlock_fake_fd.assert_called_once_with(987654, ingest_media.fcntl.LOCK_UN)
+        close_lock.assert_called_once_with(987654)
         popen.assert_not_called()
+
+    def test_run_program_applies_only_synthetic_cpu_samples_spaced_by_five_seconds(self):
+        monotonic = [0.0]
+        cpu_samples = iter(((2000, 950), (3000, 950), (4000, 1900)))
+        transitions = []
+
+        class FakePipe:
+            def read(self, _limit):
+                return b""
+
+            def close(self):
+                return None
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = FakePipe()
+                self.stderr = FakePipe()
+                self.returncode = None
+
+            def wait(self, timeout=None):
+                monotonic[0] += timeout or 0
+                if monotonic[0] >= 16:
+                    self.returncode = 0
+                    return 0
+                raise ingest_media.subprocess.TimeoutExpired("synthetic-media-child", timeout)
+
+            def kill(self):
+                self.returncode = -9
+
+        def fake_budget_applier(unit, memory_bytes, desired, applied, frozen):
+            transitions.append((monotonic[0], unit, memory_bytes, desired, applied, frozen))
+            return (1, True) if desired == 0 else (desired, False)
+
+        with (
+            mock.patch.object(ingest_media, "_systemd_media_command", return_value=(["/mock/systemd-run"], "synthetic.scope")),
+            mock.patch.object(ingest_media, "_media_process_lock", return_value=987654),
+            mock.patch.object(ingest_media.fcntl, "flock"),
+            mock.patch.object(ingest_media.os, "close"),
+            mock.patch.object(ingest_media, "_confirm_systemd_scope_inactive"),
+        ):
+            completed = ingest_media.run_program(
+                ["/mock/ffmpeg"],
+                timeout=20,
+                memory_limit_bytes=256 * 1024**2,
+                cpu_quota_percent=50,
+                host_min_available_bytes=512 * 1024**2,
+                _cpu_stat_reader=lambda: next(cpu_samples),
+                _available_cpu_count_provider=lambda: 4,
+                _budget_applier=fake_budget_applier,
+                _process_factory=lambda *_args, **_kwargs: FakeProcess(),
+                _clock=lambda: monotonic[0],
+                _sleeper=lambda _seconds: None,
+                _headroom_checker=lambda: None,
+                _initial_budget_waiter=lambda *_args, **_kwargs: (50, (1000, 900)),
+            )
+
+        self.assertEqual(0, completed.returncode)
+        self.assertEqual([5, 10, 15], [transition[0] for transition in transitions])
+        self.assertEqual([10, 0, 50], [transition[3] for transition in transitions])
+        self.assertEqual([50, 10, 1], [transition[4] for transition in transitions])
+        self.assertEqual([False, False, True], [transition[5] for transition in transitions])
 
     def test_fake_quota_transitions_reduce_freeze_recover_and_cap_at_fifty(self):
         events = []
@@ -327,6 +389,8 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
             )
         self.assertEqual([("synthetic.scope", 20)], events)
 
+
+class CgroupIntegrationTests(unittest.TestCase):
     def test_actual_child_cgroup_limits_and_synthetic_ffmpeg_rss(self):
         require_systemd_user_manager(self)
         if not shutil.which("ffmpeg"):
@@ -343,14 +407,14 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         )
         cap = 256 * 1024**2
         completed = ingest_media.run_program(
-            [sys.executable, "-c", probe], timeout=10, memory_limit_bytes=cap, cpu_cores=1,
+            [sys.executable, "-c", probe], timeout=10, memory_limit_bytes=cap, cpu_quota_percent=50,
             host_min_available_bytes=512 * 1024**2,
         )
         cgroup_limits = json.loads(completed.stdout)
         self.assertEqual(str(cap), cgroup_limits["memory"])
         self.assertEqual("0", cgroup_limits["swap"])
         quota, period = (int(value) for value in cgroup_limits["cpu"].split())
-        self.assertEqual(1, quota // period)
+        self.assertEqual(50 * period, quota * 100)
 
         ffmpeg = shutil.which("ffmpeg")
         assert ffmpeg
@@ -360,7 +424,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
             "-c:v", "libx264", "-preset", "ultrafast", "-threads:v", "1", "-an", "-f", "null", "-",
         ]
         measurement = ingest_media.run_program(
-            command, timeout=30, memory_limit_bytes=cap, cpu_cores=1,
+            command, timeout=30, memory_limit_bytes=cap, cpu_quota_percent=50,
             host_min_available_bytes=512 * 1024**2,
         )
         rss_match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", measurement.stderr)
@@ -372,8 +436,8 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         self.assertGreater(peak_rss_kib, 0)
         self.assertLess(peak_rss_kib, cap // 1024)
         # /usr/bin/time rounds a short sub-second cgroup sample and can report
-        # a few percent over 100 despite the exact cpu.max=1-core assertion.
-        self.assertLessEqual(cpu_percent, 110)
+        # slightly above 50 despite the exact cpu.max=50%-of-one-core assertion.
+        self.assertLessEqual(cpu_percent, 60)
         print(f"Synthetic FFmpeg: peak RSS {peak_rss_kib} KiB; CPU {cpu_percent}%; cgroup memory.max {cgroup_limits['memory']}; cpu.max {cgroup_limits['cpu']}.")
 
     def test_actual_cgroup_memory_max_stops_an_oversized_synthetic_child(self):
@@ -381,7 +445,7 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         script = "data=bytearray(512*1024*1024); [data.__setitem__(i,1) for i in range(0,len(data),4096)]"
         with self.assertRaisesRegex(ingest_media.IngestError, "cgroup memory ceiling"):
             ingest_media.run_program(
-                [sys.executable, "-c", script], timeout=20, memory_limit_bytes=256 * 1024**2, cpu_cores=1,
+                [sys.executable, "-c", script], timeout=20, memory_limit_bytes=256 * 1024**2, cpu_quota_percent=50,
                 host_min_available_bytes=512 * 1024**2,
             )
 
@@ -445,7 +509,7 @@ class HostMemoryGateTests(unittest.TestCase):
                     ingest_media.run_program(
                         [sys.executable, "-c", "raise SystemExit(99)"],
                         memory_limit_bytes=cap,
-                        cpu_cores=1,
+                        cpu_quota_percent=50,
                         host_min_available_bytes=reserve,
                     )
                 self.assertIn("MemAvailable", str(caught.exception))
@@ -477,7 +541,7 @@ class HostMemoryGateTests(unittest.TestCase):
                     [sys.executable, "-c", "import time; time.sleep(20)"],
                     timeout=10,
                     memory_limit_bytes=cap,
-                    cpu_cores=1,
+                    cpu_quota_percent=50,
                     host_min_available_bytes=reserve,
                 )
 
