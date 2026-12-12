@@ -5,6 +5,7 @@
   const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const $ = (selector) => document.querySelector(selector);
   const state = { grants: [], files: [], current: null, dirty: false, directFolder: null };
+  const MAX_PREVIEW_CHARACTERS = 100000;
 
   function setStatus(message, kind = 'info') {
     const node = $('#status'); node.textContent = message; node.dataset.kind = kind;
@@ -129,27 +130,117 @@
     });
   }
 
-  function renderPreview(markdown) {
-    const target = $('#preview'); target.replaceChildren();
-    const lines = String(markdown).split(/\r?\n/);
+  function safeLinkUrl(value) {
+    if (typeof value !== 'string' || !value || /[\u0000-\u001f\u007f-\u009f\\\s]/.test(value)) return null;
+    if (!/^https?:\/\//i.test(value) || value.startsWith('//')) return null;
+    try {
+      const url = new URL(value);
+      if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.hostname || url.username || url.password) return null;
+      return url.href;
+    } catch { return null; }
+  }
+
+  function appendInline(parent, source, depth = 0) {
+    const text = String(source);
+    if (depth >= 8) { parent.append(document.createTextNode(text)); return; }
+
+    // This small tokenizer recognizes only complete tokens. An unmatched delimiter
+    // therefore remains part of a text node instead of being dropped or interpreted.
+    const tokens = /`([^`\r\n]+)`|\[([^\]\r\n]+)\]\(([^)\r\n]+)\)|\*\*([^*\r\n]+)\*\*|__([^_\r\n]+)__|\*([^*\r\n]+)\*|_([^_\r\n]+)_/g;
+    let cursor = 0;
+    let match;
+    while ((match = tokens.exec(text))) {
+      if (match.index > cursor) parent.append(document.createTextNode(text.slice(cursor, match.index)));
+      const raw = match[0];
+      if (match[1] !== undefined) {
+        const code = document.createElement('code'); code.textContent = match[1]; parent.append(code);
+      } else if (match[2] !== undefined) {
+        const href = safeLinkUrl(match[3]);
+        if (!href) parent.append(document.createTextNode(raw));
+        else {
+          const anchor = document.createElement('a');
+          anchor.href = href; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer';
+          appendInline(anchor, match[2], depth + 1); parent.append(anchor);
+        }
+      } else if (match[4] !== undefined || match[5] !== undefined) {
+        const strong = document.createElement('strong');
+        appendInline(strong, match[4] === undefined ? match[5] : match[4], depth + 1); parent.append(strong);
+      } else {
+        const emphasis = document.createElement('em');
+        appendInline(emphasis, match[6] === undefined ? match[7] : match[6], depth + 1); parent.append(emphasis);
+      }
+      cursor = tokens.lastIndex;
+    }
+    if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
+  }
+
+  function renderPreview(markdown, previewTarget = $('#preview')) {
+    if (!previewTarget || typeof previewTarget.replaceChildren !== 'function') return;
+    previewTarget.replaceChildren();
+    const fullSource = String(markdown);
+    const truncated = fullSource.length > MAX_PREVIEW_CHARACTERS;
+    let source = fullSource.slice(0, MAX_PREVIEW_CHARACTERS);
+    // Avoid ending the preview on half of a UTF-16 surrogate pair.
+    const lastCodeUnit = source.charCodeAt(source.length - 1);
+    if (truncated && lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF) source = source.slice(0, -1);
+    const lines = source.replace(/\r\n?/g, '\n').split('\n');
     let list = null;
-    for (const line of lines) {
+    let listType = null;
+    let hasContent = false;
+
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      const fence = line.match(/^ {0,3}(`{3,})(.*)$/);
+      if (fence) {
+        const fenceLength = fence[1].length;
+        const codeLines = [];
+        index += 1;
+        let closedFence = false;
+        while (index < lines.length) {
+          const closingFence = lines[index].match(/^ {0,3}(`+)\s*$/);
+          if (closingFence && closingFence[1].length >= fenceLength) { closedFence = true; break; }
+          codeLines.push(lines[index]); index += 1;
+        }
+        if (!closedFence) codeLines.unshift(line);
+        const pre = document.createElement('pre'); const code = document.createElement('code');
+        code.textContent = codeLines.join('\n'); pre.append(code); previewTarget.append(pre); hasContent = true;
+        list = null; listType = null;
+        continue;
+      }
+
       const heading = line.match(/^(#{1,6})\s+(.+)$/);
       const bullet = line.match(/^\s*[-*+]\s+(.+)$/);
-      if (bullet) {
-        if (!list) { list = document.createElement('ul'); target.append(list); }
-        const item = document.createElement('li'); item.textContent = bullet[1]; list.append(item); continue;
+      const ordered = line.match(/^\s*\d{1,9}[.)]\s+(.+)$/);
+      if (bullet || ordered) {
+        const nextType = bullet ? 'ul' : 'ol';
+        if (!list || listType !== nextType) {
+          list = document.createElement(nextType); previewTarget.append(list); listType = nextType;
+        }
+        const item = document.createElement('li'); appendInline(item, (bullet || ordered)[1]); list.append(item); hasContent = true;
+        continue;
       }
-      list = null;
+      list = null; listType = null;
       if (!line.trim()) continue;
       let node;
-      if (heading) { node = document.createElement(`h${heading[1].length}`); node.textContent = heading[2]; }
-      else if (/^>\s?/.test(line)) { node = document.createElement('blockquote'); node.textContent = line.replace(/^>\s?/, ''); }
-      else { node = document.createElement('p'); node.textContent = line; }
-      target.append(node);
+      if (heading) node = document.createElement(`h${heading[1].length}`);
+      else if (/^>\s?/.test(line)) node = document.createElement('blockquote');
+      else node = document.createElement('p');
+      const body = heading ? heading[2] : /^>\s?/.test(line) ? line.replace(/^>\s?/, '') : line;
+      appendInline(node, body); previewTarget.append(node); hasContent = true;
     }
-    if (!target.childNodes.length) { const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = 'Aperçu vide.'; target.append(empty); }
+
+    if (!hasContent) {
+      const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = 'Aperçu vide.'; previewTarget.append(empty);
+    }
+    if (truncated) {
+      const notice = document.createElement('p'); notice.className = 'preview-truncated'; notice.setAttribute('role', 'status');
+      notice.textContent = `Aperçu limité aux ${MAX_PREVIEW_CHARACTERS.toLocaleString('fr-FR')} premiers caractères. Le texte complet reste disponible dans l’éditeur et pour l’enregistrement.`;
+      previewTarget.append(notice);
+    }
   }
+
+  // Expose the renderer as a small, dependency-free test surface.
+  window.WikiMarkdownPreview = Object.freeze({ render: renderPreview, maxCharacters: MAX_PREVIEW_CHARACTERS });
 
   function updateDirty() {
     state.dirty = true;

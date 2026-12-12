@@ -98,3 +98,9 @@
   .global-app-menu > summary { min-height: 2.1rem; padding: .3rem .45rem; }
   .global-current { grid-area: current; overflow: visible; font-size: .87rem; text-overflow: clip; white-space: normal; }
 }
+.preview ul,.preview ol { padding-left: 22px; }
+.preview a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.preview code { font: .9em/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: .08em .3em; }
+.preview pre { overflow: auto; max-width: 100%; margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.preview pre code { display: block; width: max-content; min-width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; white-space: pre; }
+.preview .preview-truncated { border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; color: var(--muted); font-size: .82rem; }
