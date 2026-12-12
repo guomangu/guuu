@@ -103,6 +103,37 @@ de l’appel à Compose. Le plafond de ressources s’applique uniquement au
 conteneur Peergos; il ne limite ni le navigateur, ni les autres processus de
 l’hôte.
 
+## Limites des outils média
+
+Les variables `MEDIA_FFMPEG_THREADS`, `MEDIA_FFMPEG_TIMEOUT_SECONDS`,
+`MEDIA_MAX_INPUT_BYTES` et `MEDIA_MAX_OUTPUT_BYTES` bornent le traitement
+local par FFmpeg. Les valeurs d’exemple utilisent deux threads, deux heures
+par défaut (quatre heures au maximum accepté par l’outil), 20 Gio par entrée
+et 30 Gio par sortie. Le traitement ne charge pas volontairement l’entrée
+complète en mémoire; les limites de taille protègent aussi le temps de calcul
+et l’espace de travail. Un dépassement arrête le travail et supprime la sortie
+temporaire, sans modifier la source.
+
+Clip Studio et la file d’import du Media Center sont des applications statiques
+isolées dans Peergos et ne doivent jamais télécharger ni lire `.env`. Leurs
+seules valeurs publiques autorisées sont `MEDIA_CLIP_INPUT_MAX_BYTES`,
+`MEDIA_CLIP_OUTPUT_MAX_BYTES`, `MEDIA_UPLOAD_CHUNK_BYTES`,
+`MEDIA_UPLOAD_MAX_FILES` et `MEDIA_UPLOAD_MAX_BYTES`. Avant d’envoyer ou
+d’installer les dossiers d’applications après une modification de ces valeurs,
+générer `media-limits.generated.js` à partir de cette liste blanche :
+
+```sh
+python3 tools/build_public_media_config.py
+```
+
+Le générateur accepte uniquement des entiers validés, écrit un petit objet
+`window.PEERGOS_MEDIA_LIMITS` dans les dossiers Clip Studio et Media Center,
+et ne copie aucune autre valeur de `.env`. Les deux fichiers générés sont
+ignorés par Git; exécuter le générateur après chaque checkout propre et avant
+le packaging des applications. Les valeurs codées par défaut côté interface
+restent prudentes si le fichier généré manque ou contient une configuration
+invalide; elles ne constituent pas une lecture dynamique de `.env`.
+
 Les serveurs preview sont des processus indépendants de Compose et lisent les
 valeurs preview du même `.env` sans exécuter son contenu. Depuis la racine :
 
