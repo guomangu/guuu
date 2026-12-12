@@ -1,11 +1,80 @@
 (() => {
   'use strict';
 
-  const MAX_INPUT_BYTES = 200 * 1024 * 1024;
+  const DEFAULT_INPUT_BYTES = 32 * 1024 * 1024;
+  const DEFAULT_OUTPUT_BYTES = 64 * 1024 * 1024;
+  const PUBLIC_LIMITS = window.PEERGOS_MEDIA_LIMITS && typeof window.PEERGOS_MEDIA_LIMITS === 'object'
+    ? window.PEERGOS_MEDIA_LIMITS
+    : {};
+  const MAX_INPUT_BYTES = readConfiguredLimit(PUBLIC_LIMITS.clipInputMaxBytes, DEFAULT_INPUT_BYTES);
+  const MAX_OUTPUT_BYTES = readConfiguredLimit(PUBLIC_LIMITS.clipOutputMaxBytes, DEFAULT_OUTPUT_BYTES);
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API_BASE = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const byId = (id) => document.getElementById(id);
-  const state = { file: null, name: '', bytes: null, ffmpeg: null, busy: false };
+  const state = { file: null, name: '', ffmpeg: null, busy: false, outputLimitHit: false };
+
+  function readConfiguredLimit(value, fallback) {
+    return Number.isSafeInteger(value) && value > 0 ? Math.min(value, fallback) : fallback;
+  }
+
+  function formatLimit(bytes) {
+    return `${Math.floor(bytes / 1048576)} MiB`;
+  }
+
+  function inputLimitMessage() {
+    return `Cette édition navigateur accepte des fichiers jusqu’à ${formatLimit(MAX_INPUT_BYTES)}. Pour un média plus volumineux, utilisez FFmpeg local avec ingest-media.py.`;
+  }
+
+  async function cancelResponse(response) {
+    try {
+      if (response && response.body && typeof response.body.cancel === 'function') await response.body.cancel();
+    } catch (error) {
+      // The response body is being discarded after the configured size limit.
+    }
+  }
+
+  async function readBoundedFile(response, name, maximumBytes) {
+    const declaredLength = Number(response.headers && response.headers.get('Content-Length'));
+    if (Number.isSafeInteger(declaredLength) && declaredLength > maximumBytes) {
+      await cancelResponse(response);
+      throw new Error(inputLimitMessage());
+    }
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      await cancelResponse(response);
+      throw new Error('Ce navigateur ne permet pas de borner la lecture du fichier Peergos. Téléchargez-le localement et utilisez FFmpeg sur votre poste.');
+    }
+
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const part = await reader.read();
+        if (part.done) break;
+        totalBytes += part.value.byteLength;
+        if (totalBytes > maximumBytes) {
+          await reader.cancel();
+          throw new Error(inputLimitMessage());
+        }
+        chunks.push(part.value);
+      }
+      const file = new File(chunks, name, { type: response.headers.get('Content-Type') || 'application/octet-stream' });
+      return file;
+    } catch (error) {
+      try { await reader.cancel(); } catch (cancelError) { /* Stream is already closed. */ }
+      throw error;
+    } finally {
+      chunks.length = 0;
+      try { reader.releaseLock(); } catch (error) { /* A cancelled stream may already be released. */ }
+    }
+  }
+
+  function clearSource() {
+    state.file = null;
+    state.name = '';
+    byId('source-name').textContent = 'Aucune vidéo sélectionnée';
+    byId('process').disabled = true;
+  }
 
   function status(message, kind = 'info') {
     const node = byId('status');
@@ -49,14 +118,13 @@
     else if (operation === 'audio-aac') args.push('-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart');
     else if (operation === 'cut-mp4' || operation === 'remux-mp4') args.push('-c', 'copy', '-movflags', '+faststart');
     else throw new Error('Choisissez une opération de traitement valide.');
-    args.push(outputName);
+    args.push('-fs', String(MAX_OUTPUT_BYTES), outputName);
     return args;
   }
 
   function showSource(name, file) {
     state.file = file || null;
     state.name = name;
-    state.bytes = null;
     byId('source-name').textContent = `${name}${file && Number.isFinite(file.size) ? ` · ${(file.size / 1048576).toFixed(1)} MiB` : ''}`;
     byId('process').disabled = !state.file;
     byId('progress-bar').style.width = '0%';
@@ -68,12 +136,11 @@
     const safePath = relativeDrivePath(path);
     const ext = extensionFrom(safePath);
     if (!['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) throw new Error('Ce type de fichier n’est pas pris en charge par Clip Studio.');
+    clearSource();
     status('Lecture du fichier sélectionné dans Peergos…', 'loading');
     const response = await fetch(`${API_BASE}${safePath}`, { credentials: 'same-origin' });
     if (!response.ok) throw new Error(`Peergos n’a pas pu lire ce fichier (HTTP ${response.status}).`);
-    const blob = await response.blob();
-    if (blob.size > MAX_INPUT_BYTES) throw new Error('Ce fichier dépasse la limite de 200 MiB de cette édition navigateur. Utilisez FFmpeg sur un poste local pour ce fichier.');
-    const file = new File([blob], safePath.split('/').pop(), { type: blob.type || 'application/octet-stream' });
+    const file = await readBoundedFile(response, safePath.split('/').pop(), MAX_INPUT_BYTES);
     showSource(file.name, file);
   }
 
@@ -95,18 +162,13 @@
     const file = event.target.files && event.target.files[0];
     if (!file) return;
     if (file.size > MAX_INPUT_BYTES) {
-      status('Ce fichier dépasse la limite de 200 MiB de cette édition navigateur.', 'error');
+      clearSource();
+      status(inputLimitMessage(), 'error');
       event.target.value = '';
       return;
     }
     showSource(file.name, file);
     event.target.value = '';
-  }
-
-  async function getBytes() {
-    if (!state.file) throw new Error('Sélectionnez d’abord une vidéo.');
-    if (!state.bytes) state.bytes = new Uint8Array(await state.file.arrayBuffer());
-    return state.bytes;
   }
 
   function localAsset(name) {
@@ -118,13 +180,21 @@
     if (!window.FFmpegWASM || typeof window.FFmpegWASM.FFmpeg !== 'function') throw new Error('Le wrapper FFmpeg local ne s’est pas chargé. Vérifiez les fichiers vendor.');
     status('Chargement du moteur mono-thread local (~31 MiB)…', 'loading');
     const ffmpeg = new window.FFmpegWASM.FFmpeg();
-    ffmpeg.on('log', ({ message }) => { if (/error|failed/i.test(message)) byId('progress-text').textContent = message.slice(0, 180); });
+    ffmpeg.on('log', ({ message }) => {
+      if (/file size limit exceeded/i.test(message)) state.outputLimitHit = true;
+      if (/error|failed/i.test(message)) byId('progress-text').textContent = message.slice(0, 180);
+    });
     ffmpeg.on('progress', ({ progress }) => {
       const percent = Math.max(0, Math.min(100, Math.round((Number(progress) || 0) * 100)));
       byId('progress-bar').style.width = `${percent}%`;
       byId('progress-text').textContent = `Traitement local · ${percent}%`;
     });
-    await ffmpeg.load({ coreURL: localAsset('ffmpeg-core.js'), wasmURL: localAsset('ffmpeg-core.wasm') });
+    try {
+      await ffmpeg.load({ coreURL: localAsset('ffmpeg-core.js'), wasmURL: localAsset('ffmpeg-core.wasm') });
+    } catch (error) {
+      try { ffmpeg.terminate(); } catch (terminateError) { /* The worker may already have stopped. */ }
+      throw error;
+    }
     state.ffmpeg = ffmpeg;
     return ffmpeg;
   }
@@ -146,7 +216,7 @@
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': contentType },
-      body: new Blob([bytes], { type: contentType })
+      body: bytes
     });
     if (!response.ok) throw new Error(`Le dialogue de sauvegarde Peergos a répondu HTTP ${response.status}.`);
   }
@@ -158,6 +228,8 @@
     let ffmpeg = null;
     let inputName = '';
     let outputName = '';
+    let inputBytes = null;
+    let resultBytes = null;
     try {
       const operation = currentOperation();
       const outputExtension = expectedOutputExtension(operation);
@@ -169,19 +241,25 @@
       if (end !== null && (!Number.isFinite(end) || end <= start)) throw new Error('La fin doit être un nombre supérieur au début.');
       outputName = safeName(byId('output-name').value);
       if (extensionFrom(outputName) !== outputExtension) throw new Error(`Le nom de sortie doit se terminer par .${outputExtension}.`);
+      if (!state.file || state.file.size > MAX_INPUT_BYTES) throw new Error(inputLimitMessage());
       ffmpeg = await ensureFFmpeg();
       const sourceExt = extensionFrom(state.name);
       inputName = `source.${sourceExt}`;
       if (outputName.toLowerCase() === inputName.toLowerCase()) throw new Error('Choisissez un nom différent de celui du fichier de travail.');
-      await ffmpeg.writeFile(inputName, await getBytes());
-      state.bytes = null;
+      inputBytes = new Uint8Array(await state.file.arrayBuffer());
+      if (inputBytes.byteLength > MAX_INPUT_BYTES) throw new Error(inputLimitMessage());
+      await ffmpeg.writeFile(inputName, inputBytes);
+      inputBytes = null;
+      state.outputLimitHit = false;
       const args = buildFFmpegArgs(operation, inputName, outputName, start, end);
       status('FFmpeg traite le média dans ce navigateur…', 'loading');
       byId('progress-bar').style.width = '0%';
       const exitCode = await ffmpeg.exec(args);
       if (exitCode !== 0) throw new Error(`FFmpeg a terminé avec le code ${exitCode}. Ce conteneur ou ce codec peut ne pas être inclus dans le moteur.`);
-      const result = await ffmpeg.readFile(outputName);
-      await exportToPeergos(outputName, result);
+      if (state.outputLimitHit) throw new Error(`Le résultat dépasse le plafond de ${formatLimit(MAX_OUTPUT_BYTES)}. Réduisez la durée de l’extrait.`);
+      resultBytes = await ffmpeg.readFile(outputName);
+      if (resultBytes.byteLength > MAX_OUTPUT_BYTES) throw new Error(`Le résultat dépasse le plafond de ${formatLimit(MAX_OUTPUT_BYTES)} et n’a pas été exporté.`);
+      await exportToPeergos(outputName, resultBytes);
       byId('progress-bar').style.width = '100%';
       byId('progress-text').textContent = 'Terminé';
       status('Export terminé. Enregistrez le fichier dans le dialogue Peergos.');
@@ -189,9 +267,15 @@
       status(`Traitement impossible : ${error.message}`, 'error');
       byId('progress-text').textContent = 'Échec';
     } finally {
+      inputBytes = null;
+      resultBytes = null;
       if (ffmpeg && inputName) await ffmpeg.deleteFile(inputName).catch(() => {});
       if (ffmpeg && outputName) await ffmpeg.deleteFile(outputName).catch(() => {});
-      state.bytes = null;
+      if (ffmpeg) {
+        try { ffmpeg.terminate(); } catch (error) { /* Termination is best-effort after cleanup. */ }
+        if (state.ffmpeg === ffmpeg) state.ffmpeg = null;
+      }
+      state.outputLimitHit = false;
       state.busy = false;
       byId('process').disabled = !state.file;
     }
@@ -204,6 +288,8 @@
     byId('local-file').addEventListener('change', pickLocalFile);
     byId('process').addEventListener('click', processMedia);
     byId('operation').addEventListener('change', updateOutputExtension);
+    const limits = byId('clip-resource-limits');
+    if (limits) limits.textContent = `Traitement mono-thread avec une limite de ${formatLimit(MAX_INPUT_BYTES)} par source et ${formatLimit(MAX_OUTPUT_BYTES)} par résultat. Les médias plus volumineux doivent être traités localement avec FFmpeg.`;
     const contextPath = new URLSearchParams(window.location.search).get('path');
     if (contextPath) loadPeergosPath(contextPath).catch((error) => status(`Ouverture impossible : ${error.message}`, 'error'));
   }

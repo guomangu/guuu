@@ -2,11 +2,22 @@
   "use strict";
 
   const MAX_CHUNK_BYTES = 5 * 1024 * 1024;
+  const DEFAULT_CHUNK_BYTES = MAX_CHUNK_BYTES;
+  const MAX_QUEUE_FILES = 1000;
+  const MAX_QUEUE_BYTES = 2 * 1024 * 1024 * 1024 * 1024;
+  const PROGRESS_EMIT_INTERVAL_MS = 250;
+  const PUBLIC_LIMITS = root.PEERGOS_MEDIA_LIMITS && typeof root.PEERGOS_MEDIA_LIMITS === "object"
+    ? root.PEERGOS_MEDIA_LIMITS
+    : {};
   const VIDEO_MIME_TYPES = {
     mkv: new Set(["video/x-matroska", "application/x-matroska", "application/octet-stream"]),
     mp4: new Set(["video/mp4", "application/mp4", "application/octet-stream"]),
   };
   const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+  function configuredLimit(value, fallback, hardMaximum) {
+    return Number.isSafeInteger(value) && value > 0 ? Math.min(value, hardMaximum) : fallback;
+  }
 
   function safeRelativePath(value) {
     if (typeof value !== "string" || !value || value.length > 4096 || CONTROL_CHARACTERS.test(value)) return null;
@@ -106,10 +117,20 @@
     const onChange = typeof settings.onChange === "function" ? settings.onChange : function () {};
     const customCheckRemote = typeof settings.checkRemote === "function" ? settings.checkRemote : null;
     const customRangeProbe = typeof settings.rangeProbe === "function" ? settings.rangeProbe : null;
-    const requestedChunkSize = Number(settings.chunkSize);
+    const requestedChunkSize = Number(settings.chunkSize ?? PUBLIC_LIMITS.uploadChunkBytes ?? DEFAULT_CHUNK_BYTES);
     const chunkSize = Number.isSafeInteger(requestedChunkSize) && requestedChunkSize > 0
       ? Math.min(MAX_CHUNK_BYTES, requestedChunkSize)
-      : MAX_CHUNK_BYTES;
+      : DEFAULT_CHUNK_BYTES;
+    const maxFiles = configuredLimit(
+      settings.maxFiles ?? PUBLIC_LIMITS.uploadMaxFiles,
+      MAX_QUEUE_FILES,
+      MAX_QUEUE_FILES,
+    );
+    const maxBytes = configuredLimit(
+      settings.maxBytes ?? PUBLIC_LIMITS.uploadMaxBytes,
+      MAX_QUEUE_BYTES,
+      MAX_QUEUE_BYTES,
+    );
     const entries = [];
     const folderCache = new Map();
     let nextId = 1;
@@ -120,6 +141,9 @@
     let currentGrant = null;
     let runPromise = null;
     let retrying = false;
+    let lastProgressEmit = 0;
+    let progressEmitTimer = null;
+    let orderRevision = 0;
 
     function snapshotItem(item) {
       return {
@@ -145,11 +169,37 @@
         stopRequested,
         activeCount: activeItemId ? 1 : 0,
         chunkSize,
+        maxFiles,
+        maxBytes,
+        orderRevision,
+        queuedFiles: entries.filter((item) => item.status !== "duplicate" && item.status !== "rejected").length,
+        queuedBytes: entries.reduce((total, item) => total + (item.status === "duplicate" || item.status === "rejected" ? 0 : item.size), 0),
       };
     }
 
     function emit() {
+      if (progressEmitTimer !== null) {
+        clearTimeout(progressEmitTimer);
+        progressEmitTimer = null;
+      }
+      lastProgressEmit = Date.now();
       onChange(getItems(), getState());
+    }
+
+    function emitProgress() {
+      const waitMs = PROGRESS_EMIT_INTERVAL_MS - (Date.now() - lastProgressEmit);
+      if (waitMs <= 0) {
+        lastProgressEmit = Date.now();
+        onChange(getItems(), getState());
+        return;
+      }
+      if (progressEmitTimer === null) {
+        progressEmitTimer = setTimeout(() => {
+          progressEmitTimer = null;
+          lastProgressEmit = Date.now();
+          onChange(getItems(), getState());
+        }, waitMs);
+      }
     }
 
     function validWritableGrant(grant) {
@@ -168,22 +218,41 @@
     }
 
     function enqueue(files) {
-      const inputs = Array.from(files || []);
+      const inputs = files && typeof files[Symbol.iterator] === "function" ? files : [];
       const seen = new Set(entries.map((item) => item.relativePath).filter(Boolean));
       const added = [];
+      let totalQueuedBytes = entries.reduce((total, item) => total + (item.status === "duplicate" || item.status === "rejected" ? 0 : item.size), 0);
+      let omittedByFileLimit = 0;
+      let rejectedByByteLimit = 0;
+      let inputIndex = 0;
+      const inputLength = Number.isSafeInteger(Number(files && files.length)) ? Number(files.length) : null;
       for (const file of inputs) {
+        if (entries.length >= maxFiles) {
+          if (inputLength !== null) {
+            omittedByFileLimit += Math.max(1, inputLength - inputIndex);
+            break;
+          }
+          omittedByFileLimit += 1;
+          inputIndex += 1;
+          continue;
+        }
         const checked = validateFile(file);
         const size = Number.isSafeInteger(Number(file && file.size)) && Number(file.size) >= 0 ? Number(file.size) : 0;
         const duplicate = !checked.error && seen.has(checked.relativePath);
         if (!checked.error) seen.add(checked.relativePath);
+        const exceedsByteLimit = !checked.error && !duplicate && size > maxBytes - totalQueuedBytes;
+        if (exceedsByteLimit) rejectedByByteLimit += 1;
+        const error = checked.error || (duplicate
+          ? "Chemin déjà présent dans la sélection; fichier ignoré."
+          : (exceedsByteLimit ? "Le plafond total de la file serait dépassé; ce fichier a été refusé." : ""));
         const item = {
           id: "upload-" + nextId++,
-          file: file || null,
+          file: error ? null : file || null,
           relativePath: checked.relativePath,
           size,
           mimeType: checked.mimeType,
-          status: checked.error ? "rejected" : (duplicate ? "duplicate" : "queued"),
-          error: checked.error || (duplicate ? "Chemin déjà présent dans la sélection; fichier ignoré." : ""),
+          status: checked.error || exceedsByteLimit ? "rejected" : (duplicate ? "duplicate" : "queued"),
+          error,
           offset: 0,
           lastAttempt: null,
           startedInSession: false,
@@ -193,11 +262,21 @@
         };
         entries.push(item);
         added.push(item);
+        if (item.status === "queued") totalQueuedBytes += item.size;
+        inputIndex += 1;
       }
 
-      entries.sort((left, right) => comparePaths(left.relativePath, right.relativePath) || left.order - right.order);
+      if (added.length) {
+        entries.sort((left, right) => comparePaths(left.relativePath, right.relativePath) || left.order - right.order);
+        orderRevision += 1;
+      }
       emit();
-      return added.map(snapshotItem);
+      const result = added.map(snapshotItem);
+      Object.defineProperty(result, "limitInfo", {
+        value: { omittedByFileLimit, rejectedByByteLimit, maxFiles, maxBytes },
+        enumerable: false,
+      });
+      return result;
     }
 
     function validateClient() {
@@ -362,6 +441,7 @@
         }
         if (exists) {
           item.status = "duplicate";
+          item.file = null;
           item.error = "Un fichier ou dossier de ce nom existe déjà dans Peergos; aucun remplacement n’a été demandé.";
           emit();
           return true;
@@ -396,7 +476,7 @@
 
         item.lastAttempt = { start, end, method };
         activeItemId = item.id;
-        emit();
+        emitProgress();
         let response;
         try {
           const url = client.uploadFileUrl(grant, item.relativePath);
@@ -412,6 +492,7 @@
 
         if (response.status === 409) {
           item.status = "duplicate";
+          item.file = null;
           item.error = "Le fichier est apparu dans Peergos pendant l’envoi; le conflit a été ignoré.";
           item.lastAttempt = null;
           emit();
@@ -444,7 +525,7 @@
         item.emptyFileSent = item.size === 0;
         item.status = "uploading";
         rememberCreatedFile(item.relativePath);
-        emit();
+        emitProgress();
 
         if (pauseRequested) {
           item.status = "paused";
@@ -455,6 +536,7 @@
 
       item.status = "done";
       item.error = "";
+      item.file = null;
       emit();
       return true;
     }
@@ -538,11 +620,16 @@
     }
 
     function remove(id) {
+      if (retrying) return false;
       const index = entries.findIndex((item) => item.id === id);
       if (index < 0) return false;
       const item = entries[index];
-      if (item.status !== "queued" || item.offset !== 0 || activeItemId === item.id) return false;
+      if (running && item.status !== "queued") return false;
+      const removable = item.status === "done"
+        || (item.offset === 0 && !item.lastAttempt && ["queued", "rejected", "duplicate", "failed"].includes(item.status));
+      if (!removable || activeItemId === item.id) return false;
       entries.splice(index, 1);
+      orderRevision += 1;
       emit();
       return true;
     }
@@ -583,6 +670,7 @@
             if (item.offset === item.size) {
               item.status = "done";
               item.error = "";
+              item.file = null;
               emit();
               return true;
             }
