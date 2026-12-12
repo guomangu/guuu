@@ -150,10 +150,8 @@ refuse un fichier de config existant non régulier ou qui n’appartient pas à
 l’utilisateur en mode `0600`, un nom de conteneur ou port déjà pris, un hôte
 qui n’est pas rootless/cgroups v2, moins de 2 GiB disponibles ou une activité
 swap-out. Le préflight dure dix secondes : cinq intervalles de deux secondes,
-avec au moins 2 GiB disponibles à chaque lecture. Il tolère un swap-in isolé
-jusqu’à 64 KiB/s par intervalle, 1 MiB au total et deux intervalles non nuls
-consécutifs au maximum; trois intervalles consécutifs constituent une activité
-soutenue et font refuser le démarrage. Les compteurs swap décroissants sont
+avec au moins 2 GiB disponibles à chaque lecture. Il tolère un swap-in jusqu’à
+64 KiB/s par intervalle et 1 MiB au total. Les compteurs swap décroissants sont
 également refusés.
 
 Générer d’abord le fichier privé (cette commande n’affiche pas son contenu),
