@@ -569,7 +569,7 @@ function clipStudioHarness({
     id,
     value: '',
     textContent: '',
-    disabled: false,
+    disabled: id === 'process',
     dataset: {},
     style: {},
     files: [],
@@ -605,6 +605,7 @@ function clipStudioHarness({
       this.execTimeouts = [];
       this.writes = [];
       this.reads = [];
+      this.loadCalls = 0;
       this.deletedFiles = [];
       this.listeners = new Map();
       this.terminated = false;
@@ -612,7 +613,7 @@ function clipStudioHarness({
       ffmpegInstances.push(this);
     }
     on(name, callback) { this.listeners.set(name, callback); }
-    async load() {}
+    async load() { this.loadCalls += 1; }
     async writeFile(name, bytes) { this.writes.push({ name, bytes: Array.from(bytes) }); }
     exec(args, timeout) {
       this.execCalls.push([...args]);
@@ -656,6 +657,13 @@ function clipStudioHarness({
     requests,
     timers,
     execStarted,
+    async invokeProcessHandlerDirectly() {
+      const process = elements.get('process');
+      const handler = process.listeners.get('click');
+      assert.equal(typeof handler, 'function', 'process handler is registered');
+      return handler({ target: process });
+    },
+    wasmLoadCalls: () => ffmpegInstances.reduce((total, ffmpeg) => total + ffmpeg.loadCalls, 0),
     async selectSyntheticSource(name = 'synthetic-short.mp4', size = 1024) {
       const input = elements.get('local-file');
       const file = {
@@ -1967,87 +1975,35 @@ test('Clip Studio light theme text meets WCAG AA while dark theme defaults stay 
   }
 });
 
-test('Clip Studio builds an audio-only AAC M4A command and sends the M4A to the configured API', async () => {
+test('Clip Studio disables browser processing after source selection and a click reports local ingest', async () => {
   const harness = clipStudioHarness();
-  await harness.selectSyntheticSource();
-  const operation = harness.elements.get('operation');
-  const outputName = harness.elements.get('output-name');
-  outputName.value = 'episode.mp4';
-  operation.value = 'audio-aac';
-  operation.dispatch('change');
-  assert.equal(outputName.value, 'episode.m4a');
+  const file = await harness.selectSyntheticSource();
+  const process = harness.elements.get('process');
+  assert.equal(process.disabled, true, 'the selected source does not enable suspended browser conversion');
 
-  await harness.elements.get('process').dispatch('click');
+  await process.dispatch('click');
 
-  assert.deepEqual(harness.ffmpegInstances[0].execCalls, [[
-    '-filter_threads', '1', '-i', 'source.mp4', '-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
-    '-threads:v', '1', '-threads:a', '1', '-fs', '67108864', 'episode.m4a',
-  ]]);
-  assert.deepEqual(harness.ffmpegInstances[0].execTimeouts, [300000], 'the default five-minute wall-clock ceiling is passed to FFmpeg');
-  assert.equal(harness.requests.length, 1);
-  assert.equal(harness.requests[0].url, 'https://api.guuu.fr/peergos-api/v0/save/episode.m4a');
-  assert.equal(harness.requests[0].options.method, 'POST');
-  assert.equal(harness.requests[0].options.headers['Content-Type'], 'audio/mp4');
-  assert.ok(harness.requests[0].options.body instanceof Uint8Array, 'the output bytes are sent without wrapping them in an extra Blob');
-  assert.match(harness.elements.get('status').textContent, /Export terminé/);
-  assert.ok([...harness.timers.values()].every((timer) => timer.cleared), 'completed processing always clears its wall-clock timer');
-  assert.deepEqual(harness.ffmpegInstances[0].deletedFiles, [], 'worker teardown replaces potentially blocking RPC deletion');
-  assert.equal(harness.ffmpegInstances[0].terminated, true, 'the FFmpeg worker is terminated after export');
+  assert.match(harness.elements.get('status').textContent, /suspend/i);
+  assert.match(harness.elements.get('status').textContent, /ingest-media\.py/);
+  assert.equal(harness.ffmpegInstances.length, 0, 'a click must not instantiate the FFmpeg worker');
+  assert.equal(harness.wasmLoadCalls(), 0, 'the local WASM is never loaded');
+  assert.equal(file.arrayBufferCalls, 0, 'the selected source is never read for suspended conversion');
+  assert.deepEqual(harness.requests, [], 'suspended processing never fetches or saves');
 });
 
-test('Clip Studio keeps MP3 extraction and MP4 cut/remux argument contracts', async () => {
-  const mp3 = clipStudioHarness();
-  await mp3.selectSyntheticSource();
-  mp3.elements.get('output-name').value = 'episode.m4a';
-  mp3.elements.get('operation').value = 'audio-mp3';
-  mp3.elements.get('operation').dispatch('change');
-  assert.equal(mp3.elements.get('output-name').value, 'episode.mp3');
-  await mp3.elements.get('process').dispatch('click');
-  assert.deepEqual(mp3.ffmpegInstances[0].execCalls, [[
-    '-filter_threads', '1', '-i', 'source.mp4', '-vn', '-c:a', 'libmp3lame', '-b:a', '192k',
-    '-threads:v', '1', '-threads:a', '1', '-fs', '67108864', 'episode.mp3',
-  ]]);
-  assert.equal(mp3.requests[0].options.headers['Content-Type'], 'audio/mpeg');
-  assert.ok(mp3.requests[0].options.body instanceof Uint8Array, 'the MP3 bytes are sent without an extra Blob copy');
+test('Clip Studio handler fails closed even when called directly outside disabled UI', async () => {
+  const harness = clipStudioHarness();
+  const file = await harness.selectSyntheticSource();
+  assert.equal(harness.elements.get('process').disabled, true);
 
-  const cut = clipStudioHarness();
-  await cut.selectSyntheticSource();
-  cut.elements.get('start-time').value = '1.5';
-  cut.elements.get('end-time').value = '4';
-  await cut.elements.get('process').dispatch('click');
-  assert.deepEqual(cut.ffmpegInstances[0].execCalls, [[
-    '-filter_threads', '1', '-ss', '1.5', '-i', 'source.mp4', '-t', '2.5', '-c', 'copy', '-movflags', '+faststart',
-    '-threads:v', '1', '-threads:a', '1', '-fs', '67108864', 'extrait.mp4',
-  ]]);
+  await harness.invokeProcessHandlerDirectly();
 
-  const remux = clipStudioHarness();
-  await remux.selectSyntheticSource();
-  remux.elements.get('operation').value = 'remux-mp4';
-  remux.elements.get('operation').dispatch('change');
-  await remux.elements.get('process').dispatch('click');
-  assert.deepEqual(remux.ffmpegInstances[0].execCalls, [[
-    '-filter_threads', '1', '-i', 'source.mp4', '-c', 'copy', '-movflags', '+faststart',
-    '-threads:v', '1', '-threads:a', '1', '-fs', '67108864', 'extrait.mp4',
-  ]]);
-});
-
-test('Clip Studio rejects invalid ranges and output names before starting FFmpeg', async () => {
-  const range = clipStudioHarness();
-  await range.selectSyntheticSource();
-  range.elements.get('start-time').value = '5';
-  range.elements.get('end-time').value = '4';
-  await range.elements.get('process').dispatch('click');
-  assert.equal(range.ffmpegInstances.length, 0);
-  assert.match(range.elements.get('status').textContent, /fin doit être un nombre supérieur au début/);
-
-  const name = clipStudioHarness();
-  await name.selectSyntheticSource();
-  name.elements.get('operation').value = 'audio-aac';
-  name.elements.get('operation').dispatch('change');
-  name.elements.get('output-name').value = '..';
-  await name.elements.get('process').dispatch('click');
-  assert.equal(name.ffmpegInstances.length, 0);
-  assert.match(name.elements.get('status').textContent, /nom de sortie simple/);
+  assert.match(harness.elements.get('status').textContent, /suspend/i);
+  assert.match(harness.elements.get('status').textContent, /ingest-media\.py/);
+  assert.equal(harness.ffmpegInstances.length, 0, 'bypassing the disabled button still cannot create FFmpegStub');
+  assert.equal(harness.wasmLoadCalls(), 0);
+  assert.equal(file.arrayBufferCalls, 0);
+  assert.deepEqual(harness.requests, [], 'the direct call cannot invoke fetch or save');
 });
 
 test('Clip Studio rejects oversized local inputs before reading or starting FFmpeg', async () => {
@@ -2067,102 +2023,6 @@ test('Clip Studio rejects oversized local inputs before reading or starting FFmp
   const hardCapRejected = await attemptedRaise.selectSyntheticSource('over-hard-limit.mp4', 32 * 1024 * 1024 + 1);
   assert.equal(hardCapRejected.arrayBufferCalls, 0, 'public configuration cannot raise the hard 32 MiB ceiling');
   assert.equal(attemptedRaise.ffmpegInstances.length, 0);
-});
-
-test('Clip Studio timeout is public-configurable within a hard maximum and shown in the interface', async () => {
-  const raised = clipStudioHarness({ mediaLimits: { clipTimeoutSeconds: 3600 } });
-  assert.match(raised.elements.get('clip-resource-limits').textContent, /900 secondes/);
-  await raised.selectSyntheticSource();
-  await raised.elements.get('process').dispatch('click');
-  assert.deepEqual(raised.ffmpegInstances[0].execTimeouts, [900000], 'public configuration cannot raise timeout beyond 15 minutes');
-
-  const invalid = clipStudioHarness({ mediaLimits: { clipTimeoutSeconds: 0 } });
-  await invalid.selectSyntheticSource();
-  await invalid.elements.get('process').dispatch('click');
-  assert.deepEqual(invalid.ffmpegInstances[0].execTimeouts, [300000], 'invalid values fall back to five minutes');
-});
-
-test('Clip Studio actively terminates FFmpeg and prevents export when the wall-clock deadline fires', async () => {
-  const harness = clipStudioHarness({ ffmpegNeverResolves: true, mediaLimits: { clipTimeoutSeconds: 60 } });
-  await harness.selectSyntheticSource();
-  const processing = harness.elements.get('process').dispatch('click');
-  await harness.execStarted;
-  const timeout = [...harness.timers.values()].find((timer) => !timer.cleared && timer.delay === 60000);
-  assert.ok(timeout, 'a one-minute watchdog is installed for the operation');
-  timeout.callback();
-  await processing;
-
-  assert.equal(harness.ffmpegInstances[0].terminated, true, 'the runaway WASM worker is stopped');
-  assert.equal(harness.requests.length, 0, 'timed-out output is never sent to Peergos');
-  assert.match(harness.elements.get('status').textContent, /dépassé la limite de 60 secondes/);
-  assert.equal(timeout.cleared, true, 'deadline timer is cleaned up in finally');
-});
-
-test('Clip Studio enforces output size and terminates the WASM worker on failure', async () => {
-  const outputLimit = 1024 * 1024;
-  const overLimitBytes = new Uint8Array(outputLimit + 1);
-  const harness = clipStudioHarness({
-    mediaLimits: { clipOutputMaxBytes: outputLimit },
-    resultBytes: overLimitBytes,
-  });
-  await harness.selectSyntheticSource();
-  await harness.elements.get('process').dispatch('click');
-
-  assert.deepEqual(harness.ffmpegInstances[0].execCalls, [[
-    '-filter_threads', '1', '-i', 'source.mp4', '-c', 'copy', '-movflags', '+faststart',
-    '-threads:v', '1', '-threads:a', '1', '-fs', String(outputLimit), 'extrait.mp4',
-  ]]);
-  assert.equal(harness.ffmpegInstances[0].reads.length, 1);
-  assert.equal(harness.requests.length, 0, 'an output above the configured limit is never sent to Peergos');
-  assert.match(harness.elements.get('status').textContent, /1 MiB/);
-  assert.equal(harness.elements.get('progress-text').textContent, 'Échec');
-  assert.deepEqual(harness.ffmpegInstances[0].deletedFiles, [], 'worker termination frees its virtual filesystem without delete RPCs');
-  assert.equal(harness.ffmpegInstances[0].terminated, true, 'the worker is terminated after an over-limit output');
-
-  const attemptedRaise = clipStudioHarness({ mediaLimits: { clipOutputMaxBytes: 128 * 1024 * 1024 } });
-  await attemptedRaise.selectSyntheticSource();
-  await attemptedRaise.elements.get('process').dispatch('click');
-  assert.equal(attemptedRaise.ffmpegInstances[0].execCalls[0].at(-2), '67108864',
-    'a public config value cannot raise the hard 64 MiB output ceiling');
-  assert.equal(attemptedRaise.requests.length, 1, 'a small result below the hard limit still exports normally');
-});
-
-test('Clip Studio rejects a manually selected output extension that does not match the operation', async () => {
-  const cases = [
-    ['audio-aac', 'episode.mp3'],
-    ['audio-mp3', 'episode.m4a'],
-    ['cut-mp4', 'episode.m4a'],
-    ['remux-mp4', 'episode.mp3'],
-  ];
-  for (const [mode, mismatchedName] of cases) {
-    const harness = clipStudioHarness();
-    await harness.selectSyntheticSource();
-    harness.elements.get('operation').value = mode;
-    harness.elements.get('operation').dispatch('change');
-    harness.elements.get('output-name').value = mismatchedName;
-    await harness.elements.get('process').dispatch('click');
-    assert.equal(harness.ffmpegInstances.length, 0, `${mode} with ${mismatchedName} should not start FFmpeg`);
-    assert.equal(harness.elements.get('status').dataset.kind, 'error');
-  }
-});
-
-test('Clip Studio reports AAC encoder and export failures without claiming completion', async () => {
-  const encoderFailure = clipStudioHarness({ ffmpegExitCode: 1 });
-  await encoderFailure.selectSyntheticSource();
-  encoderFailure.elements.get('operation').value = 'audio-aac';
-  encoderFailure.elements.get('operation').dispatch('change');
-  await encoderFailure.elements.get('process').dispatch('click');
-  assert.match(encoderFailure.elements.get('status').textContent, /FFmpeg a terminé avec le code 1/);
-  assert.equal(encoderFailure.requests.length, 0);
-  assert.equal(encoderFailure.elements.get('progress-text').textContent, 'Échec');
-
-  const saveFailure = clipStudioHarness({ saveStatus: 500 });
-  await saveFailure.selectSyntheticSource();
-  saveFailure.elements.get('operation').value = 'audio-aac';
-  saveFailure.elements.get('operation').dispatch('change');
-  await saveFailure.elements.get('process').dispatch('click');
-  assert.match(saveFailure.elements.get('status').textContent, /dialogue de sauvegarde Peergos a répondu HTTP 500/);
-  assert.equal(saveFailure.elements.get('progress-text').textContent, 'Échec');
 });
 
 test('all eight interfaces expose the same-origin global app menu and identify the current route', () => {
