@@ -98,3 +98,33 @@
   .global-app-menu > summary { min-height: 2.1rem; padding: .3rem .45rem; }
   .global-current { grid-area: current; overflow: visible; font-size: .87rem; text-overflow: clip; white-space: normal; }
 }
+
+/* Continuous reading retains only a few nearby image resources. */
+.vertical-page-slot {
+  position: relative;
+  flex: 0 0 auto;
+  width: min(100%, 1000px);
+  min-height: min(38vh, 340px);
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #111720;
+}
+.vertical-page-slot::before {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  color: var(--muted);
+  text-align: center;
+  content: attr(aria-label) " · chargement à l’approche";
+}
+.vertical-page-slot.is-loading::before { content: attr(aria-label) " · décompression…"; }
+.vertical-page-slot.is-loaded { min-height: 0; }
+.vertical-page-slot.is-loaded::before { content: none; }
+.vertical-page-slot.is-error::before { color: #ffd2d3; content: attr(aria-label) " · planche illisible"; }
+.vertical-page-slot .page-image { width: 100%; max-width: 100%; max-height: none; }
+@media (max-width: 850px) {
+  .vertical-page-slot { min-height: min(38vh, 260px); }
+}
