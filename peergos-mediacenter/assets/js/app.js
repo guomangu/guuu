@@ -958,7 +958,7 @@
     const summary = $('#upload-progress-summary');
     const queueNote = $('#upload-queue-note');
     if (queueNote) {
-      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, transferts séquentiels par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum. La pause et l’arrêt attendent la fin du bloc réseau; la navigation via le menu attend le fichier actif. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête, et la sélection locale ne peut pas être reprise après rechargement. Vérifiez tout fichier partiel dans Peergos avant de relancer.`;
+      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, transferts séquentiels par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum. La pause et l’arrêt attendent la fin du bloc réseau; la navigation via le menu attend le fichier actif. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête; au rechargement, la sélection locale disparaît et aucun offset ne peut être repris automatiquement. Vérifiez tout fichier partiel dans Peergos avant de relancer.`;
       if (queueNote.textContent !== note) queueNote.textContent = note;
     }
     if (!items.length) {
