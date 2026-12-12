@@ -6,9 +6,29 @@ Cette matrice compare les huit apps du dépôt au cahier des charges, aux handle
 
 `IMPLÉMENTÉ / NON TESTÉ` signifie que le code et son handler existent, mais qu'aucun parcours de navigateur relié à Peergos ne l'a validé. `BLOQUÉ` signifie que l'environnement actuel ne fournit pas l'API/permission nécessaire. Les résultats unitaires ou simulés ne prouvent pas le fonctionnement runtime.
 
-Les suites courantes après le Cycle 10 passent : Media Center P3 **26/26**, apps complémentaires P4 **34/34**, ingestion P5 **29/29**, preview **34/34**. `node --check` passe sur 12 fichiers JS/CJS hors vendors et `git diff --check` passe. Les rapports QA historiques contiennent des comptes antérieurs; les nombres ci-dessus sont ceux des suites courantes.
+Les suites courantes après le Cycle 11 passent sur `main` : Media Center P3 **26/26**, apps complémentaires P4 **36/36**, ingestion P5 **29/29**, preview **34/34**. `node --check` passe sur les fichiers JS/CJS et `git diff --check` passe. Les rapports QA historiques contiennent des comptes antérieurs; les nombres ci-dessus sont ceux des suites courantes.
 
 Le preview allowlisté expose le Media Center à `/` et les sept autres apps sous `/apps/<slug>/`; l’API de test se trouve sur `api.guuu.fr`, avec son origine configurée dans `.env`. BrowserOS a chargé les huit routes. Le Media Center et les apps observent des réponses Peergos simulées; un événement Agenda a été créé via l’UI et persisté dans l’état temporaire. PDF Studio a exercé fusion, export, extraction, suppression, rotation et signatures sur une fixture PDF synthétique de deux pages; Clip Studio a traité une fixture vidéo synthétique en AAC/M4A. Les états de test ont été purgés et les services canoniques relancés depuis `.env`. Aucun accès à une instance réelle Peergos ni au MKV n’a eu lieu.
+
+## Navigation globale — Cycle 11
+
+La revue BrowserOS a parcouru par clic les huit routes dans un seul onglet; le
+parcours clavier, Retour depuis Agenda vers Clip Studio, deep link Wiki avec
+`document.referrer` vide puis repli vers `/` ont fonctionné. À 569 × 871 pixels
+CSS, la largeur du document observée était 554 pixels sans défilement
+horizontal. La console BrowserOS n'a affiché aucune erreur. Le test desktop
+BrowserOS est **NON EXÉCUTÉ** : `window.resizeTo(1280,900)` n'a pas modifié la
+fenêtre. P4 couvre aussi les hooks de focus clavier et les règles responsive.
+
+Les liens sont racine-relatifs et valides sous l'origine preview commune
+`https://guuu.fr`. Si le déploiement Peergos sépare les apps entre origines,
+la navigation inter-app n'est pas garantie sans routeur commun ou mapping
+fourni par l'opérateur. Les listeners sont actifs sur `10.8.0.4:8888` et
+`10.8.0.4:3333`. Aucun MKV du workspace ni fichier du dossier `Legelungo` n'a
+été ouvert pendant ce cycle.
+
+Le compte rendu détaillé et les limites de revue sont dans
+[`QA_CYCLE11.md`](QA_CYCLE11.md).
 
 ## Apps, contrôles et intégrations
 
