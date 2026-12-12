@@ -990,7 +990,10 @@
     if (state.uploadPage === 0 && items.length <= UPLOAD_ROWS_PER_PAGE) pageNav.hidden = true;
     const queueNote = $('#upload-queue-note');
     if (queueNote) {
-      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, transferts séquentiels par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum. Progression actualisée au plus chaque seconde; 100 lignes affichées par page. La pause et l’arrêt attendent la fin du bloc réseau; la navigation via le menu attend le fichier actif. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête; au rechargement, la sélection locale disparaît et aucun offset ne peut être repris automatiquement. Vérifiez tout fichier partiel dans Peergos avant de relancer.`;
+      const coordination = queueState.crossTabLockAvailable
+        ? ' Upload et conversion partagent un verrou exclusif Web Locks entre apps et onglets de cette origine dans ce profil; ce verrou ne plafonne pas le RSS du navigateur.'
+        : ' Web Locks est indisponible : la file reste séquentielle dans cet onglet seulement; une conversion dans un autre onglet peut se chevaucher. Aucun plafond RSS du navigateur n’est imposé.';
+      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, transferts séquentiels par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum. Progression actualisée au plus chaque seconde; 100 lignes affichées par page. La pause et l’arrêt attendent la fin du bloc réseau; la navigation via le menu attend le fichier actif. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête; au rechargement, la sélection locale disparaît et aucun offset ne peut être repris automatiquement. Vérifiez tout fichier partiel dans Peergos avant de relancer.${coordination}`;
       if (queueNote.textContent !== note) queueNote.textContent = note;
     }
     if (!items.length) {

@@ -6,6 +6,9 @@
   const DEFAULT_CHUNK_BYTES = MAX_CHUNK_BYTES;
   const MAX_QUEUE_FILES = 1000;
   const MAX_QUEUE_BYTES = 2 * 1024 * 1024 * 1024 * 1024;
+  const MEDIA_RESOURCE_LOCK_NAME = "guuu-media-resource-v1";
+  const MEDIA_LOCK_BUSY_MESSAGE = "Un upload ou un traitement média est déjà actif dans ce profil de navigateur. Terminez-le avant de démarrer cette tâche.";
+  const MEDIA_LOCK_UNAVAILABLE_MESSAGE = "Ce navigateur ne permet pas de coordonner les tâches média. Aucun upload ou traitement ne sera démarré.";
   // Large folders can contain hundreds of rows. A 1 Hz progress snapshot keeps
   // the UI responsive without repeatedly cloning the whole queue at chunk rate.
   const PROGRESS_EMIT_INTERVAL_MS = 1000;
@@ -17,6 +20,52 @@
     mp4: new Set(["video/mp4", "application/mp4", "application/octet-stream"]),
   };
   const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+  function mediaLockError(code, message) {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+  }
+
+  function mediaLockIsSupported(lockManager) {
+    const manager = lockManager === undefined
+      ? (root.navigator && root.navigator.locks)
+      : lockManager;
+    return Boolean(manager && typeof manager.request === "function");
+  }
+
+  function runWithMediaResourceLock(task, lockManager) {
+    const manager = lockManager === undefined
+      ? (root.navigator && root.navigator.locks)
+      : lockManager;
+    if (typeof task !== "function") return Promise.reject(new TypeError("La tâche média est invalide."));
+    if (!manager || typeof manager.request !== "function") return Promise.resolve().then(task);
+
+    let callbackEntered = false;
+    let request;
+    try {
+      request = manager.request(MEDIA_RESOURCE_LOCK_NAME, { mode: "exclusive", ifAvailable: true }, async (lock) => {
+        callbackEntered = true;
+        if (!lock) throw mediaLockError("MEDIA_RESOURCE_BUSY", MEDIA_LOCK_BUSY_MESSAGE);
+        return task();
+      });
+    } catch (error) {
+      return Promise.reject(mediaLockError("MEDIA_RESOURCE_LOCK_UNAVAILABLE", MEDIA_LOCK_UNAVAILABLE_MESSAGE));
+    }
+
+    return Promise.resolve(request).catch((error) => {
+      if (!callbackEntered && (!error || !["MEDIA_RESOURCE_BUSY", "MEDIA_RESOURCE_LOCK_UNAVAILABLE"].includes(error.code))) {
+        throw mediaLockError("MEDIA_RESOURCE_LOCK_UNAVAILABLE", MEDIA_LOCK_UNAVAILABLE_MESSAGE);
+      }
+      throw error;
+    });
+  }
+
+  root.PeergosMediaResourceLock = Object.freeze({
+    name: MEDIA_RESOURCE_LOCK_NAME,
+    run: runWithMediaResourceLock,
+    isSupported: mediaLockIsSupported,
+  });
 
   function configuredLimit(value, fallback, hardMaximum) {
     return Number.isSafeInteger(value) && value > 0 ? Math.min(value, hardMaximum) : fallback;
@@ -191,6 +240,9 @@
     const onChange = typeof settings.onChange === "function" ? settings.onChange : function () {};
     const customCheckRemote = typeof settings.checkRemote === "function" ? settings.checkRemote : null;
     const customRangeProbe = typeof settings.rangeProbe === "function" ? settings.rangeProbe : null;
+    const lockManager = Object.prototype.hasOwnProperty.call(settings, "locks")
+      ? settings.locks
+      : (root.navigator && root.navigator.locks);
     const requestedChunkSize = Number(settings.chunkSize ?? PUBLIC_LIMITS.uploadChunkBytes ?? DEFAULT_CHUNK_BYTES);
     const chunkSize = Number.isSafeInteger(requestedChunkSize) && requestedChunkSize > 0
       ? Math.min(MAX_CHUNK_BYTES, requestedChunkSize)
@@ -241,6 +293,7 @@
         running,
         pauseRequested,
         stopRequested,
+        crossTabLockAvailable: mediaLockIsSupported(lockManager),
         activeCount: activeItemId ? 1 : 0,
         chunkSize,
         maxFiles,
@@ -640,8 +693,13 @@
       pauseRequested = false;
       stopRequested = false;
       running = true;
-      runPromise = processQueue(grant)
+      let callbackEntered = false;
+      runPromise = runWithMediaResourceLock(async () => {
+        callbackEntered = true;
+        await processQueue(grant);
+      }, lockManager)
         .catch((error) => {
+          if (!callbackEntered) throw error;
           const active = entries.find((item) => item.id === activeItemId);
           if (active) {
             active.status = "failed";
@@ -726,57 +784,78 @@
         return false;
       }
 
+      const previousStatus = item.status;
       retrying = true;
-      item.status = "checking";
-      item.error = "";
-      emit();
-      try {
-        if (item.lastAttempt) {
-          const result = await probeRemote(currentGrant, item);
-          if (result.state === "missing" && item.lastAttempt.start === 0) {
-            item.offset = 0;
-            item.lastAttempt = null;
-          } else if (result.state === "unwritten" && result.remoteSize === item.lastAttempt.start) {
-            item.offset = item.lastAttempt.start;
-            item.lastAttempt = null;
-          } else if (result.state === "committed" && result.offset === item.lastAttempt.end) {
-            item.offset = result.offset;
-            item.lastAttempt = null;
-            if (item.offset === item.size) {
-              item.status = "done";
-              item.error = "";
-              item.file = null;
-              emit();
-              return true;
-            }
-          } else {
-            item.status = "needs-review";
-            item.error = result.message || "L’état distant est incertain; vérifiez le fichier dans Peergos avant de reprendre.";
-            emit();
-            return false;
-          }
-        } else if (item.offset === 0) {
-          const exists = await remoteFileExists(currentGrant, item.relativePath);
-          if (exists) {
-            item.status = "duplicate";
-            item.error = "Un fichier ou dossier de ce nom existe déjà dans Peergos; aucun remplacement n’a été demandé.";
-            emit();
-            return false;
-          }
-        }
-        item.status = item.offset > 0 ? "paused" : "queued";
+      running = true;
+      pauseRequested = false;
+      stopRequested = false;
+      let callbackEntered = false;
+      runPromise = runWithMediaResourceLock(async () => {
+        callbackEntered = true;
+        item.status = "checking";
         item.error = "";
         emit();
-      } catch (error) {
-        item.status = "failed";
-        item.error = error && error.message ? error.message : "Le fichier distant n’a pas pu être vérifié.";
-        emit();
-        return false;
-      } finally {
-        retrying = false;
-      }
-      await start(currentGrant);
-      return item.status === "done";
+        try {
+          if (item.lastAttempt) {
+            const result = await probeRemote(currentGrant, item);
+            if (result.state === "missing" && item.lastAttempt.start === 0) {
+              item.offset = 0;
+              item.lastAttempt = null;
+            } else if (result.state === "unwritten" && result.remoteSize === item.lastAttempt.start) {
+              item.offset = item.lastAttempt.start;
+              item.lastAttempt = null;
+            } else if (result.state === "committed" && result.offset === item.lastAttempt.end) {
+              item.offset = result.offset;
+              item.lastAttempt = null;
+              if (item.offset === item.size) {
+                item.status = "done";
+                item.error = "";
+                item.file = null;
+                emit();
+                return true;
+              }
+            } else {
+              item.status = "needs-review";
+              item.error = result.message || "L’état distant est incertain; vérifiez le fichier dans Peergos avant de reprendre.";
+              emit();
+              return false;
+            }
+          } else if (item.offset === 0) {
+            const exists = await remoteFileExists(currentGrant, item.relativePath);
+            if (exists) {
+              item.status = "duplicate";
+              item.error = "Un fichier ou dossier de ce nom existe déjà dans Peergos; aucun remplacement n’a été demandé.";
+              emit();
+              return false;
+            }
+          }
+          item.status = item.offset > 0 ? "paused" : "queued";
+          item.error = "";
+          emit();
+          await processQueue(currentGrant);
+          return item.status === "done";
+        } catch (error) {
+          item.status = "failed";
+          item.error = error && error.message ? error.message : "Le fichier distant n’a pas pu être vérifié.";
+          emit();
+          return false;
+        }
+      }, lockManager)
+        .catch((error) => {
+          if (callbackEntered) item.status = "failed";
+          else item.status = previousStatus;
+          item.error = error && error.message ? error.message : MEDIA_LOCK_UNAVAILABLE_MESSAGE;
+          emit();
+          return false;
+        })
+        .finally(() => {
+          retrying = false;
+          activeItemId = null;
+          running = false;
+          runPromise = null;
+          emit();
+        });
+      return runPromise;
     }
 
     return Object.freeze({
@@ -795,6 +874,8 @@
 
   root.MediaUploadQueue = Object.freeze({
     MAX_CHUNK_BYTES,
+    MEDIA_RESOURCE_LOCK_NAME,
+    runWithMediaResourceLock,
     safeRelativePath,
     relativePathFor,
     validateFile,
