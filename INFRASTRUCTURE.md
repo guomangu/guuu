@@ -79,10 +79,29 @@ interfaces et ports côté hôte. Les ports dans les conteneurs restent fixes
 service. Les chemins `PEERGOS_DATA_DIR`, `CADDY_DATA_DIR` et
 `CADDY_CONFIG_DIR` sont des chemins hôte relatifs à la racine Compose par
 défaut; les points de montage dans les conteneurs restent fixes.
-`JAVA_OPTS` définit les options mémoire de la JVM; `.env.example` propose
-`-Xms512m -Xmx1536m`, à ajuster aux ressources de l’hôte et aux besoins de
-l’image retenue. La valeur de `.env` peut être remplacée temporairement par une
-variable d’environnement lors de l’appel à Compose.
+Le conteneur Peergos a deux plafonds cgroup configurables :
+`PEERGOS_MEMORY_LIMIT` (défaut `1536m`) et `PEERGOS_CPU_LIMIT` (défaut `2.0`).
+Ils bornent respectivement la mémoire et le temps CPU que Compose peut laisser
+au service. Le réglage JVM utilise `JAVA_TOOL_OPTIONS` (`-Xms128m -Xmx768m
+-XX:ActiveProcessorCount=2` par défaut) : le lanceur Java lit cette variable
+automatiquement, tandis que l’image Peergos épinglée ne consomme pas
+`JAVA_OPTS`. Garder `-Xmx` nettement sous `PEERGOS_MEMORY_LIMIT` réserve de la
+mémoire aux allocations natives de la JVM, au chiffrement et aux buffers
+réseau; si la limite hôte est modifiée, ajuster ces deux valeurs ensemble.
+
+Ces limites empêchent le conteneur de consommer sans borne les ressources de
+l’hôte, mais ne garantissent pas qu’un transfert survive à une pression mémoire
+sur le reste du système. Si le plafond est atteint, la JVM ou le runtime peut
+interrompre le transfert et Peergos peut redémarrer; les données partielles
+chiffrées dans S3 doivent alors être vérifiées avant toute reprise, jamais
+supprimées automatiquement. Contrôler la mémoire disponible et la pression
+swap avant les essais sur de gros fichiers. `JAVA_TOOL_OPTIONS` est visible
+dans la configuration du conteneur; ne jamais y placer de secret.
+
+Les valeurs de `.env` peuvent remplacer temporairement celles du fichier lors
+de l’appel à Compose. Le plafond de ressources s’applique uniquement au
+conteneur Peergos; il ne limite ni le navigateur, ni les autres processus de
+l’hôte.
 
 Les serveurs preview sont des processus indépendants de Compose et lisent les
 valeurs preview du même `.env` sans exécuter son contenu. Depuis la racine :
