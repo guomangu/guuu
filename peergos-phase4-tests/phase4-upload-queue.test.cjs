@@ -1,0 +1,372 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const repoRoot = path.resolve(__dirname, '..');
+const queuePath = path.join(repoRoot, 'peergos-mediacenter/assets/js/upload-queue.js');
+const MAX_CHUNK = 5 * 1024 * 1024;
+const testGrant = () => ({ grantId: 'preview-upload', write: true, persist: false, granted: 1, stale: false });
+
+function read(relativePath) {
+  return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
+}
+
+function loadQueueFactory() {
+  const source = fs.readFileSync(queuePath, 'utf8');
+  const window = {};
+  vm.runInNewContext(source, {
+    window,
+    Blob,
+    Promise,
+    Set,
+    Map,
+    Error,
+    TypeError,
+    Number,
+    String,
+    Math,
+    encodeURIComponent,
+    decodeURIComponent,
+    setTimeout,
+    clearTimeout,
+  }, { filename: 'peergos-mediacenter/assets/js/upload-queue.js' });
+  assert.equal(typeof window.MediaUploadQueue?.createQueue, 'function', 'queue module exposes a DOM-free test factory');
+  return window.MediaUploadQueue.createQueue;
+}
+
+function fakeFile(relativePath, size = 1, type = '') {
+  const name = relativePath.split('/').pop();
+  const slices = [];
+  return {
+    name,
+    size,
+    type,
+    webkitRelativePath: relativePath,
+    slices,
+    slice(start, end) {
+      const boundedEnd = Math.min(end ?? size, size);
+      const length = Math.max(0, boundedEnd - start);
+      slices.push({ start, end: boundedEnd, size: length });
+      return new Blob([new Uint8Array(length)]);
+    },
+  };
+}
+
+function okResponse(status = 201, headers = {}) {
+  const normalizedHeaders = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: (name) => normalizedHeaders.get(name.toLowerCase()) ?? null },
+    async json() { return {}; },
+    async text() { return ''; },
+  };
+}
+
+function queueOptions(overrides = {}) {
+  const calls = [];
+  const client = {
+    uploadFileUrl(grant, relativePath) {
+      return `/peergos-api/v0/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
+    },
+    async listUploadFolder() { return { files: [], subFolders: [] }; },
+  };
+  return {
+    calls,
+    options: {
+      client,
+      checkRemote: async () => false,
+      rangeProbe: async (_grant, _path, _start, _end, expectedTotal) => ({
+        confirmed: true,
+        remoteSize: expectedTotal,
+      }),
+      fetchImpl: async (url, request = {}) => {
+        const bodySize = request.body?.size ?? request.body?.byteLength ?? 0;
+        calls.push({ url, method: request.method ?? 'GET', bodySize, headers: request.headers ?? {} });
+        return okResponse(request.method === 'PATCH' ? 204 : 201);
+      },
+      chunkSize: MAX_CHUNK,
+      ...overrides,
+    },
+  };
+}
+
+function makeQueue(overrides = {}) {
+  const { calls, options } = queueOptions(overrides);
+  return { calls, queue: loadQueueFactory()(options) };
+}
+
+test('Media Center presents the folder uploader without changing the existing explicit library scan', () => {
+  const html = read('peergos-mediacenter/assets/index.html');
+  const source = read('peergos-mediacenter/assets/js/app.js');
+  assert.match(html, /upload-queue\.js/i, 'the queue module is loaded locally');
+  assert.match(html, /webkitdirectory/i, 'users can select a directory');
+  assert.match(html, /\.mkv/i);
+  assert.match(html, /\.mp4/i);
+  assert.match(html, /aria-live=["']polite["']/i, 'queue progress is announced accessibly');
+  assert.match(source, /Scanner la bibliothèque|scan-button/i, 'library scanning remains a separate action');
+  assert.doesNotMatch(source, /scanMediaLibrary\s*\(\s*\)\s*;?\s*(?:await\s+)?(?:upload|queue)/i,
+    'uploads do not trigger a scan for every file');
+});
+
+test('upload queue never reads complete File contents into an ArrayBuffer', () => {
+  const source = fs.readFileSync(queuePath, 'utf8');
+  assert.doesNotMatch(source, /(?:item|file)\.arrayBuffer\s*\(|readAsArrayBuffer|FileReader/i,
+    'the complete File is never copied into an ArrayBuffer');
+  assert.match(source, /\.slice\s*\(/, 'the transfer path slices file ranges before sending');
+  assert.match(source, /item\.file\.slice\(attempt\.start,\s*attempt\.end\)\.arrayBuffer\(\)/,
+    'only a bounded retry slice can be compared in memory');
+  assert.match(source, /blockLength\s*>\s*MAX_CHUNK_BYTES/);
+  assert.match(source, /chunk\.size\s*>\s*MAX_CHUNK_BYTES/);
+});
+
+test('100 synthetic files are queued in stable relative-path order and only one transfer is active', async () => {
+  let releaseFirst;
+  let firstCallStarted;
+  const firstStarted = new Promise((resolve) => { firstCallStarted = resolve; });
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  let active = 0;
+  let maxActive = 0;
+  let callCount = 0;
+  const order = [];
+  const { queue } = makeQueue({
+    fetchImpl: async (url, request = {}) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      callCount += 1;
+      const pathFromUrl = url.split('/folder/')[1].split('/').slice(1).map(decodeURIComponent).join('/');
+      if (request.method !== 'PATCH') order.push(pathFromUrl);
+      if (callCount === 1) {
+        firstCallStarted();
+        await firstGate;
+      }
+      active -= 1;
+      return okResponse(request.method === 'PATCH' ? 204 : 201);
+    },
+  });
+
+  const files = Array.from({ length: 100 }, (_value, index) => {
+    const extension = index % 2 === 0 ? 'mkv' : 'mp4';
+    return fakeFile(`Films/Season 01/Episode ${String(99 - index).padStart(3, '0')}.${extension}`, 8, extension === 'mkv' ? 'video/x-matroska' : 'video/mp4');
+  });
+  const queued = queue.enqueue(files);
+  assert.equal(queued.length, 100);
+  assert.deepEqual(queued.map((entry) => entry.relativePath), [...queued.map((entry) => entry.relativePath)].sort());
+
+  const run = queue.start(testGrant());
+  await firstStarted;
+  await Promise.resolve();
+  assert.equal(callCount, 1, 'a later file must not start before the current transfer resolves');
+  releaseFirst();
+  await run;
+
+  assert.equal(maxActive, 1);
+  assert.equal(order.length, 100);
+  assert.deepEqual(order, [...order].sort(), 'relative paths are uploaded in stable order');
+  assert.ok(queue.getItems().every((entry) => entry.status === 'done'));
+});
+
+test('large videos are sent through Blob slices no larger than five MiB', async () => {
+  const { queue, calls } = makeQueue();
+  const file = fakeFile('Films/large.mkv', MAX_CHUNK * 2 + 17, 'video/x-matroska');
+  queue.enqueue([file]);
+  await queue.start(testGrant());
+
+  assert.deepEqual(file.slices.map((part) => part.size), [MAX_CHUNK, MAX_CHUNK, 17]);
+  assert.deepEqual(calls.map((call) => call.method), ['PUT', 'PATCH', 'PATCH']);
+  assert.ok(calls.every((call) => call.bodySize <= MAX_CHUNK));
+  assert.equal(calls.reduce((total, call) => total + call.bodySize, 0), file.size);
+});
+
+test('the queue requires an explicit current write grant and accepts temporary grants', async () => {
+  const { queue, calls } = makeQueue();
+  queue.enqueue([fakeFile('Films/valid.mp4', 2, 'video/mp4')]);
+  await assert.rejects(queue.start({ ...testGrant(), write: false }), /grant valide avec écriture/i);
+  await assert.rejects(queue.start({ ...testGrant(), stale: true }), /grant valide avec écriture/i);
+  await queue.start(testGrant());
+  assert.equal(calls.length, 1, 'a temporary persist:false write grant is sufficient');
+});
+
+test('pause waits for the current block, and queued items can be removed before resume', async () => {
+  let releaseBlock;
+  let blockStarted;
+  const started = new Promise((resolve) => { blockStarted = resolve; });
+  const gate = new Promise((resolve) => { releaseBlock = resolve; });
+  const calls = [];
+  const { queue } = makeQueue({
+    fetchImpl: async (_url, request = {}) => {
+      calls.push(request.method);
+      if (calls.length === 1) {
+        blockStarted();
+        await gate;
+      }
+      return okResponse(request.method === 'PATCH' ? 204 : 201);
+    },
+  });
+  const activeFile = fakeFile('Movies/active.mp4', MAX_CHUNK + 1, 'video/mp4');
+  const pendingFile = fakeFile('Movies/pending.mkv', 2, 'video/x-matroska');
+  const entries = queue.enqueue([activeFile, pendingFile]);
+  const pending = entries.find((entry) => entry.relativePath.endsWith('pending.mkv'));
+  const run = queue.start(testGrant());
+  await started;
+  queue.pause();
+  assert.equal(queue.remove(pending.id), true, 'an unstarted item can be removed');
+  releaseBlock();
+  await run;
+
+  assert.deepEqual(calls, ['PUT'], 'pause takes effect after the acknowledged block');
+  const active = queue.getItems().find((entry) => entry.relativePath.endsWith('active.mp4'));
+  assert.equal(active.offset, MAX_CHUNK);
+  assert.equal(active.status, 'paused');
+  assert.equal(queue.getItems().some((entry) => entry.id === pending.id), false);
+
+  await queue.start(testGrant());
+  assert.deepEqual(calls, ['PUT', 'PATCH']);
+  assert.equal(queue.getItems().find((entry) => entry.relativePath.endsWith('active.mp4')).status, 'done');
+});
+
+test('stopAfterCurrentBlock lets the in-flight block finish and leaves later files queued', async () => {
+  let releaseBlock;
+  let blockStarted;
+  const started = new Promise((resolve) => { blockStarted = resolve; });
+  const gate = new Promise((resolve) => { releaseBlock = resolve; });
+  const calls = [];
+  const { queue } = makeQueue({
+    fetchImpl: async (_url, request = {}) => {
+      calls.push(request.method);
+      if (calls.length === 1) {
+        blockStarted();
+        await gate;
+      }
+      return okResponse(request.method === 'PATCH' ? 204 : 201);
+    },
+  });
+  const activeFile = fakeFile('Movies/active.mkv', MAX_CHUNK + 1, 'video/x-matroska');
+  const queuedFile = fakeFile('Movies/queued.mp4', 3, 'video/mp4');
+  const items = queue.enqueue([activeFile, queuedFile]);
+  const run = queue.start(testGrant());
+  await started;
+  const stopped = queue.stopAfterCurrentBlock();
+  releaseBlock();
+  await Promise.all([run, stopped]);
+
+  assert.deepEqual(calls, ['PUT'], 'stop does not abort or start another network block');
+  const active = queue.getItems().find((entry) => entry.relativePath.endsWith('active.mkv'));
+  const queued = queue.getItems().find((entry) => entry.id === items.find((item) => item.relativePath.endsWith('queued.mp4')).id);
+  assert.equal(active.offset, MAX_CHUNK, 'the acknowledged block is retained for safe resume');
+  assert.equal(active.status, 'paused');
+  assert.equal(queued.status, 'queued');
+});
+
+test('duplicate paths are skipped by default and malformed or unsupported entries are rejected', async () => {
+  const existing = new Set(['exists.mp4']);
+  const { queue, calls } = makeQueue({
+    checkRemote: async (_grant, relativePath) => existing.has(relativePath),
+  });
+  const entries = queue.enqueue([
+    fakeFile('Films/exists.mp4', 10, 'video/mp4'),
+    fakeFile('Films/exists.mp4', 11, 'video/mp4'),
+    fakeFile('Selected/../escape.mkv', 12, 'video/x-matroska'),
+    fakeFile('Films/.hidden.mp4', 13, 'video/mp4'),
+    fakeFile('Films/mime-mismatch.mkv', 14, 'video/mp4'),
+    fakeFile('Films/unsupported.mov', 13, 'video/quicktime'),
+  ]);
+  assert.ok(entries.some((entry) => entry.status.includes('duplicate')));
+  assert.ok(entries.some((entry) => entry.error), 'invalid paths and unsupported types have readable errors');
+  await queue.start(testGrant());
+  assert.equal(calls.length, 0, 'remote or local duplicates and rejected files are not uploaded');
+});
+
+test('default retry compares only the last confirmed range and never resends an uncertain append', async () => {
+  let remoteBytes = new Uint8Array();
+  const methods = [];
+  const { queue } = makeQueue({
+    fetchImpl: async (_url, request = {}) => {
+      methods.push({ method: request.method, range: request.headers?.Range });
+      if (request.method === 'PUT') {
+        remoteBytes = new Uint8Array(await request.body.arrayBuffer());
+        return okResponse(503, { 'Content-Length': '0' });
+      }
+      const match = String(request.headers?.Range || '').match(/^bytes=(\d+)-(\d+)$/);
+      if (!match) return okResponse(416);
+      const start = Number(match[1]);
+      const end = Math.min(Number(match[2]), remoteBytes.length - 1);
+      const bytes = remoteBytes.slice(start, end + 1);
+      return {
+        ...okResponse(206, {
+          'Content-Range': `bytes ${start}-${end}/${remoteBytes.length}`,
+          'Content-Length': String(bytes.length),
+        }),
+        body: { async cancel() {} },
+        async arrayBuffer() { return bytes.buffer; },
+      };
+    },
+  });
+  const file = fakeFile('Library/uncertain.mp4', 8, 'video/mp4');
+  const [entry] = queue.enqueue([file]);
+  await queue.start(testGrant());
+  assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'needs-review');
+  assert.equal(await queue.retry(entry.id), true);
+
+  assert.deepEqual(methods, [
+    { method: 'PUT', range: undefined },
+    { method: 'GET', range: 'bytes=0-0' },
+    { method: 'GET', range: 'bytes=0-7' },
+  ]);
+  assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'done');
+});
+
+test('an unverifiable Content-Range stays needs-review and blocks automatic retransmission', async () => {
+  let writeCalls = 0;
+  const { queue } = makeQueue({
+    fetchImpl: async (_url, request = {}) => {
+      if (request.method === 'PUT') {
+        writeCalls += 1;
+        return okResponse(503);
+      }
+      return {
+        ...okResponse(206, { 'Content-Range': 'bytes 0-0/999', 'Content-Length': '1' }),
+        body: { async cancel() {} },
+      };
+    },
+  });
+  const [entry] = queue.enqueue([fakeFile('Library/uncertain.mkv', 8, 'video/x-matroska')]);
+  await queue.start(testGrant());
+  assert.equal(await queue.retry(entry.id), false);
+
+  const item = queue.getItems().find((current) => current.id === entry.id);
+  assert.equal(item.status, 'needs-review');
+  assert.match(item.error, /taille distante|vérifiez/i);
+  assert.equal(writeCalls, 1, 'a mismatched remote size is never appended or replaced automatically');
+});
+
+test('a failed chunk is retryable only after range verification confirms the acknowledged offset', async () => {
+  let failOnce = true;
+  const probes = [];
+  const { queue, calls } = makeQueue({
+    fetchImpl: async (url, request = {}) => {
+      calls.push({ url, method: request.method });
+      if (failOnce) {
+        failOnce = false;
+        return okResponse(503);
+      }
+      return okResponse(request.method === 'PATCH' ? 204 : 201);
+    },
+    rangeProbe: async (_grant, item, attempt) => {
+      probes.push({ relativePath: item.relativePath, ...attempt });
+      return { state: 'unwritten', remoteSize: attempt.start };
+    },
+  });
+  const file = fakeFile('Films/retry.mkv', MAX_CHUNK + 9, 'video/x-matroska');
+  const [entry] = queue.enqueue([file]);
+  await queue.start(testGrant());
+  assert.ok(queue.getItems().find((item) => item.id === entry.id).error);
+  assert.equal(await queue.retry(entry.id), true);
+
+  assert.ok(probes.length >= 1, 'retry checks the remote byte range before appending');
+  assert.deepEqual(calls.map((call) => call.method), ['PUT', 'PUT', 'PATCH']);
+  assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'done');
+});
+
