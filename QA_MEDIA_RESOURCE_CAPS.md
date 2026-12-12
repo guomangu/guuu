@@ -26,6 +26,8 @@ Les plafonds décrits ci-dessous n’ont pas tous la même force. La file d’up
 
 Les tailles bornent les allocations de comparaison liées à un seul morceau; elles ne constituent pas une mesure de RAM totale du navigateur ni du serveur de stockage.
 
+Le Media Center et Clip Studio utilisent le même verrou Web Locks, `guuu-media-resource-v1`, en mode exclusif et sans attente (`ifAvailable`). Il coordonne ces deux apps entre onglets du même profil et de la même origine, si le navigateur prend en charge Web Locks. En cas d’absence de l’API, les tâches restent possibles mais la garantie est limitée à l’onglet courant; l’interface le signale. Le verrou ne plafonne jamais le RSS du navigateur et ne coordonne pas d’autres profils, appareils ou origines.
+
 ## Conversion dans le navigateur
 
 Clip Studio refuse une entrée supérieure à 32 MiB avant lecture/allocation FFmpeg-WASM, plafonne le résultat à 64 MiB et limite une opération à 300 secondes par défaut, au plus 900 secondes. FFmpeg-WASM est mono-thread. À l’échéance ou en cas d’erreur, le worker est terminé et aucun résultat incomplet n’est exporté.
@@ -65,15 +67,16 @@ Toutes les commandes ont terminé avec le code `0`; aucun test n’a été ignor
 
 | Commande | Résultat |
 | --- | ---: |
-| `node peergos-phase4-tests/phase4-upload-queue.test.cjs` | 19/19 |
+| `node peergos-phase4-tests/phase4-upload-queue.test.cjs` | 21/21 |
+| `node peergos-phase4-tests/phase4.test.cjs` | 48/48 |
 | `python3 -B -m unittest discover -s tests/phase5 -v` | 95/95 |
 | `node peergos-mediacenter/tests/phase3.test.cjs` | 26/26 |
 
-Les assertions couvrent notamment 1 000 uploads synthétiques séquentiels, les limites de queue/chunk et la pagination à 100 lignes, la comparaison de plage multi-MiB bornée, le watchdog Clip Studio, les plafonds cgroup effectifs, le refus avant lancement si le budget host manque, les seuils exacts, l’arrêt sous réserve et l’absence de scope actif après timeout.
+Les assertions couvrent notamment 1 000 uploads synthétiques séquentiels, les limites de queue/chunk et la pagination à 100 lignes, la comparaison de plage multi-MiB bornée, le verrou partagé Media Center/Clip Studio (mode exclusif, refus avant I/O, libération après résolution/rejet et fallback sans API), le watchdog Clip Studio, les plafonds cgroup effectifs, le refus avant lancement si le budget host manque, les seuils exacts, l’arrêt sous réserve et l’absence de scope actif après timeout.
 
 ## Revue exploratoire de l’interface
 
-Les parcours ci-dessous sont la revue historique du Cycle 12. La pagination du Cycle 15 n’a pas encore été vérifiée dans BrowserOS au moment de ce rapport; cette revue reste à faire par le mini-orchestrateur avant la validation finale.
+Les parcours ci-dessous sont la revue historique du Cycle 12. **Revue BrowserOS du Cycle 15 : BLOQUÉE / non exécutée**, l’onglet est sous takeover humain. La pagination et les états du verrou n’ont donc pas été vérifiés dans BrowserOS; les tests automatisés avec API Web Locks simulée ne remplacent pas cette revue exploratoire.
 
 BrowserOS Neo a réutilisé un seul onglet existant : `https://guuu.fr/`, puis `/apps/clip-studio/` (HTTP 200). Clip Studio affiche les plafonds mono-thread, 32 MiB en entrée, 64 MiB en sortie et 300 secondes. La console est restée à zéro erreur et zéro avertissement.
 
