@@ -46,7 +46,7 @@
         <label>Sortie<select id="operation"><option value="cut-mp4">Découper en MP4 sans recompression</option><option value="remux-mp4">Remuxer vers MP4</option><option value="audio-mp3">Extraire en MP3</option><option value="audio-aac">Extraire en AAC (M4A)</option></select></label>
         <label>Nom du fichier de sortie<input id="output-name" maxlength="90" value="extrait.mp4"></label>
       </div>
-      <div class="requirements"><strong>Limites locales</strong><span id="clip-resource-limits">Traitement mono-thread avec une limite de 32 MiB par source et 64 MiB par résultat. Les médias plus volumineux doivent être traités localement avec FFmpeg.</span></div>
+      <div class="requirements"><strong>Limites locales</strong><span id="clip-resource-limits">Traitement mono-thread avec une limite de 32 MiB par source et 64 MiB par résultat. Web Locks coordonne les apps et onglets de cette origine dans ce profil, sans plafonner le RSS du navigateur; si indisponible, la protection se limite à cet onglet.</span></div>
       <div class="progress-wrap"><div id="progress-bar" class="progress-bar"></div></div><p id="progress-text" class="progress-text">Prêt</p>
       <button id="process" class="button primary process-button" type="button" disabled>Charger le moteur local et traiter</button>
     </section>
