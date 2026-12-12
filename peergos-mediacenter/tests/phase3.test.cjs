@@ -608,7 +608,7 @@ test('upload status describes timer lag as an indirect signal and disclaims glob
   const source = fs.readFileSync(path.join(appRoot, 'assets', 'js', 'app.js'), 'utf8');
   assert.match(source, /retard de r[eé]veil des timers/i);
   assert.match(source, /ne mesure pas l’usage CPU global/i);
-  assert.match(source, /ne le plafonne pas/i);
+  assert.match(source, /ne garantit aucun plafond/i);
 });
 
 test('upload chunks stay sequential and clamp configured chunk size to one MiB', async () => {
