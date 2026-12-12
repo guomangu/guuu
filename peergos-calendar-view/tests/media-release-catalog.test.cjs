@@ -71,9 +71,11 @@ test('parse les dates de sortie des films et épisodes en événements all-day',
   assert.equal(result.events[0].end, '2024-03-01');
   assert.equal(result.events[0].allDay, true);
   assert.equal(result.events[0].extendedProps.readOnlySource, 'media-catalog');
+  assert.equal(result.events[0].extendedProps.dateMode, 'annual');
   assert.equal(result.events[1].start, '2025-01-03');
   assert.equal(result.events[1].end, '2025-01-04');
   assert.equal(result.events[1].allDay, true);
+  assert.equal(result.events[1].extendedProps.dateMode, 'single');
 });
 
 test('ignore dates invalides, dates non calendaires et titre manquant', async () => {
@@ -255,6 +257,62 @@ test('le calendrier privé n’inclut pas les événements média dans la persis
   assert.doesNotMatch(persist[1], /mediaEvents/);
   assert.match(exportICS[1], /serializeICS\(events\)/);
   assert.doesNotMatch(exportICS[1], /mediaEvents/);
+});
+
+test('les anniversaires des films se répètent sur les années visibles, pas les épisodes', async () => {
+  const { parseMediaReleaseCatalog, expandMediaReleaseEvents } = await parser();
+  const parsed = parseMediaReleaseCatalog({ items: [
+    item({ id: 'film-anniversaire', title: 'Anniversaire', releaseDate: '2020-07-14' }),
+    item({ id: 'episode-unique', type: 'episode', title: 'Épisode', releaseDate: undefined, airDate: '2025-03-06', mediaPath: 'Série/S01E01.mkv' }),
+  ] });
+
+  const expanded = expandMediaReleaseEvents(parsed.events, '2024-01-01', '2027-01-01');
+  assert.equal(expanded.truncated, false);
+  assert.deepEqual(expanded.events.filter((entry) => entry.extendedProps.dateMode === 'annual').map((entry) => entry.start), [
+    '2024-07-14', '2025-07-14', '2026-07-14',
+  ]);
+  assert.deepEqual(expanded.events.filter((entry) => entry.extendedProps.dateMode === 'single').map((entry) => entry.start), ['2025-03-06']);
+  for (const entry of expanded.events) {
+    const nextDay = new Date(`${entry.start}T00:00:00Z`);
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    assert.equal(entry.end, nextDay.toISOString().slice(0, 10));
+    assert.equal(entry.allDay, true);
+  }
+});
+
+test('un anniversaire du 29 février ne paraît que les années bissextiles et reste borné à la plage', async () => {
+  const { parseMediaReleaseCatalog, expandMediaReleaseEvents } = await parser();
+  const parsed = parseMediaReleaseCatalog({ items: [item({ id: 'film-bissextile', releaseDate: '2020-02-29' })] });
+  const expanded = expandMediaReleaseEvents(parsed.events, '2023-01-01', '2029-01-01');
+  assert.deepEqual(expanded.events.map((entry) => entry.start), ['2024-02-29', '2028-02-29']);
+  assert.ok(expanded.events.every((entry) => entry.end === (entry.start.startsWith('2024') ? '2024-03-01' : '2028-03-01')));
+  assert.deepEqual(expandMediaReleaseEvents(parsed.events, '2028-03-01', '2029-01-01').events, []);
+  assert.deepEqual(expandMediaReleaseEvents(parsed.events, '2028-02-29', '2028-03-01').events.map((entry) => entry.start), ['2028-02-29']);
+});
+
+test('les occurrences d’anniversaire ont un id stable par année; type absent ou ambigu reste ponctuel', async () => {
+  const { parseMediaReleaseCatalog, expandMediaReleaseEvents } = await parser();
+  const parsed = parseMediaReleaseCatalog({ items: [
+    item({ id: 'film-stable', releaseDate: '2020-05-04' }),
+    item({ id: 'without-type', type: undefined, releaseDate: '2024-05-04', airDate: undefined, mediaPath: 'Unknown/movie.mp4' }),
+    item({ id: 'ambiguous-series', type: 'series', releaseDate: '2024-06-07', airDate: undefined, mediaPath: 'Show/metadata.json' }),
+  ] });
+  const years = expandMediaReleaseEvents(parsed.events, '2024-01-01', '2026-01-01').events;
+  const repeatedFilm = years.filter((entry) => entry.id.startsWith('media-release:film-stable:'));
+  const unknownType = years.filter((entry) => entry.id === 'media-release:without-type');
+  const series = years.filter((entry) => entry.id === 'media-release:ambiguous-series');
+  assert.deepEqual(repeatedFilm.map((entry) => entry.id), ['media-release:film-stable:2024', 'media-release:film-stable:2025']);
+  assert.equal(expandMediaReleaseEvents(parsed.events, '2024-05-04', '2024-05-05').events.find((entry) => entry.id.startsWith('media-release:film-stable:')).id, repeatedFilm[0].id);
+  assert.deepEqual(unknownType.map((entry) => entry.start), ['2024-05-04']);
+  assert.deepEqual(series.map((entry) => entry.start), ['2024-06-07']);
+});
+
+test('l’expansion borne le nombre d’occurrences de films', async () => {
+  const { parseMediaReleaseCatalog, expandMediaReleaseEvents } = await parser();
+  const parsed = parseMediaReleaseCatalog({ items: [item({ id: 'bounded-film', releaseDate: '2000-01-01' })] });
+  const expanded = expandMediaReleaseEvents(parsed.events, '2000-01-01', '2030-01-01', { maxOccurrences: 3 });
+  assert.equal(expanded.events.length, 3);
+  assert.equal(expanded.truncated, true);
 });
 
 test('un clic sur une sortie média annonce la lecture seule et ne l’ouvre pas dans l’éditeur', () => {
