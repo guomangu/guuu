@@ -1352,10 +1352,8 @@ test('Podcaster keeps legacy sidecars, filters invalid chapter times, and plays 
 
 test('Wiki renders Markdown as text nodes and uses only documented file/grant/save APIs', () => {
   const source = read('peergos-wiki/assets/js/app.js');
-  assert.match(source, /function renderPreview\(markdown\)/);
-  assert.match(source, /document\.createElement\(`h\$\{heading\[1\]\.length\}`\)/);
-  assert.match(source, /node\.textContent\s*=\s*heading\[2\]/);
-  assert.match(source, /item\.textContent\s*=\s*bullet\[1\]/);
+  assert.match(source, /window\.WikiMarkdownPreview\s*=\s*Object\.freeze\(/);
+  assert.match(source, /MAX_PREVIEW_CHARACTERS\s*=\s*100000/);
   assert.doesNotMatch(source, /\.innerHTML\s*=/);
   assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\/, ''\) \|\| '\/peergos-api\/v0'/);
   assert.match(source, /\$\{API\}\/grants\//);
