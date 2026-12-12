@@ -603,6 +603,109 @@ test('scanner indexes pipeline movie, series, episode and music sidecars without
   assert.equal(records.some((record) => record.type === 'audiobook' || record.type === 'comic'), false);
 });
 
+test('scanner applies per-track metadata and falls back to safe filenames for unlisted album audio', async () => {
+  const root = '/peergos-api/v0/folder/grant-music-tracks';
+  const responses = new Map([
+    [`${root}/`, { files: [], subFolders: ['Album'] }],
+    [`${root}/Album`, {
+      files: ['01 - Opening.mp3', '02 - Theme.mp3', '03 - Bonus.mp3', 'metadata.json'],
+      subFolders: [],
+    }],
+    [`${root}/Album/metadata.json`, {
+      schemaVersion: 1,
+      type: 'music',
+      title: 'The Album',
+      artist: 'Example Artist',
+      album: 'The Album',
+      audioFile: '01 - Opening.mp3',
+      tracks: [
+        { audioFile: '01 - Opening.mp3', title: 'Opening Theme', trackNumber: 1, discNumber: 1 },
+        { audioFile: '02 - Theme.mp3', title: 'Second Track', trackNumber: 2, discNumber: 2 },
+      ],
+    }],
+  ]);
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const value = responses.get(decodeURIComponent(String(url)));
+    if (!value) return jsonResponse({}, 404);
+    return jsonResponse(value);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-music-tracks', stale: false }]);
+  const byPath = new Map(records.map((record) => [record.mediaPath, record]));
+  const first = byPath.get('Album/01 - Opening.mp3');
+  assert.equal(first.title, 'Opening Theme');
+  assert.equal(first.artist, 'Example Artist');
+  assert.equal(first.album, 'The Album');
+  assert.equal(first.trackNumber, 1);
+  assert.equal(first.discNumber, 1);
+
+  const second = byPath.get('Album/02 - Theme.mp3');
+  assert.equal(second.title, 'Second Track');
+  assert.equal(second.trackNumber, 2);
+  assert.equal(second.discNumber, 2);
+  assert.equal(second.artist, 'Example Artist');
+  assert.equal(second.album, 'The Album');
+
+  const unlisted = byPath.get('Album/03 - Bonus.mp3');
+  assert.equal(unlisted.title, '03 - Bonus');
+  assert.equal(unlisted.artist, 'Example Artist');
+  assert.equal(unlisted.album, 'The Album');
+  assert.equal(unlisted.trackNumber, null);
+  assert.equal(unlisted.discNumber, null);
+
+  const app = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  const metaStart = app.indexOf('  function metaLine(item) {');
+  const metaEnd = app.indexOf('\n  }', metaStart) + 4;
+  const metaLine = app.slice(metaStart, metaEnd);
+  assert.ok(metaStart >= 0 && metaEnd > metaStart, 'music metadata formatter remains a testable function boundary');
+  assert.match(metaLine, /item\.artist/);
+  assert.match(metaLine, /item\.album/);
+  assert.match(metaLine, /item\.trackNumber/);
+  assert.match(metaLine, /item\.discNumber/);
+  assert.match(app, /title\.textContent\s*=\s*mediaTitle\(item\)/, 'track title renders through textContent');
+  assert.match(app, /meta\.textContent\s*=.*metaLine\(item\)/, 'track and album metadata render through textContent');
+});
+
+test('scanner preserves a legacy single-track album sidecar and uses filenames for its other tracks', async () => {
+  const root = '/peergos-api/v0/folder/grant-legacy-music';
+  const responses = new Map([
+    [`${root}/`, { files: ['Legacy One.flac', 'Legacy Two.flac', 'metadata.json'], subFolders: [] }],
+    [`${root}/metadata.json`, {
+      schemaVersion: 1,
+      type: 'music',
+      title: 'Legacy Album Title',
+      artist: 'Legacy Artist',
+      album: 'Legacy Album',
+      audioFile: 'Legacy One.flac',
+      trackNumber: 7,
+      discNumber: 2,
+    }],
+  ]);
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const value = responses.get(decodeURIComponent(String(url)));
+    if (!value) return jsonResponse({}, 404);
+    return jsonResponse(value);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-legacy-music', stale: false }]);
+  const byPath = new Map(records.map((record) => [record.mediaPath, record]));
+  const legacy = byPath.get('Legacy One.flac');
+  assert.equal(legacy.title, 'Legacy Album Title', 'legacy single-track title behavior remains intact');
+  assert.equal(legacy.artist, 'Legacy Artist');
+  assert.equal(legacy.album, 'Legacy Album');
+  assert.equal(legacy.trackNumber, 7);
+  assert.equal(legacy.discNumber, 2);
+
+  const unlisted = byPath.get('Legacy Two.flac');
+  assert.equal(unlisted.title, 'Legacy Two');
+  assert.equal(unlisted.artist, 'Legacy Artist');
+  assert.equal(unlisted.album, 'Legacy Album');
+  assert.equal(unlisted.trackNumber, null);
+  assert.equal(unlisted.discNumber, null);
+});
+
 test('scanner keeps safe episode numbering metadata and rejects invalid values', async () => {
   const root = '/peergos-api/v0/folder/grant-episodes';
   const responses = new Map([
