@@ -6,7 +6,9 @@
   const DEFAULT_CHUNK_BYTES = MAX_CHUNK_BYTES;
   const MAX_QUEUE_FILES = 1000;
   const MAX_QUEUE_BYTES = 2 * 1024 * 1024 * 1024 * 1024;
-  const PROGRESS_EMIT_INTERVAL_MS = 250;
+  // Large folders can contain hundreds of rows. A 1 Hz progress snapshot keeps
+  // the UI responsive without repeatedly cloning the whole queue at chunk rate.
+  const PROGRESS_EMIT_INTERVAL_MS = 1000;
   const PUBLIC_LIMITS = root.PEERGOS_MEDIA_LIMITS && typeof root.PEERGOS_MEDIA_LIMITS === "object"
     ? root.PEERGOS_MEDIA_LIMITS
     : {};

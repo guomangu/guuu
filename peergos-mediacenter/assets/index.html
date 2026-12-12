@@ -59,7 +59,7 @@
           <div>
             <p class="eyebrow">IMPORT LOCAL</p>
             <h2 id="upload-title">Importer des films</h2>
-            <p class="upload-intro">Choisissez un dossier local MKV ou MP4, puis envoyez ses fichiers un par un dans Peergos. Le transfert lit des blocs de 5 Mio maximum et ne convertit pas les médias.</p>
+            <p class="upload-intro">Choisissez un dossier local MKV ou MP4, puis envoyez ses fichiers un par un dans Peergos. Le transfert lit des blocs de 5 Mio maximum, ne charge pas les vidéos entières en mémoire et ne les convertit pas.</p>
           </div>
           <span class="upload-safety">Sans transcodage</span>
         </div>
@@ -87,11 +87,17 @@
           </div>
           <div class="upload-overall-progress">
             <p id="upload-progress-summary" class="upload-progress-summary" role="status" aria-live="polite">La file est vide.</p>
+            <p id="upload-active-item" class="upload-active-item" role="status" aria-live="polite" hidden></p>
             <progress id="upload-total-progress" max="1" value="0" aria-label="Progression totale de l’import">0%</progress>
           </div>
         </div>
         <ol id="upload-queue" class="upload-queue" aria-label="File d’import des médias"></ol>
-        <p id="upload-queue-note" class="upload-queue-note">Limites de la file configurables. Les fichiers restent sélectionnés en attente, sans lecture intégrale en mémoire; un seul bloc réseau est envoyé à la fois.</p>
+        <nav id="upload-queue-pages" class="upload-queue-pages" aria-label="Pages des fichiers en attente" hidden>
+          <button id="upload-page-prev" class="button button-quiet" type="button" aria-label="Afficher la page précédente">Précédente</button>
+          <span id="upload-page-label" aria-live="polite"></span>
+          <button id="upload-page-next" class="button button-quiet" type="button" aria-label="Afficher la page suivante">Suivante</button>
+        </nav>
+        <p id="upload-queue-note" class="upload-queue-note">Les fichiers restent sélectionnés en attente sans lecture intégrale. Un seul bloc de 5 Mio maximum est envoyé à la fois; la progression est actualisée chaque seconde et les lignes sont affichées 100 par page.</p>
       </section>
       <section id="home-view" class="view is-visible" aria-labelledby="page-title">
         <h1 id="page-title" class="sr-only">Votre bibliothèque</h1>
