@@ -423,8 +423,9 @@ throttling d’arrière-plan ou d’autres travaux de l’event loop; l’adapta
 n’offre donc pas de mesure CPU globale ni de garantie de partage. Le
 téléverseur natif intégré de Peergos tourne dans Chrome et n’utilise pas la
 file du Media Center, le `.env` ou le cgroup du CLI. Clip Studio FFmpeg WASM
-reste aussi côté navigateur, sans quota CPU du système d’exploitation; ses
-limites applicatives de taille et de durée restent distinctes.
+est désormais suspendu fail-closed : ses limites historiques de taille et de
+durée ne plafonnent ni son CPU ni la mémoire totale du navigateur. La conception
+d’un vrai budget testable est la priorité du Cycle 33 ci-dessous.
 
 ### Priorisation
 
@@ -438,3 +439,30 @@ et la progression visible. L’effort passe à quatre unités, car le réglage e
 deux contrôleurs avec différentes sources de mesure, de l’hystérésis, un
 fail-closed cgroup et des régressions synthétiques dédiées. Aucun code externe
 ni nouvelle dépendance n’est ajouté.
+
+## Cycle 33 — budget adaptatif pour Clip Studio WASM
+
+Clip Studio est maintenu suspendu fail-closed après le Cycle 32. Les limites
+historiques de 32 Mio en entrée, 64 Mio en sortie et le délai applicatif ne
+plafonnent ni la consommation CPU ni la mémoire totale du navigateur.
+`ffmpeg.exec` monopolise son worker pendant l’appel et ne permet pas de
+throttling ou de pause au milieu d’une conversion. Les essais de Cycles
+antérieurs ne prouvent donc pas que cette voie est désormais sûre. En attendant,
+le CLI `ingest-media.py` fournit le chemin natif avec budget CPU adaptatif.
+
+La prochaine priorité est de concevoir et tester un budget adaptatif mesurable
+pour WASM, y compris les ressources mémoire, avant toute réactivation. Le
+contrôle devra pouvoir suspendre ou arrêter le travail en cours de façon
+vérifiable; si le budget ne peut pas être appliqué, le chemin reste fermé.
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Concevoir et valider un budget CPU/mémoire adaptatif, interrompable et fail-closed pour Clip Studio avant réactivation | 10 | 10 | 5 | 20 | Très haute priorité |
+
+L’impact est critique car cette voie de conversion s’exécute dans le navigateur
+et ses limites actuelles ne contrôlent pas ses ressources totales. L’alignement
+est maximal avec l’objectif de protéger l’hôte sans perdre la fonction à terme.
+L’effort est élevé : le worker WASM et son appel `ffmpeg.exec` doivent exposer
+un mécanisme fiable de régulation, d’annulation et de vérification; les tests
+synthétiques doivent prouver les seuils avant toute conversion réelle. Aucun
+code ou dépendance externe n’est prévu à ce stade.

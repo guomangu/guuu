@@ -263,9 +263,15 @@ Le téléverseur natif intégré de Peergos s’exécute dans le Chrome de
 l’utilisateur et ne passe pas par la file Media Center : ni son `.env`, ni le
 contrôleur de duty cycle de nos onglets, ni les cgroups du CLI ne le contrôlent.
 L’adaptation du navigateur est locale à chaque onglet et n’observe pas la
-charge d’autres onglets/processus. Clip Studio s’exécute aussi dans le
-navigateur via FFmpeg WASM mono-thread : ses plafonds de taille et de durée
-restent applicatifs, sans quota CPU du système d’exploitation.
+charge d’autres onglets/processus.
+
+L’exécution FFmpeg WASM de Clip Studio reste suspendue fail-closed jusqu’à ce
+qu’un budget adaptatif soit conçu et testé. Les plafonds existants d’entrée /
+sortie (32/64 Mio) et de durée ne bornent ni le CPU ni la mémoire totale du
+navigateur. `ffmpeg.exec` travaille de façon synchrone dans son worker; le code
+ne peut ni abaisser le quota ni suspendre ce calcul au milieu de l’appel.
+Jusqu’à la réactivation après le Cycle 33, utiliser le CLI local
+`ingest-media.py`, qui applique le quota natif adaptatif vérifié.
 
 Clip Studio et la file d’import du Media Center sont des applications statiques
 isolées dans Peergos et ne doivent jamais télécharger ni lire `.env`. Leurs
