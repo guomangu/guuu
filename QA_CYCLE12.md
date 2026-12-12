@@ -31,8 +31,23 @@ confirmés sur `10.8.0.4:8888` pour l’interface et `10.8.0.4:3333` pour l’AP
 Le mode d’upload testé est un mock de preview explicitement isolé; il ne prouve
 ni l’écriture ni le streaming depuis un Peergos réel. Une instance Peergos
 écrivable et son grant ne sont pas disponibles, donc le test réel reste
-**BLOQUÉ**. Les suites finales doivent encore être rejouées sur `main` après
-l’intégration complète; leurs résultats ne sont pas consignés ici.
+**BLOQUÉ**.
+
+## Suites finales relancées sur main
+
+| Suite ou contrôle | Résultat |
+|---|---|
+| Upload et navigation | PASS, 15/15 |
+| P4 — apps complémentaires | PASS, 36/36 |
+| P3 — Media Center | PASS, 26/26 |
+| P5 — ingestion média | PASS, 29/29 |
+| Preview API, statique et upload | PASS, 43/43 |
+| `node --check` | PASS, 31 fichiers JS/CJS |
+| `git diff --check` | PASS |
+
+Ces suites automatisées valident les contrats locaux et le mock de preview;
+elles ne remplacent pas un test avec une instance Peergos réelle et un grant
+inscriptible.
 
 ## Exclusions
 
