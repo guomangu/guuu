@@ -14,9 +14,10 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
-function loadQueueFactory(mediaLimits = {}) {
+function loadQueueWindow(mediaLimits = {}, navigator = undefined) {
   const source = fs.readFileSync(queuePath, 'utf8');
   const window = { PEERGOS_MEDIA_LIMITS: mediaLimits };
+  if (navigator !== undefined) window.navigator = navigator;
   vm.runInNewContext(source, {
     window,
     Blob,
@@ -33,6 +34,11 @@ function loadQueueFactory(mediaLimits = {}) {
     setTimeout,
     clearTimeout,
   }, { filename: 'peergos-mediacenter/assets/js/upload-queue.js' });
+  return window;
+}
+
+function loadQueueFactory(mediaLimits = {}, navigator = undefined) {
+  const window = loadQueueWindow(mediaLimits, navigator);
   assert.equal(typeof window.MediaUploadQueue?.createQueue, 'function', 'queue module exposes a DOM-free test factory');
   return window.MediaUploadQueue.createQueue;
 }
@@ -144,6 +150,104 @@ test('upload queue avoids full-file reads and range recovery uses bounded window
     'only one bounded local file window is materialized at a time');
   assert.match(source, /blockLength\s*>\s*MAX_CHUNK_BYTES/);
   assert.match(source, /chunk\.size\s*>\s*MAX_CHUNK_BYTES/);
+});
+
+test('media lock is shared with Clip Studio and busy upload start performs no I/O', async () => {
+  const requested = [];
+  const lockManager = {
+    request(name, options, callback) {
+      requested.push({ name, options });
+      return Promise.resolve().then(() => callback(null));
+    },
+  };
+  let listCalls = 0;
+  const { queue, calls } = makeQueue({
+    locks: lockManager,
+    client: {
+      uploadFileUrl(grant, relativePath) { return `/upload/${grant.grantId}/${relativePath}`; },
+      async listUploadFolder() { listCalls += 1; return { files: [], subFolders: [] }; },
+    },
+  });
+  queue.enqueue([fakeFile('Films/locked.mkv', 10, 'video/x-matroska')]);
+
+  await assert.rejects(queue.start(testGrant()), (error) => {
+    assert.equal(error.code, 'MEDIA_RESOURCE_BUSY');
+    assert.match(error.message, /déjà actif/);
+    return true;
+  });
+  assert.equal(requested.length, 1);
+  assert.equal(requested[0].name, 'guuu-media-resource-v1');
+  assert.equal(requested[0].options.mode, 'exclusive');
+  assert.equal(requested[0].options.ifAvailable, true);
+  assert.equal(queue.getItems()[0].status, 'queued', 'busy leaves the row eligible for a later start');
+  assert.equal(listCalls, 0, 'busy is detected before remote folder lookup');
+  assert.equal(calls.length, 0, 'busy is detected before upload requests');
+
+  const clipSource = read('peergos-clip-studio/assets/js/app.js');
+  assert.match(clipSource, /const MEDIA_RESOURCE_LOCK_NAME = ['"]guuu-media-resource-v1['"]/);
+  assert.match(clipSource, /mode: ['"]exclusive['"], ifAvailable: true/);
+  const clipLoad = clipSource.slice(clipSource.indexOf('async function loadPeergosPath'), clipSource.indexOf('\n  async function pickFromPeergos'));
+  const loadLockIndex = clipLoad.indexOf('PeergosMediaResourceLock.run');
+  const loadFetchIndex = clipLoad.indexOf('fetch(');
+  assert.ok(loadLockIndex >= 0 && loadFetchIndex > loadLockIndex,
+    'Clip Studio acquires the shared lock before fetching/reading a Peergos file');
+  const clipProcess = clipSource.slice(clipSource.indexOf('async function processMedia'), clipSource.indexOf('\n  function start()'));
+  const processLockIndex = clipProcess.indexOf('PeergosMediaResourceLock.run');
+  const ffmpegInitIndex = clipProcess.indexOf('ensureFFmpeg()');
+  const inputReadIndex = clipProcess.indexOf('arrayBuffer()');
+  assert.ok(processLockIndex >= 0 && ffmpegInitIndex > processLockIndex);
+  assert.ok(inputReadIndex > processLockIndex,
+    'Clip Studio acquires the shared lock before starting FFmpeg or allocating the input buffer');
+  assert.match(clipProcess, /Traitement impossible : \$\{error\.message\}/,
+    'Clip Studio displays lock contention and task errors');
+  assert.match(read('peergos-mediacenter/assets/js/app.js'), /upload-target-status/,
+    'the Media Center has a visible status target for lock errors');
+  assert.match(read('peergos-mediacenter/assets/js/app.js'), /catch \(error\)\s*\{\s*\$\('#upload-target-status'\)\.textContent = error\.message/,
+    'busy errors are displayed to the user');
+  assert.match(read('peergos-mediacenter/assets/js/app.js'), /Web Locks est indisponible[\s\S]{0,180}cet onglet seulement/,
+    'the fallback warning limits the guarantee to this tab');
+});
+
+test('shared media lock releases after success and rejection; missing API keeps per-tab execution', async () => {
+  const window = loadQueueWindow();
+  const helper = window.PeergosMediaResourceLock;
+  assert.equal(helper.name, 'guuu-media-resource-v1');
+  let active = false;
+  let releases = 0;
+  const lockManager = {
+    request(name, options, callback) {
+      assert.equal(name, helper.name);
+      assert.equal(options.mode, 'exclusive');
+      assert.equal(options.ifAvailable, true);
+      active = true;
+      return Promise.resolve()
+        .then(() => callback({ name }))
+        .finally(() => { active = false; releases += 1; });
+    },
+  };
+
+  assert.equal(await helper.run(() => {
+    assert.equal(active, true, 'task executes while the lock is held');
+    return 'done';
+  }, lockManager), 'done');
+  assert.equal(active, false);
+  await assert.rejects(helper.run(() => {
+    assert.equal(active, true, 'rejected task still runs inside the held lock');
+    return Promise.reject(new Error('synthetic timeout'));
+  }, lockManager), /synthetic timeout/);
+  assert.equal(active, false, 'rejection/timeout settles before the lock is released');
+  assert.equal(releases, 2);
+
+  assert.equal(helper.isSupported(null), false);
+  let fallbackRan = false;
+  assert.equal(await helper.run(() => { fallbackRan = true; return 'per-tab'; }, null), 'per-tab');
+  assert.equal(fallbackRan, true, 'the absent-API fallback continues in this tab');
+  const centerHtml = read('peergos-mediacenter/assets/index.html');
+  const clipHtml = read('peergos-clip-studio/assets/index.html');
+  assert.match(centerHtml, /autre onglet|cet onglet|profil/i);
+  assert.match(clipHtml, /autre onglet|cet onglet|profil/i);
+  assert.match(clipHtml, /RSS navigateur|RSS du navigateur/i,
+    'the UI does not claim that Web Locks imposes an operating-system memory cap');
 });
 
 test('1000 synthetic files are queued in stable relative-path order and only one transfer is active', async () => {
