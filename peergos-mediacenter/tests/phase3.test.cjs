@@ -882,11 +882,14 @@ test('season selector groups by metadata with path fallback, sorts numerically, 
   unknownButton.dispatch('click');
   assert.equal(window.__seasonPlayCalls[1].grantId, 'unknown-grant');
   assert.equal(window.__seasonPlayCalls[1].relativePath, 'Extras/Behind the scenes.mkv');
+  assert.equal(unknownButton.querySelectorAll('.episode-number')[0].textContent, '—', 'an unknown episode number stays unknown instead of becoming episode 00');
+  assert.equal(unknownButton.getAttribute('aria-label'), 'Épisode sans numéro : <img src=x onerror=alert(1)>');
 
   hooks.renderEpisodes(series);
   assert.equal(selector.value, 'unknown', 'season selection is remembered when the same series is reopened');
   assert.deepEqual(episodeContainer.querySelectorAll('.episode-name').map((node) => node.textContent), ['<img src=x onerror=alert(1)>']);
-  assert.ok(hooks.state.seasonBySeries instanceof Map, 'the selection is stored per series');
+  assert.equal(typeof hooks.state.seasonBySeries.get, 'function', 'the season selection map is available');
+  assert.equal(hooks.state.seasonBySeries.get('series:one'), 'unknown', 'the current season is remembered by series id');
 
   selector.value = '3';
   selector.dispatch('change');
@@ -898,6 +901,7 @@ test('season selector groups by metadata with path fallback, sorts numerically, 
 test('series with no indexed episodes hides the season control and announces an empty state', () => {
   const { hooks, getNode } = loadSeasonSelectorHarness();
   hooks.renderEpisodes({ id: 'empty-series', type: 'series', children: [] });
+  assert.equal(getNode('#episode-season-picker').hidden, true, 'the inaccessible season label/control wrapper is hidden when no seasons exist');
   assert.equal(getNode('#episode-season-select').hidden, true);
   assert.equal(getNode('#episode-empty').hidden, false);
   assert.equal(getNode('#episode-empty').textContent, 'Aucun épisode indexé pour cette série.');
