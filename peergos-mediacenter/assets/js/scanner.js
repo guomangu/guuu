@@ -6,6 +6,7 @@
   const MAX_DEPTH = 12;
   const MAX_DIRECTORIES = 5000;
   const MAX_ITEMS = 10000;
+  const MAX_SEASON_NUMBERS = 256;
 
   function extension(filename) {
     const dot = filename.lastIndexOf(".");
@@ -26,6 +27,13 @@
 
   function boundedNumber(value, minimum, maximum = Number.POSITIVE_INFINITY) {
     return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : null;
+  }
+
+  function seasonNumberFromFolderName(value) {
+    const match = typeof value === "string" && value.trim().match(/^(?:saison|season)\s*0*(\d+)$/i);
+    if (!match) return null;
+    const number = Number(match[1]);
+    return Number.isInteger(number) ? boundedNumber(number, 0, 9999) : null;
   }
 
   function emptyMetadata() {
@@ -163,10 +171,16 @@
       const current = [];
 
       if (metadata.type === "series") {
+        const seasonNumbers = [...new Set(listing.subFolders
+          .map(seasonNumberFromFolderName)
+          .filter((number) => number !== null))]
+          .sort((left, right) => left - right)
+          .slice(0, MAX_SEASON_NUMBERS);
         const series = {
           id: grant.grantId + ":" + (folderPath || "root"),
           title: cleanText(metadata.title, folderPath.split("/").pop() || "Séries"),
           type: "series",
+          seasonNumbers,
           year: metadata.year,
           overview: metadata.overview,
           genres: metadata.genres,
@@ -187,7 +201,9 @@
           const descendants = await walk(grant, joinPath(folderPath, subfolder), depth + 1);
           series.children.push(...descendants);
         }
-        series.children = series.children.filter((item) => item.type === "episode" || item.type === "movie");
+        // Season folders are represented by seasonNumbers; children contain playable media records only.
+        series.children = series.children.filter((item) =>
+          (item.type === "episode" || item.type === "movie") && Boolean(item.mediaPath));
         current.push(series);
       } else {
         let selectedVideo = "";
