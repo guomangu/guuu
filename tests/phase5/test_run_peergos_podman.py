@@ -1,0 +1,432 @@
+"""Mocked regression checks for the guarded Peergos Podman runner."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RUNNER_PATH = PROJECT_ROOT / "tools" / "run_peergos_podman.py"
+
+
+def load_runner():
+    if not RUNNER_PATH.is_file():
+        raise AssertionError(f"Peergos Podman runner is missing: {RUNNER_PATH}")
+    spec = importlib.util.spec_from_file_location("run_peergos_podman", RUNNER_PATH)
+    if spec is None or spec.loader is None:
+        raise AssertionError(f"Could not load Podman runner at {RUNNER_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PeergosPodmanRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.data_dir = self.root / "peergos-data"
+        self.env_file = self.root / ".env.synthetic"
+        self.access_sentinel = "ACCESS_SENTINEL_RUNNER_TEST_ONLY"
+        self.secret_sentinel = "SECRET_SENTINEL_RUNNER_TEST_ONLY"
+        self.write_env()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def env_text(self, replacements=None):
+        values = {
+            "S3_BUCKET": "bucket-runner-test-only",
+            "S3_REGION": "region-test-1",
+            "S3_ENDPOINT": "https://s3.invalid.example",
+            "S3_ACCESS_KEY": self.access_sentinel,
+            "S3_SECRET_KEY": self.secret_sentinel,
+            "PEERGOS_DOMAIN": "example.invalid",
+            "PEERGOS_IMAGE": "registry.invalid/peergos:synthetic-tag",
+            "PEERGOS_MEMORY_LIMIT": "1536m",
+            "PEERGOS_MEMORY_SWAP_LIMIT": "2g",
+            "PEERGOS_CPU_LIMIT": "2",
+            "PEERGOS_DATA_DIR": str(self.data_dir),
+            "JAVA_TOOL_OPTIONS": "-Xms128m -Xmx768m -XX:ActiveProcessorCount=2",
+            "PEERGOS_WEB_PUBLISHED_HOST": "10.8.0.4",
+            "PEERGOS_WEB_PUBLISHED_PORT": "8888",
+            "PUBLIC_BIND_HOST": "127.0.0.1",
+            "PEERGOS_P2P_PUBLISHED_PORT": "14001",
+        }
+        values.update(replacements or {})
+        return "".join(f"{key}={value}\n" for key, value in values.items())
+
+    def write_env(self, replacements=None):
+        self.env_file.write_text(self.env_text(replacements), encoding="utf-8")
+
+    def make_config(self, mode=0o600):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        config_path = self.data_dir / "config"
+        config_path.write_text("synthetic config only\n", encoding="utf-8")
+        config_path.chmod(mode)
+        return config_path
+
+    @staticmethod
+    def completed(returncode=0, stdout="", stderr=""):
+        return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+
+    def test_parse_size_accepts_binary_units_and_rejects_ambiguous_values(self):
+        runner = load_runner()
+        self.assertEqual(1536 * 1024**2, runner.parse_size("1536m"))
+        self.assertEqual(2 * 1024**3, runner.parse_size("2G"))
+        self.assertEqual(512, runner.parse_size("512b"))
+        for value in ("", "0", "-1g", "+1g", "1.5g", "1 gb", "1g extra", "1p"):
+            with self.subTest(value=value), self.assertRaises(runner.RunnerError):
+                runner.parse_size(value)
+
+    def test_run_argv_contains_only_allowlisted_runtime_values_and_resource_caps(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        values = builder.parse_env(self.env_file)
+        config_path = builder.build(env_file=self.env_file)
+
+        command = runner.build_run_command(values, config_path)
+        self.assertEqual("1536m", command[command.index("--memory") + 1])
+        self.assertEqual("2g", command[command.index("--memory-swap") + 1])
+        self.assertEqual("2", command[command.index("--cpus") + 1])
+        env_pairs = [command[index + 1] for index, value in enumerate(command[:-1]) if value == "--env"]
+        self.assertEqual(
+            ["PEERGOS_PATH=/opt/peergos/data", "JAVA_TOOL_OPTIONS=-Xms128m -Xmx768m -XX:ActiveProcessorCount=2"],
+            env_pairs,
+        )
+        self.assertTrue(any(value.startswith(str(self.data_dir) + ":/opt/peergos/data:") for value in command))
+        self.assertIn("10.8.0.4:8888:8000/tcp", command)
+        rendered = repr(command)
+        self.assertNotIn(self.access_sentinel, rendered)
+        self.assertNotIn(self.secret_sentinel, rendered)
+        self.assertNotIn("S3_ACCESS_KEY", rendered)
+        self.assertNotIn("S3_SECRET_KEY", rendered)
+
+    def test_dry_run_uses_synthetic_env_and_never_exposes_s3_values(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        config_path = builder.build(env_file=self.env_file)
+        before = (config_path.read_bytes(), config_path.stat().st_mode, config_path.stat().st_ino)
+        calls = []
+        process_envs = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            process_envs.append(dict(kwargs.get("env", {})))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            self.fail("dry-run may inspect Podman but must never start a container")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(runner, "_assert_ports_free", side_effect=runner.RunnerError("synthetic port collision")) as port_check,
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(
+                ["--env-file", str(self.env_file), "--dry-run"],
+                command_runner=fake_command,
+            )
+
+        self.assertEqual(0, result)
+        self.assertFalse(port_check.called, "dry-run must tolerate the preview port collision")
+        self.assertTrue(calls)
+        self.assertFalse(any(call[:2] == ["podman", "run"] for call in calls))
+        after = (config_path.read_bytes(), config_path.stat().st_mode, config_path.stat().st_ino)
+        self.assertEqual(before, after, "dry-run must leave existing config bytes and inode unchanged")
+        self.assertEqual(0o600, config_path.stat().st_mode & 0o777)
+        combined = stdout.getvalue() + stderr.getvalue()
+        self.assertNotIn(self.access_sentinel, combined)
+        self.assertNotIn(self.secret_sentinel, combined)
+        self.assertNotIn("S3_ACCESS_KEY", combined)
+        self.assertNotIn("S3_SECRET_KEY", combined)
+        self.assertIn("--memory-swap 2g", stdout.getvalue())
+        self.assertIn("10.8.0.4:8888:8000/tcp", stdout.getvalue())
+        for process_env in process_envs:
+            self.assertTrue(set(process_env).issubset(runner.SAFE_PROCESS_ENV))
+            self.assertFalse(any(key.startswith("S3_") for key in process_env))
+            self.assertNotIn(self.access_sentinel, repr(process_env))
+            self.assertNotIn(self.secret_sentinel, repr(process_env))
+
+    def test_dry_run_rejects_missing_or_unsynchronized_config_without_creating_or_rewriting(self):
+        runner = load_runner()
+        command = mock.Mock(side_effect=AssertionError("dry-run must not contact Podman"))
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            result = runner.main(["--env-file", str(self.env_file), "--dry-run"], command_runner=command)
+        self.assertEqual(2, result)
+        self.assertFalse((self.data_dir / "config").exists(), "dry-run must never create config")
+        command.assert_not_called()
+
+        builder = runner._load_builder()
+        config_path = builder.build(env_file=self.env_file)
+        original = config_path.read_text(encoding="utf-8")
+        config_path.write_text(original.replace("bucket-runner-test-only", "stale-bucket"), encoding="utf-8")
+        config_path.chmod(0o600)
+        stale = config_path.read_bytes()
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            result = runner.main(["--env-file", str(self.env_file), "--dry-run"], command_runner=command)
+        self.assertEqual(2, result)
+        self.assertEqual(stale, config_path.read_bytes(), "dry-run must report stale config without repairing it")
+        command.assert_not_called()
+
+    def test_memory_swap_must_be_at_least_memory(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        values = builder.parse_env(self.env_file)
+        values["PEERGOS_MEMORY_SWAP_LIMIT"] = "1g"
+        config_path = self.make_config()
+        with self.assertRaisesRegex(runner.RunnerError, "at least"):
+            runner.build_run_command(values, config_path)
+
+    def test_runner_rejects_missing_or_insecure_config(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        values = builder.parse_env(self.env_file)
+        missing = self.data_dir / "missing-config"
+        with self.assertRaisesRegex(runner.RunnerError, "missing or unsafe"):
+            runner.build_run_command(values, missing)
+
+        insecure = self.make_config(mode=0o644)
+        with self.assertRaisesRegex(runner.RunnerError, "mode 0600"):
+            runner.build_run_command(values, insecure)
+
+    def test_runner_rejects_invalid_memory_cpu_image_and_java_options(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        base = builder.parse_env(self.env_file)
+        config_path = self.make_config()
+        invalid_settings = (
+            ("PEERGOS_MEMORY_LIMIT", "1.5g"),
+            ("PEERGOS_MEMORY_SWAP_LIMIT", "not-a-size"),
+            ("PEERGOS_CPU_LIMIT", "0"),
+            ("PEERGOS_CPU_LIMIT", "2; touch /tmp/unexpected"),
+            ("PEERGOS_IMAGE", "registry.invalid/peergos:latest extra"),
+            ("JAVA_TOOL_OPTIONS", "-Xmx768m -Dunsafe=value"),
+        )
+        for key, value in invalid_settings:
+            with self.subTest(key=key, value=value):
+                values = dict(base)
+                values[key] = value
+                with self.assertRaises(runner.RunnerError):
+                    runner.build_run_command(values, config_path)
+
+    def test_cgroup_verification_reads_memory_swap_and_cpu_files(self):
+        runner = load_runner()
+        command = mock.Mock(return_value=self.completed(stdout="1610612736\n536870912\n200000 100000\n"))
+
+        result = runner.verify_cgroup_limits(
+            "synthetic-peergos",
+            1536 * 1024**2,
+            2 * 1024**3,
+            2.0,
+            command_runner=command,
+        )
+
+        self.assertTrue(result)
+        args = command.call_args.args[0]
+        self.assertIn("/sys/fs/cgroup/memory.max", args)
+        self.assertIn("/sys/fs/cgroup/memory.swap.max", args)
+        self.assertIn("/sys/fs/cgroup/cpu.max", args)
+        self.assertEqual("cat", args[3])
+
+    def test_cgroup_mismatch_or_unreadable_values_fail_closed(self):
+        runner = load_runner()
+        responses = (
+            "1073741824\n536870912\n200000 100000\n",
+            "1610612736\n1073741824\n200000 100000\n",
+            "1610612736\n536870912\n300000 100000\n",
+            "max\n536870912\n200000 100000\n",
+        )
+        for response in responses:
+            with self.subTest(response=response), self.assertRaises(runner.RunnerError):
+                runner.verify_cgroup_limits(
+                    "synthetic-peergos",
+                    1536 * 1024**2,
+                    2 * 1024**3,
+                    2.0,
+                    command_runner=mock.Mock(return_value=self.completed(stdout=response)),
+                )
+
+        with self.assertRaises(runner.RunnerError):
+            runner.verify_cgroup_limits(
+                "synthetic-peergos",
+                1536 * 1024**2,
+                2 * 1024**3,
+                2.0,
+                command_runner=mock.Mock(return_value=self.completed(returncode=1)),
+            )
+
+    def test_image_cgroup_preflight_runs_before_config_and_server_without_secrets_or_mounts(self):
+        runner = load_runner()
+        calls = []
+        process_envs = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            process_envs.append(dict(kwargs.get("env", {})))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "run", "--rm"]:
+                self.assertFalse((self.data_dir / "config").exists(), "S3 config must not exist during isolated probe")
+                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            if args[:3] == ["podman", "run", "--detach"]:
+                self.assertTrue((self.data_dir / "config").is_file(), "config is generated after successful probe")
+                return self.completed(stdout="synthetic-container-id\n")
+            if args[:3] == ["podman", "exec", runner.CONTAINER_NAME]:
+                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+            self.fail("unexpected mocked command")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(runner, "_assert_ports_free"),
+            mock.patch.object(runner, "check_resource_gate"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(
+                ["--env-file", str(self.env_file)],
+                command_runner=fake_command,
+                sleeper=lambda _seconds: None,
+            )
+
+        self.assertEqual(0, result, stderr.getvalue())
+        probe_index = next(index for index, call in enumerate(calls) if call[:3] == ["podman", "run", "--rm"])
+        server_index = next(index for index, call in enumerate(calls) if call[:3] == ["podman", "run", "--detach"])
+        self.assertLess(probe_index, server_index)
+        probe = calls[probe_index]
+        self.assertIn("--pull=never", probe)
+        self.assertEqual("none", probe[probe.index("--network") + 1])
+        self.assertEqual("1536m", probe[probe.index("--memory") + 1])
+        self.assertEqual("2g", probe[probe.index("--memory-swap") + 1])
+        self.assertEqual("2", probe[probe.index("--cpus") + 1])
+        self.assertEqual("cat", probe[probe.index("--entrypoint") + 1])
+        self.assertIn("registry.invalid/peergos:synthetic-tag", probe)
+        self.assertFalse(any(value in {"--volume", "--env"} for value in probe))
+        self.assertNotIn(str(self.data_dir / "config"), repr(probe))
+        self.assertIn("registry.invalid/peergos:synthetic-tag", calls[server_index])
+        self.assertIn("--pull=never", calls[server_index])
+        self.assertNotIn(self.access_sentinel, repr(calls))
+        self.assertNotIn(self.secret_sentinel, repr(calls))
+        for process_env in process_envs:
+            self.assertTrue(set(process_env).issubset(runner.SAFE_PROCESS_ENV))
+            self.assertFalse(any(key.startswith("S3_") for key in process_env))
+            self.assertNotIn(self.access_sentinel, repr(process_env))
+            self.assertNotIn(self.secret_sentinel, repr(process_env))
+
+    def test_image_cgroup_mismatch_never_starts_peergos_or_generates_config(self):
+        runner = load_runner()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            if args[:3] == ["podman", "run", "--rm"]:
+                return self.completed(stdout="1073741824\n536870912\n200000 100000\n")
+            self.fail("server or later Podman commands must not run after a cgroup mismatch")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(runner, "_assert_ports_free"),
+            mock.patch.object(runner, "check_resource_gate"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(["--env-file", str(self.env_file)], command_runner=fake_command)
+
+        self.assertEqual(2, result)
+        self.assertEqual(3, len(calls), "host/name checks and isolated image probe are expected")
+        self.assertFalse(any(call[:3] == ["podman", "run", "--detach"] for call in calls))
+        self.assertFalse((self.data_dir / "config").exists(), "config must not be generated after failed probe")
+        self.assertIn("cgroup", stderr.getvalue())
+        self.assertNotIn(self.access_sentinel, stdout.getvalue() + stderr.getvalue())
+        self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
+
+    def test_preview_port_collision_refuses_runtime_before_config_or_server(self):
+        runner = load_runner()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "run", "--rm"]:
+                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            self.fail("runtime must stop at the occupied preview port")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(runner, "check_resource_gate"),
+            mock.patch.object(
+                runner,
+                "_assert_ports_free",
+                side_effect=runner.RunnerError("synthetic preview port collision"),
+            ),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(["--env-file", str(self.env_file)], command_runner=fake_command)
+
+        self.assertEqual(2, result)
+        self.assertFalse(any(call[:3] == ["podman", "run", "--detach"] for call in calls))
+        self.assertFalse((self.data_dir / "config").exists())
+        self.assertIn("synthetic preview port collision", stderr.getvalue())
+
+    def test_post_start_cgroup_mismatch_gracefully_stops_container(self):
+        runner = load_runner()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            if args[:3] == ["podman", "run", "--rm"]:
+                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+            if args[:3] == ["podman", "run", "--detach"]:
+                return self.completed(stdout="synthetic-container-id\n")
+            if args[:3] == ["podman", "exec", runner.CONTAINER_NAME]:
+                return self.completed(stdout="1073741824\n536870912\n200000 100000\n")
+            if args[:3] == ["podman", "stop", "--time"]:
+                return self.completed()
+            self.fail("unexpected mocked command")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(runner, "check_resource_gate"),
+            mock.patch.object(runner, "_assert_ports_free"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(["--env-file", str(self.env_file)], command_runner=fake_command)
+
+        self.assertEqual(2, result)
+        self.assertIn(["podman", "stop", "--time", "10", runner.CONTAINER_NAME], calls)
+        self.assertNotIn(self.access_sentinel, stdout.getvalue() + stderr.getvalue())
+        self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
