@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-13T00:10:46+01:00_
+_Dernière mise à jour : 2026-12-13T00:11:20+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -96,5 +96,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Intégré sur main au commit 89386ab. Media Center : blocs de 1 Mio, duty cycle ajusté selon le retard event-loop (signal indirect, pas une mesure/cap CPU global). FFmpeg natif : quota cgroup adaptatif ≤ moitié du CPU libre mesuré, plafond 50 % d’un cœur, vérification fail-closed et freeze à budget nul. Clip Studio FFmpeg WASM suspendu fail-closed avant tout chargement/lecture/Worker/export. Validation ciblée sur main : upload 6/6, config/quota 8/8, CPU natif simulé 9/9, garde Clip 3/3; node-check/diff-check PASS. Aucun test runtime lourd, navigateur, média ou cgroup/service réel; navigateur Peergos uploader et charge inter-échantillons restent hors garantie.
 - [x] **Cycle 33 — Contrôle CPU adaptatif sûr pour Clip Studio WASM** (`DONE` — 2026-12-13T00:10:46+01:00)
   - Intégré sur main au commit 4eb9d56. Mesure CPU per-CPU sur l’affinité, fail-closed; nouveau CLI local `ingest-media.py clip` pour cut/remux/MP3/AAC sous cgroup adaptatif, source intacte, sortie bornée/no-clobber, attente initiale et exécution sans échéance avec contrôles mémoire continus. Upload browser : baisse rapide jusqu’à 1 %, recovery +1 point après 30 s réactives. Main/worktrees propres. Tests main : Python synthétique 14/14, Node 3/3, node-check/py_compile/diff-check PASS. UI Clip Studio WASM reste fermée et le CLI séparé manuel; aucune conversion/cgroup/browser réel.
-- [ ] **Cycle 34 — Accès UI sûr au traitement média natif** (`PENDING` — 2026-12-13T00:10:46+01:00)
-  - Auditer une intégration réellement sûre des opérations Clip depuis l’interface et sur mobile, sans réactiver le Worker WASM non plafonné ni détourner l’API de preview. Évaluer service dédié authentifié, flux d’entrée/sortie, quotas CPU/RAM/disque, concurrence, isolation et possibilité d’arrêt/reprise; n’implémenter que si le contrat est sûr et testable. Sinon conserver l’UI fail-closed et documenter le workflow natif manuel.
+- [ ] **Cycle 34 — Accès UI sûr au traitement média natif** (`IN_PROGRESS` — 2026-12-13T00:11:20+01:00)
+  - Audit d’architecture en cours pour relier Clip UI/mobile à un moteur natif plafonné, avec authentification, quotas et annulation. Aucun service réel, média ou WASM ne sera lancé; l’UI reste fermée tant que le contrat n’est pas sûr.
