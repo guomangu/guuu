@@ -39,6 +39,30 @@ function labelTextFor(html, id) {
   return match ? match[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : null;
 }
 
+function cssRuleDeclarations(rules, selector) {
+  const matches = rules.filter((rule) => rule.selector === selector);
+  assert.equal(matches.length, 1, `expected exactly one CSS rule for ${selector}`);
+  return Object.fromEntries(matches[0].body.split(';').flatMap((declaration) => {
+    const separator = declaration.indexOf(':');
+    if (separator < 0) return [];
+    return [[declaration.slice(0, separator).trim(), declaration.slice(separator + 1).trim()]];
+  }));
+}
+
+function wcagContrastRatio(foreground, background) {
+  const luminance = (hex) => {
+    assert.match(hex, /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i, `expected a three- or six-digit hex color, got ${hex}`);
+    const digits = hex.length === 4 ? [...hex.slice(1)].map((channel) => channel.repeat(2)).join('') : hex.slice(1);
+    const channels = digits.match(/.{2}/g).map((channel) => parseInt(channel, 16) / 255);
+    const linear = channels.map((channel) => channel <= 0.04045
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4);
+    return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+  };
+  const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return (values[0] + 0.05) / (values[1] + 0.05);
+}
+
 function buttonAccessibleName(html, id) {
   const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(`<button\\b(?=[^>]*\\bid=["']${escapedId}["'])[^>]*>([\\s\\S]*?)<\\/button>`, 'i').exec(html);
@@ -808,6 +832,50 @@ test('Clip Studio exposes AAC/M4A without removing MP3 or the MP4 operations', (
   assert.ok(options.some((option) => option.value === 'audio-mp3' && /MP3/i.test(option.label)));
   assert.ok(options.some((option) => option.value === 'cut-mp4' && /MP4/i.test(option.label)));
   assert.ok(options.some((option) => option.value === 'remux-mp4' && /MP4/i.test(option.label)));
+});
+
+test('Clip Studio light theme text meets WCAG AA while dark theme defaults stay scoped', () => {
+  const css = read('peergos-clip-studio/assets/css/app.css');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map((match) => ({ selector: match[1].trim(), body: match[2] }));
+  const root = cssRuleDeclarations(rules, ':root');
+  const body = cssRuleDeclarations(rules, 'body');
+  const button = cssRuleDeclarations(rules, '.button');
+  const lightTheme = cssRuleDeclarations(rules, 'body[data-theme=light]');
+  const lightPanel = cssRuleDeclarations(rules, 'body[data-theme=light] .panel');
+
+  assert.equal(root['--text'], '#e9f0f3');
+  assert.equal(root['--bg'], '#0e151b');
+  assert.equal(body.color, 'var(--text)');
+  assert.equal(button.color, 'var(--text)');
+  assert.equal(cssRuleDeclarations(rules, '.secondary').background, '#1b2832');
+  assert.equal(cssRuleDeclarations(rules, '.operation-grid label').color, '#bdcbd0');
+  assert.equal(cssRuleDeclarations(rules, '.notes p').color, '#aab8bf');
+  assert.equal(cssRuleDeclarations(rules, 'footer').color, '#71838d');
+
+  assert.equal(lightPanel.background, '#fff');
+  assert.equal(lightTheme['--bg'], '#edf3f4');
+  const overrides = [
+    ['.secondary', 'body[data-theme=light] .secondary', 'color', 'background', '#19272c', '#e4ecee', '12.82'],
+    ['.operation-grid label', 'body[data-theme=light] .operation-grid label', 'color', null, '#354a52', '#fff', '9.32'],
+    ['.notes p', 'body[data-theme=light] .notes p', 'color', null, '#42565e', '#fff', '7.71'],
+    ['footer', 'body[data-theme=light] footer', 'color', null, '#4c6068', '#edf3f4', '5.89'],
+  ];
+
+  for (const [defaultSelector, lightSelector, foregroundProperty, backgroundProperty, expectedForeground, expectedBackground, expectedRatio] of overrides) {
+    const defaultCount = rules.filter((rule) => rule.selector === defaultSelector).length;
+    assert.equal(defaultCount, 1, `${defaultSelector} keeps one dark-theme default rule`);
+    const lightRule = cssRuleDeclarations(rules, lightSelector);
+    const foreground = lightRule[foregroundProperty];
+    const background = backgroundProperty
+      ? lightRule[backgroundProperty]
+      : lightSelector === 'body[data-theme=light] footer' ? lightTheme['--bg'] : lightPanel.background;
+    assert.equal(foreground, expectedForeground, `${lightSelector} foreground`);
+    if (backgroundProperty) assert.equal(background, expectedBackground, `${lightSelector} background`);
+    const ratio = wcagContrastRatio(foreground, background);
+    assert.ok(ratio >= 4.5, `${lightSelector} contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1`);
+    assert.equal(ratio.toFixed(2), expectedRatio, `${lightSelector} contrast ratio`);
+  }
 });
 
 test('Clip Studio builds an audio-only AAC M4A command and sends the M4A to the configured API', async () => {
