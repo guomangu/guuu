@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -338,17 +339,29 @@ class FfmpegTests(unittest.TestCase):
             self.assertEqual("webvtt", calls[0][calls[0].index("-c:s") + 1])
             self.assertTrue((output_dir / "sub_fr.vtt").exists())
 
-    def test_run_program_uses_argv_no_shell_and_reports_timeout_safely(self):
-        argv = ["ffmpeg", "-version"]
-        with mock.patch.object(ingest_media.subprocess, "run", return_value=subprocess.CompletedProcess(argv, 0, "ok", "")) as run:
-            ingest_media.run_program(argv, timeout=5)
-        self.assertEqual(argv, run.call_args.args[0])
-        self.assertFalse(run.call_args.kwargs["shell"])
-        self.assertEqual(5, run.call_args.kwargs["timeout"])
-        with mock.patch.object(ingest_media.subprocess, "run", side_effect=subprocess.TimeoutExpired(argv, 5)):
-            with self.assertRaises(ingest_media.IngestError) as raised:
-                ingest_media.run_program(argv, timeout=5)
-        self.assertNotIn("input.mkv", str(raised.exception))
+    def test_run_program_applies_cgroup_limits_and_stops_timed_out_scope(self):
+        self.assertTrue(sys.platform.startswith("linux"), "the native CLI intentionally fails closed outside Linux cgroup v2")
+        completed = ingest_media.run_program(
+            [sys.executable, "-c", "print('bounded child')"],
+            timeout=5,
+            memory_limit_bytes=256 * 1024**2,
+            cpu_cores=1,
+        )
+        self.assertEqual("bounded child", completed.stdout.strip())
+        self.assertEqual(0, completed.returncode)
+
+        with self.assertRaisesRegex(ingest_media.IngestError, "timed out after 1 seconds"):
+            ingest_media.run_program(
+                [sys.executable, "-c", "import time; time.sleep(20)"],
+                timeout=1,
+                memory_limit_bytes=256 * 1024**2,
+                cpu_cores=1,
+            )
+
+    def test_native_runner_fails_closed_when_systemd_cgroup_runner_is_unavailable(self):
+        with mock.patch.object(ingest_media.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(ingest_media.IngestError, "systemd-run/systemctl est requis"):
+                ingest_media.run_program([sys.executable, "-c", "raise SystemExit(99)"])
 
 
 class StagingTests(unittest.TestCase):

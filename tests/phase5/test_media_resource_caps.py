@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,9 +24,107 @@ if BUILDER_SPEC is None or BUILDER_SPEC.loader is None:
 media_config = importlib.util.module_from_spec(BUILDER_SPEC)
 BUILDER_SPEC.loader.exec_module(media_config)
 
+LIMITED_PROCESS_PATH = PROJECT_ROOT / "tools" / "run_limited_media_process.py"
+LIMITED_PROCESS_SPEC = importlib.util.spec_from_file_location("run_limited_media_process", LIMITED_PROCESS_PATH)
+if LIMITED_PROCESS_SPEC is None or LIMITED_PROCESS_SPEC.loader is None:
+    raise RuntimeError(f"Could not load cgroup verifier at {LIMITED_PROCESS_PATH}")
+limited_process = importlib.util.module_from_spec(LIMITED_PROCESS_SPEC)
+LIMITED_PROCESS_SPEC.loader.exec_module(limited_process)
+
+
+def has_systemd_user_manager() -> bool:
+    if not sys.platform.startswith("linux") or not shutil.which("systemd-run") or not shutil.which("systemctl"):
+        return False
+    if not Path("/sys/fs/cgroup/cgroup.controllers").is_file():
+        return False
+    try:
+        result = subprocess.run(
+            [shutil.which("systemctl") or "systemctl", "--user", "show-environment"],
+            check=False, capture_output=True, text=True, timeout=2, shell=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+HAS_SYSTEMD_USER_MANAGER = has_systemd_user_manager()
+
 
 def default_ingest_limits() -> dict[str, int]:
     return {key: spec[0] for key, spec in ingest_media.MEDIA_LIMIT_SPECS.items()}
+
+
+class CgroupLimitTests(unittest.TestCase):
+    def test_child_verifier_accepts_only_matching_finite_memory_swap_and_cpu_caps(self):
+        cases = (
+            (1610612736, 0, "100000 100000", True),
+            (1610612737, 0, "100000 100000", False),
+            (1610612736, 1, "100000 100000", False),
+            (1610612736, 0, "200000 100000", False),
+            ("max", 0, "100000 100000", False),
+        )
+        for memory_max, swap_max, cpu_max, expected in cases:
+            with self.subTest(memory_max=memory_max, swap_max=swap_max, cpu_max=cpu_max), tempfile.TemporaryDirectory() as temporary:
+                cgroup = Path(temporary)
+                (cgroup / "memory.max").write_text(f"{memory_max}\n", encoding="ascii")
+                (cgroup / "memory.swap.max").write_text(f"{swap_max}\n", encoding="ascii")
+                (cgroup / "cpu.max").write_text(f"{cpu_max}\n", encoding="ascii")
+                with mock.patch.object(limited_process, "_read_cgroup_dir", return_value=cgroup):
+                    if expected:
+                        limited_process.verify_limits(1610612736, 1)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            limited_process.verify_limits(1610612736, 1)
+
+    @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER and shutil.which("ffmpeg"),
+                         "requires Linux systemd user cgroups and local FFmpeg")
+    def test_actual_child_cgroup_limits_and_synthetic_ffmpeg_rss(self):
+        time_binary = shutil.which("/usr/bin/time")
+        if not time_binary:
+            self.skipTest("/usr/bin/time is unavailable for peak RSS measurement")
+        probe = (
+            "from pathlib import Path; import json; "
+            "cg=next(x.split('::',1)[1] for x in Path('/proc/self/cgroup').read_text().splitlines() if x.startswith('0::')); "
+            "d=Path('/sys/fs/cgroup')/cg.lstrip('/'); "
+            "print(json.dumps({'memory':(d/'memory.max').read_text().strip(),"
+            "'swap':(d/'memory.swap.max').read_text().strip(),'cpu':(d/'cpu.max').read_text().strip()}))"
+        )
+        cap = 1536 * 1024**2
+        completed = ingest_media.run_program(
+            [sys.executable, "-c", probe], timeout=10, memory_limit_bytes=cap, cpu_cores=1,
+        )
+        cgroup_limits = json.loads(completed.stdout)
+        self.assertEqual(str(cap), cgroup_limits["memory"])
+        self.assertEqual("0", cgroup_limits["swap"])
+        quota, period = (int(value) for value in cgroup_limits["cpu"].split())
+        self.assertEqual(1, quota // period)
+
+        ffmpeg = shutil.which("ffmpeg")
+        assert ffmpeg
+        command = [
+            time_binary, "-v", ffmpeg, "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=5", "-t", "1",
+            "-c:v", "libx264", "-preset", "ultrafast", "-threads:v", "1", "-an", "-f", "null", "-",
+        ]
+        measurement = ingest_media.run_program(command, timeout=30, memory_limit_bytes=cap, cpu_cores=1)
+        rss_match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", measurement.stderr)
+        cpu_match = re.search(r"Percent of CPU this job got:\s*(\d+)%", measurement.stderr)
+        self.assertIsNotNone(rss_match, measurement.stderr)
+        peak_rss_kib = int(rss_match.group(1))
+        cpu_percent = int(cpu_match.group(1)) if cpu_match else 0
+        self.assertGreater(peak_rss_kib, 0)
+        self.assertLess(peak_rss_kib, cap // 1024)
+        self.assertLessEqual(cpu_percent, 100)
+        print(f"Synthetic FFmpeg: peak RSS {peak_rss_kib} KiB; CPU {cpu_percent}%; cgroup memory.max {cgroup_limits['memory']}; cpu.max {cgroup_limits['cpu']}.")
+
+    @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER,
+                         "requires Linux systemd user cgroups")
+    def test_actual_cgroup_memory_max_stops_an_oversized_synthetic_child(self):
+        script = "data=bytearray(512*1024*1024); [data.__setitem__(i,1) for i in range(0,len(data),4096)]"
+        with self.assertRaisesRegex(ingest_media.IngestError, "cgroup memory ceiling"):
+            ingest_media.run_program(
+                [sys.executable, "-c", script], timeout=20, memory_limit_bytes=256 * 1024**2, cpu_cores=1,
+            )
 
 
 class IngestLimitTests(unittest.TestCase):
