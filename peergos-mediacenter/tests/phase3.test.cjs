@@ -505,6 +505,42 @@ test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', a
   assert.equal(stringNumbers[0].releaseDate, undefined, 'non-canonical date strings are omitted');
 });
 
+test('scanner accepts bounded calendar years and leap dates while omitting out-of-contract years', async () => {
+  const root = '/peergos-api/v0/folder/grant-1';
+  const fixtures = [
+    { folder: 'Minimum', type: 'movie', field: 'releaseDate', value: '0001-01-01' },
+    { folder: 'Maximum', type: 'movie', field: 'releaseDate', value: '9998-12-31' },
+    { folder: 'Leap', type: 'movie', field: 'releaseDate', value: '2024-02-29' },
+    { folder: 'Year9999', type: 'movie', field: 'releaseDate', value: '9999-12-31' },
+    { folder: 'Year0000', type: 'movie', field: 'releaseDate', value: '0000-01-01' },
+    { folder: 'Episode9999', type: 'episode', field: 'airDate', value: '9999-12-31' },
+  ];
+  const responses = new Map([[`${root}/`, { files: [], subFolders: fixtures.map(({ folder }) => folder) }]]);
+  for (const fixture of fixtures) {
+    const directory = `${root}/${fixture.folder}`;
+    responses.set(directory, { files: [`${fixture.folder}.mp4`, 'metadata.json'], subFolders: [] });
+    responses.set(`${directory}/metadata.json`, {
+      type: fixture.type,
+      title: fixture.folder,
+      [fixture.field]: fixture.value,
+    });
+  }
+  const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+    const value = responses.get(decodeURIComponent(String(url)));
+    return value ? jsonResponse(value) : jsonResponse({}, 404);
+  });
+  vm.runInContext(fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8'), vm.createContext({ window, console, URL, URLSearchParams, encodeURIComponent, decodeURIComponent }));
+
+  const records = await window.MediaScanner.scan(window.PeergosClient, [{ grantId: 'grant-1', stale: false, path: '/Media' }]);
+  const byTitle = new Map(records.map((record) => [record.title, record]));
+  assert.equal(byTitle.get('Minimum').releaseDate, '0001-01-01');
+  assert.equal(byTitle.get('Maximum').releaseDate, '9998-12-31');
+  assert.equal(byTitle.get('Leap').releaseDate, '2024-02-29');
+  assert.equal(byTitle.get('Year9999').releaseDate, undefined);
+  assert.equal(byTitle.get('Year0000').releaseDate, undefined);
+  assert.equal(byTitle.get('Episode9999').airDate, undefined);
+});
+
 test('scanner indexes pipeline movie, series, episode and music sidecars without inventing audiobook/comic views', async () => {
   const root = '/peergos-api/v0/folder/grant-1';
   const responses = new Map([

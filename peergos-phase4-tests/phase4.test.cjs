@@ -1626,7 +1626,12 @@ test('Calendar bounds dense unbounded recurrence and marks partial expansion exp
 
 test('Calendar surfaces a visible warning instead of silently presenting truncated results as complete', () => {
   const source = calendarAppSource();
-  assert.match(source, /if\s*\(result\.truncated\)\s*\{[\s\S]{0,500}status\(/);
+  assert.match(source, /if\s*\(result\.truncated\)\s*rangeWarnings\.push\(/,
+    'recurrence truncation contributes a user-visible warning');
+  assert.match(source, /if\s*\(mediaResult\.truncated\)\s*rangeWarnings\.push\(/,
+    'media-anniversary truncation contributes a user-visible warning');
+  assert.match(source, /if\s*\(rangeWarnings\.length\)\s*\{[\s\S]{0,300}status\(`\$\{rangeWarnings\.join\(' '\)\}[\s\S]{0,100}'warning'/,
+    'the aggregated range warnings are announced to the user');
   assert.match(source, /limite de calcul pour cette vue/i);
 });
 
