@@ -19,7 +19,8 @@
   const state = { file: null, name: '', ffmpeg: null, busy: false, outputLimitHit: false };
   const MEDIA_RESOURCE_LOCK_NAME = 'guuu-media-resource-v1';
   const MEDIA_LOCK_BUSY_MESSAGE = 'Un upload ou un traitement média est déjà actif dans ce profil de navigateur. Terminez-le avant de démarrer cette tâche.';
-  const MEDIA_LOCK_UNAVAILABLE_MESSAGE = 'Le verrou média du navigateur n’a pas pu être demandé. Réessayez lorsque les autres tâches média sont terminées.';
+  const MEDIA_LOCK_UNAVAILABLE_MESSAGE = 'Web Locks est indisponible : aucune tâche média ne démarre. Utilisez un navigateur compatible avec Web Locks.';
+  const CLIP_PROCESSING_SUSPENDED_MESSAGE = 'Le traitement dans le navigateur est suspendu en attendant un contrôle CPU adaptatif : FFmpeg WASM s’exécute dans un Worker et ne peut pas être freiné par la page. Pour traiter ce média, utilisez ingest-media.py sous quota CPU adaptatif.';
 
   function mediaLockError(code, message) {
     const error = new Error(message);
@@ -39,7 +40,9 @@
       ? (window.navigator && window.navigator.locks)
       : lockManager;
     if (typeof task !== 'function') return Promise.reject(new TypeError('La tâche média est invalide.'));
-    if (!manager || typeof manager.request !== 'function') return Promise.resolve().then(task);
+    if (!manager || typeof manager.request !== 'function') {
+      return Promise.reject(mediaLockError('MEDIA_RESOURCE_LOCK_UNAVAILABLE', MEDIA_LOCK_UNAVAILABLE_MESSAGE));
+    }
 
     let callbackEntered = false;
     let request;
@@ -82,7 +85,7 @@
   }
 
   function inputLimitMessage() {
-    return `Cette édition navigateur accepte des fichiers jusqu’à ${formatLimit(MAX_INPUT_BYTES)}. Pour un média plus volumineux, utilisez FFmpeg local avec ingest-media.py.`;
+    return `Cette édition navigateur accepte des fichiers jusqu’à ${formatLimit(MAX_INPUT_BYTES)}. Pour un média plus volumineux, utilisez ingest-media.py sous quota CPU adaptatif.`;
   }
 
   async function cancelResponse(response) {
@@ -187,10 +190,10 @@
     state.file = file || null;
     state.name = name;
     byId('source-name').textContent = `${name}${file && Number.isFinite(file.size) ? ` · ${(file.size / 1048576).toFixed(1)} MiB` : ''}`;
-    byId('process').disabled = !state.file;
+    byId('process').disabled = true;
     byId('progress-bar').style.width = '0%';
-    byId('progress-text').textContent = 'Prêt';
-    status('Source prête. Choisissez une opération puis lancez le traitement local.');
+    byId('progress-text').textContent = 'Traitement suspendu';
+    status(CLIP_PROCESSING_SUSPENDED_MESSAGE);
   }
 
   async function loadPeergosPath(path) {
@@ -300,70 +303,10 @@
   }
 
   async function processMedia() {
-    if (state.busy) return;
-    state.busy = true;
     byId('process').disabled = true;
-    try {
-      await window.PeergosMediaResourceLock.run(async () => {
-        let ffmpeg = null;
-        let inputName = '';
-        let outputName = '';
-        let inputBytes = null;
-        let resultBytes = null;
-        try {
-          const operation = currentOperation();
-          const outputExtension = expectedOutputExtension(operation);
-          const startRaw = byId('start-time').value.trim();
-          const start = startRaw ? Number(startRaw) : 0;
-          const endRaw = byId('end-time').value.trim();
-          const end = endRaw ? Number(endRaw) : null;
-          if (!Number.isFinite(start) || start < 0) throw new Error('Le début doit être un nombre positif ou nul.');
-          if (end !== null && (!Number.isFinite(end) || end <= start)) throw new Error('La fin doit être un nombre supérieur au début.');
-          outputName = safeName(byId('output-name').value);
-          if (extensionFrom(outputName) !== outputExtension) throw new Error(`Le nom de sortie doit se terminer par .${outputExtension}.`);
-          if (!state.file || state.file.size > MAX_INPUT_BYTES) throw new Error(inputLimitMessage());
-          ffmpeg = await ensureFFmpeg();
-          const sourceExt = extensionFrom(state.name);
-          inputName = `source.${sourceExt}`;
-          if (outputName.toLowerCase() === inputName.toLowerCase()) throw new Error('Choisissez un nom différent de celui du fichier de travail.');
-          inputBytes = new Uint8Array(await state.file.arrayBuffer());
-          if (inputBytes.byteLength > MAX_INPUT_BYTES) throw new Error(inputLimitMessage());
-          await ffmpeg.writeFile(inputName, inputBytes);
-          inputBytes = null;
-          state.outputLimitHit = false;
-          const args = buildFFmpegArgs(operation, inputName, outputName, start, end);
-          status('FFmpeg traite le média dans ce navigateur…', 'loading');
-          byId('progress-bar').style.width = '0%';
-          const exitCode = await executeWithDeadline(ffmpeg, args);
-          if (exitCode !== 0) throw new Error(`FFmpeg a terminé avec le code ${exitCode}. Ce conteneur ou ce codec peut ne pas être inclus dans le moteur.`);
-          if (state.outputLimitHit) throw new Error(`Le résultat dépasse le plafond de ${formatLimit(MAX_OUTPUT_BYTES)}. Réduisez la durée de l’extrait.`);
-          resultBytes = await ffmpeg.readFile(outputName);
-          if (resultBytes.byteLength > MAX_OUTPUT_BYTES) throw new Error(`Le résultat dépasse le plafond de ${formatLimit(MAX_OUTPUT_BYTES)} et n’a pas été exporté.`);
-          await exportToPeergos(outputName, resultBytes);
-          byId('progress-bar').style.width = '100%';
-          byId('progress-text').textContent = 'Terminé';
-          status('Export terminé. Enregistrez le fichier dans le dialogue Peergos.');
-        } catch (error) {
-          status(`Traitement impossible : ${error.message}`, 'error');
-          byId('progress-text').textContent = 'Échec';
-        } finally {
-          inputBytes = null;
-          resultBytes = null;
-          if (ffmpeg) {
-            // End the worker before the lock is released, including timeout paths.
-            try { ffmpeg.terminate(); } catch (error) { /* The worker may already have stopped. */ }
-            if (state.ffmpeg === ffmpeg) state.ffmpeg = null;
-          }
-          state.outputLimitHit = false;
-        }
-      });
-    } catch (error) {
-      status(`Traitement impossible : ${error.message}`, 'error');
-      byId('progress-text').textContent = 'Échec';
-    } finally {
-      state.busy = false;
-      byId('process').disabled = !state.file;
-    }
+    byId('progress-text').textContent = 'Traitement suspendu';
+    status(CLIP_PROCESSING_SUSPENDED_MESSAGE);
+    return false;
   }
 
   function start() {
@@ -376,9 +319,9 @@
     const limits = byId('clip-resource-limits');
     if (limits) {
       const coordination = window.PeergosMediaResourceLock.isSupported()
-        ? ' Web Locks coordonne upload et conversion entre apps et onglets de cette origine dans ce profil. Cette coordination ne plafonne pas le RSS du navigateur.'
-        : ' Web Locks est indisponible : les opérations restent sérialisées dans cet onglet seulement; une tâche dans un autre onglet peut se chevaucher. Aucun plafond RSS navigateur n’est imposé.';
-      limits.textContent = `Traitement mono-thread limité à ${formatLimit(MAX_INPUT_BYTES)} par source, ${formatLimit(MAX_OUTPUT_BYTES)} par résultat et ${CLIP_TIMEOUT_SECONDS} secondes. Les médias plus volumineux doivent être traités localement avec FFmpeg.${coordination}`;
+        ? ' Web Locks coordonne Media Center et les autres tâches média actives entre apps et onglets de cette origine dans ce profil. Cette coordination ne plafonne pas le RSS du navigateur.'
+        : ' Web Locks est indisponible : aucune tâche média ne démarre. Utilisez un navigateur compatible avec Web Locks.';
+      limits.textContent = `Le traitement vidéo dans ce navigateur est suspendu en attendant un contrôle CPU adaptatif. FFmpeg WASM travaille dans un Worker et ne peut pas être freiné par la page. Pour traiter un média, utilisez ingest-media.py sous quota CPU adaptatif.${coordination}`;
     }
     const contextPath = new URLSearchParams(window.location.search).get('path');
     if (contextPath) loadPeergosPath(contextPath).catch((error) => status(`Ouverture impossible : ${error.message}`, 'error'));
