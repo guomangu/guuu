@@ -1,8 +1,20 @@
-# QA — Plafonds upload et conversion média (Cycle 12)
+# QA — Plafonds upload et conversion média
+
+## Cycle 15 — diagnostic et garde-fous
+
+Le signalement ne permet pas d’attribuer avec certitude le crash antérieur à FFmpeg ou à l’upload. L’audit du code a toutefois montré deux risques concrets : le rendu de la file parcourait jusqu’à 1 000 lignes quatre fois par seconde, et les budgets Peergos et FFmpeg étaient indépendants. Avant le Cycle 15, Peergos pouvait utiliser 1,5 GiB de RAM et 512 MiB de swap, tandis qu’une conversion native disposait séparément d’un plafond de 1,5 GiB.
+
+L’import lui-même ne charge pas les vidéos complètes en mémoire : il garde les références `File`, découpe chaque requête en tranches et attend l’accusé réseau avant le bloc ou le fichier suivant. Le changement Cycle 15 garde la file de 1 000 films, affiche 100 lignes par page et espace les snapshots de progression à une seconde.
+
+Le CLI natif réduit son plafond RAM par défaut à 1 GiB et réserve au moins 1 GiB de `MemAvailable` à l’hôte. Avant chaque tâche, il exige `MemAvailable >= plafond FFmpeg + réserve`; pendant la tâche, il relit la valeur chaque seconde et arrête le scope si elle passe sous la réserve ou si la télémétrie devient invalide. Les limites cgroup RAM/swap/CPU du processus restent appliquées. Ces garde-fous réduisent le risque agrégé sans prouver la cause du crash passé.
 
 ## Portée et limites
 
-Cette validation couvre la file d’upload du Media Center, la comparaison des plages après une réponse incertaine, Clip Studio dans le navigateur et les processus natifs `ffmpeg`/`ffprobe`. Tous les médias créés pour ces tests sont synthétiques. Aucun MKV utilisateur ni fichier musical réel n’a été ouvert ou converti; Peergos n’a pas été démarré et aucun upload S3 n’a été effectué.
+Les mesures réelles de ce jalon sont limitées à des processus FFmpeg synthétiques de petite taille sous cgroup. Aucun fichier MKV ou musical utilisateur n’a été converti ni envoyé vers Peergos/S3 dans cette validation. Le conteneur Peergos existant a seulement été observé au repos; aucun redémarrage ni upload lourd n’a été fait.
+
+## Détails des plafonds côté client
+
+Cette validation couvre la file d’upload du Media Center, la comparaison des plages après une réponse incertaine, Clip Studio dans le navigateur et les processus natifs `ffmpeg`/`ffprobe`. Tous les médias créés pour les tests sont synthétiques. Le conteneur Peergos existant a seulement été observé au repos; aucun MKV utilisateur ni fichier musical réel n’a été ouvert ou converti et aucun upload S3 n’a été effectué.
 
 Les plafonds décrits ci-dessous n’ont pas tous la même force. La file d’upload et le navigateur bornent les fichiers, les tampons et la durée, sans imposer de plafond RSS au navigateur. Les tâches natives Linux vérifient un cgroup v2 effectif avant de lancer le processus; elles échouent sans démarrer le média si ce plafond n’est pas disponible ou conforme.
 
@@ -24,28 +36,28 @@ Ces contrôles de taille et de durée ne sont **pas** un plafond RSS du navigate
 
 Chaque invocation locale de `ffmpeg`/`ffprobe` requiert Linux, cgroup v2 et le scope utilisateur systemd. Avant l’exécution, le wrapper vérifie les valeurs effectives du cgroup enfant :
 
-- `MemoryMax=1610612736` octets (1,5 GiB) par tâche/scope cgroup (runner ffmpeg/ffprobe et ses descendants);
+- `MemoryMax=1073741824` octets (1 GiB) par tâche/scope cgroup par défaut (runner ffmpeg/ffprobe et ses descendants); configuration autorisée de 256 MiB à 2 GiB;
 - `MemorySwapMax=0`;
 - `CPUQuota=100%` par défaut (un cœur); la configuration peut monter jusqu’à deux threads/200%, avec un maximum dur de deux;
 - un processus média à la fois et arrêt du scope après dépassement du délai configuré (2 heures par défaut, 4 heures maximum).
 
-Les limites d’entrée/sortie sont respectivement de 20 GiB et 30 GiB. FFmpeg utilise un thread par défaut; la configuration peut monter à deux threads, sans dépasser deux. Les sorties de `ffprobe` et `ffmpeg` sont drainées avec des limites de taille pour éviter une capture stdout/stderr non bornée.
+`MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES` définit une réserve hôte de 1 GiB par défaut, réglable de 512 MiB à 4 GiB. La préflight échoue avant `systemd-run` si la télémétrie `/proc/meminfo` est invalide ou si `MemAvailable` est sous le plafond FFmpeg plus cette réserve. Pendant la tâche, le programme vérifie `MemAvailable` à chaque seconde. Sous la réserve ou sur une erreur de télémétrie, il tue le scope complet, confirme son arrêt et affiche la cause. Les limites d’entrée/sortie sont respectivement de 20 GiB et 30 GiB. Les sorties de `ffprobe` et `ffmpeg` sont drainées avec des limites de taille pour éviter une capture stdout/stderr non bornée.
 
 `RLIMIT_AS=4 GiB` est un garde-fou secondaire sur l’espace d’adressage virtuel. **Ce n’est pas une limite de mémoire résidente (RSS) et ce n’est pas la preuve du plafond RAM.** Le plafond RSS est `MemoryMax` du cgroup v2 vérifié. Si systemd/cgroup v2 est absent, si les valeurs diffèrent, ou si le wrapper de vérification échoue, l’outil refuse de lancer le processus média.
 
 ## Mesures synthétiques sur cgroup réel
 
-Le test a lancé un enfant de vérification et un encodage FFmpeg synthétique dans les scopes systemd réels de cet environnement : motif `testsrc2` 320×240 à 5 i/s pendant 1 seconde, encodeur `libx264` `ultrafast`, un thread, sortie vers le muxer `null`.
+Les tests ont lancé un enfant de vérification et un FFmpeg synthétique dans des scopes systemd réels. Le test FFmpeg utilise `testsrc2` 320×240 à 5 i/s pendant 1 seconde, encodeur `libx264` `ultrafast`, un thread, sortie vers le muxer `null`, avec un plafond de 256 MiB pour limiter l’essai.
 
 | Mesure | Résultat observé |
 | --- | ---: |
-| `memory.max` enfant | 1 610 612 736 octets (1,5 GiB) |
+| `memory.max` enfant | 268 435 456 octets (256 MiB) |
 | `memory.swap.max` enfant | 0 |
 | `cpu.max` enfant | `100000 100000` (100%, un cœur) |
-| RSS maximale FFmpeg synthétique (`/usr/bin/time -v`) | 65 212 KiB |
-| CPU rapporté pour ce travail | 86% |
+| RSS maximale FFmpeg synthétique (`/usr/bin/time -v`) | 65 516 KiB |
+| CPU rapporté pour ce travail | 83% |
 
-Un second test a touché 512 MiB de mémoire synthétique sous un plafond cgroup de 256 MiB : le processus a été arrêté et le CLI a signalé le dépassement du plafond mémoire. Les tests de délai arrêtent le scope après expiration et vérifient qu’il n’est plus actif. Les scénarios systemd/cgroup absents ou non conformes vérifient le refus fail-safe. Cette mesure courte décrit uniquement la fixture et l’hôte testés; elle ne prédit pas le RSS de tous les médias ou codecs.
+Un second test a touché 512 MiB de mémoire synthétique sous un plafond cgroup de 256 MiB : le processus a été arrêté et le CLI a signalé le dépassement du plafond. Un autre smoke test sous cap 256 MiB/réserve 512 MiB a observé `memory.current` maximal à 156 639 232 octets, `memory.peak` à 156 753 920 octets, swap à zéro et 159 595 µs de CPU sur 3,996 secondes; 33 échantillons de la garde host ont été pris. `MemAvailable` final de l’hôte : environ 2,35 GiB. Le test du franchissement de réserve injecte des valeurs `MemAvailable` simulées; il a vérifié l’arrêt et l’état `inactive` du scope sans exercer de pression mémoire sur l’hôte. Ces mesures décrivent uniquement les fixtures exécutées; elles ne prédisent pas le RSS de tous les médias ou codecs.
 
 ## Résultats automatisés
 
@@ -53,15 +65,15 @@ Toutes les commandes ont terminé avec le code `0`; aucun test n’a été ignor
 
 | Commande | Résultat |
 | --- | ---: |
-| `node peergos-phase4-tests/phase4-upload-queue.test.cjs` | 18/18 |
-| `node peergos-phase4-tests/phase4.test.cjs` | 48/48 |
-| `python3 -B -m unittest discover -s tests/phase5 -v` | 86/86 |
+| `node peergos-phase4-tests/phase4-upload-queue.test.cjs` | 19/19 |
+| `python3 -B -m unittest discover -s tests/phase5 -v` | 95/95 |
 | `node peergos-mediacenter/tests/phase3.test.cjs` | 26/26 |
-| `python3 -B -m unittest discover -s tests/preview -v` | 44/44 |
 
-Les assertions couvrent notamment l’upload séquentiel, les plafonds de morceaux/file/volume, la comparaison de plage multi-MiB bornée, la configuration du délai Clip Studio, le watchdog et le nettoyage du worker, les limites cgroup effectives, le refus mémoire contrôlé, le timeout et l’absence de scope actif après arrêt.
+Les assertions couvrent notamment 1 000 uploads synthétiques séquentiels, les limites de queue/chunk et la pagination à 100 lignes, la comparaison de plage multi-MiB bornée, le watchdog Clip Studio, les plafonds cgroup effectifs, le refus avant lancement si le budget host manque, les seuils exacts, l’arrêt sous réserve et l’absence de scope actif après timeout.
 
 ## Revue exploratoire de l’interface
+
+Les parcours ci-dessous sont la revue historique du Cycle 12. La pagination du Cycle 15 n’a pas encore été vérifiée dans BrowserOS au moment de ce rapport; cette revue reste à faire par le mini-orchestrateur avant la validation finale.
 
 BrowserOS Neo a réutilisé un seul onglet existant : `https://guuu.fr/`, puis `/apps/clip-studio/` (HTTP 200). Clip Studio affiche les plafonds mono-thread, 32 MiB en entrée, 64 MiB en sortie et 300 secondes. La console est restée à zéro erreur et zéro avertissement.
 

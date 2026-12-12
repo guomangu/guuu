@@ -89,9 +89,10 @@ class CgroupLimitTests(unittest.TestCase):
             "print(json.dumps({'memory':(d/'memory.max').read_text().strip(),"
             "'swap':(d/'memory.swap.max').read_text().strip(),'cpu':(d/'cpu.max').read_text().strip()}))"
         )
-        cap = 1536 * 1024**2
+        cap = 256 * 1024**2
         completed = ingest_media.run_program(
             [sys.executable, "-c", probe], timeout=10, memory_limit_bytes=cap, cpu_cores=1,
+            host_min_available_bytes=512 * 1024**2,
         )
         cgroup_limits = json.loads(completed.stdout)
         self.assertEqual(str(cap), cgroup_limits["memory"])
@@ -106,7 +107,10 @@ class CgroupLimitTests(unittest.TestCase):
             "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=5", "-t", "1",
             "-c:v", "libx264", "-preset", "ultrafast", "-threads:v", "1", "-an", "-f", "null", "-",
         ]
-        measurement = ingest_media.run_program(command, timeout=30, memory_limit_bytes=cap, cpu_cores=1)
+        measurement = ingest_media.run_program(
+            command, timeout=30, memory_limit_bytes=cap, cpu_cores=1,
+            host_min_available_bytes=512 * 1024**2,
+        )
         rss_match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", measurement.stderr)
         cpu_match = re.search(r"Percent of CPU this job got:\s*(\d+)%", measurement.stderr)
         self.assertIsNotNone(rss_match, measurement.stderr)
@@ -127,7 +131,108 @@ class CgroupLimitTests(unittest.TestCase):
         with self.assertRaisesRegex(ingest_media.IngestError, "cgroup memory ceiling"):
             ingest_media.run_program(
                 [sys.executable, "-c", script], timeout=20, memory_limit_bytes=256 * 1024**2, cpu_cores=1,
+                host_min_available_bytes=512 * 1024**2,
             )
+
+
+class HostMemoryGateTests(unittest.TestCase):
+    def test_memavailable_parser_reads_bytes_and_rejects_bad_telemetry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "meminfo"
+            path.write_text("MemTotal: 8 kB\nMemAvailable: 2048 kB\n", encoding="ascii")
+            self.assertEqual(2 * 1024**2, ingest_media.read_host_mem_available_bytes(path))
+
+            for content in (
+                "MemTotal: 8 kB\n",
+                "MemAvailable: -1 kB\n",
+                "MemAvailable: 1 MB\n",
+                "MemAvailable: invalid kB\n",
+                "MemAvailable: 1 kB\nMemAvailable: 2 kB\n",
+                "MemAvailable: 0 kB\n",
+            ):
+                with self.subTest(content=content), self.assertRaises(ingest_media.IngestError):
+                    path.write_text(content, encoding="ascii")
+                    ingest_media.read_host_mem_available_bytes(path)
+
+            with self.assertRaisesRegex(ingest_media.IngestError, "Could not read host memory telemetry"):
+                ingest_media.read_host_mem_available_bytes(Path(temporary) / "missing")
+
+    def test_host_budget_accepts_exact_cap_plus_reserve_and_reports_one_byte_short(self):
+        cap = 256 * 1024**2
+        reserve = 512 * 1024**2
+        required = cap + reserve
+        with mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=required):
+            self.assertEqual(required, ingest_media.check_host_memory_headroom(cap, reserve))
+
+        with mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=required - 1):
+            with self.assertRaisesRegex(
+                ingest_media.IngestError,
+                f"Host MemAvailable is {required - 1} bytes; the FFmpeg ceiling plus reserve requires {required} bytes",
+            ):
+                ingest_media.check_host_memory_headroom(cap, reserve)
+
+    def test_low_or_invalid_host_telemetry_refuses_before_systemd_run(self):
+        cap = 256 * 1024**2
+        reserve = 512 * 1024**2
+        required = cap + reserve
+        for telemetry in (
+            mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=required - 1),
+            mock.patch.object(
+                ingest_media,
+                "read_host_mem_available_bytes",
+                side_effect=ingest_media.IngestError(
+                    "Host MemAvailable telemetry is missing or malformed; the media process was not allowed to continue."
+                ),
+            ),
+        ):
+            with (
+                telemetry,
+                mock.patch.object(ingest_media, "_systemd_media_command") as systemd_run,
+                mock.patch.object(ingest_media.subprocess, "Popen") as systemd_run_process,
+            ):
+                with self.assertRaises(ingest_media.IngestError) as caught:
+                    ingest_media.run_program(
+                        [sys.executable, "-c", "raise SystemExit(99)"],
+                        memory_limit_bytes=cap,
+                        cpu_cores=1,
+                        host_min_available_bytes=reserve,
+                    )
+                self.assertIn("MemAvailable", str(caught.exception))
+                systemd_run.assert_not_called()
+                systemd_run_process.assert_not_called()
+
+    @unittest.skipUnless(HAS_SYSTEMD_USER_MANAGER, "requires Linux systemd user cgroups")
+    def test_runtime_headroom_drop_kills_and_confirms_scope_inactive(self):
+        cap = 256 * 1024**2
+        reserve = 512 * 1024**2
+        headroom = cap + reserve
+        units = []
+        make_command = ingest_media._systemd_media_command
+
+        def capture_unit(*args, **kwargs):
+            command, unit = make_command(*args, **kwargs)
+            units.append(unit)
+            return command, unit
+
+        with (
+            mock.patch.object(ingest_media, "read_host_mem_available_bytes", side_effect=[headroom, reserve - 1]) as read_memory,
+            mock.patch.object(ingest_media, "_systemd_media_command", side_effect=capture_unit),
+        ):
+            with self.assertRaisesRegex(
+                ingest_media.IngestError,
+                f"stopped to preserve host memory: Host MemAvailable fell to {reserve - 1} bytes, below the configured {reserve}-byte reserve",
+            ):
+                ingest_media.run_program(
+                    [sys.executable, "-c", "import time; time.sleep(20)"],
+                    timeout=10,
+                    memory_limit_bytes=cap,
+                    cpu_cores=1,
+                    host_min_available_bytes=reserve,
+                )
+
+        self.assertEqual(1, len(units))
+        self.assertEqual(2, read_memory.call_count, "one preflight read and one runtime sample are expected")
+        ingest_media._confirm_systemd_scope_inactive(units[0])
 
 
 class IngestLimitTests(unittest.TestCase):
@@ -137,7 +242,8 @@ class IngestLimitTests(unittest.TestCase):
             path.write_text(
                 "MEDIA_FFMPEG_THREADS=2\n"
                 "MEDIA_FFMPEG_TIMEOUT_SECONDS=3600\n"
-                "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES=1610612736\n"
+                "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES=1073741824\n"
+                "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES=536870912\n"
                 "MEDIA_MAX_INPUT_BYTES=1073741824\n"
                 "MEDIA_MAX_OUTPUT_BYTES=2147483648\n"
                 "S3_SECRET_KEY=private-sentinel-value\n",
@@ -145,12 +251,13 @@ class IngestLimitTests(unittest.TestCase):
             )
             limits = ingest_media.load_media_limits(
                 env_file=path,
-                environ={"MEDIA_FFMPEG_THREADS": "2"},
+                environ={"MEDIA_FFMPEG_THREADS": "2", "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": "1073741824"},
             )
 
         self.assertEqual(2, limits["MEDIA_FFMPEG_THREADS"])
         self.assertEqual(3600, limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
-        self.assertEqual(1610612736, limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"])
+        self.assertEqual(1024 * 1024**2, limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"])
+        self.assertEqual(1024 * 1024**2, limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
         self.assertEqual(1073741824, limits["MEDIA_MAX_INPUT_BYTES"])
         self.assertEqual(2147483648, limits["MEDIA_MAX_OUTPUT_BYTES"])
         self.assertNotIn("S3_SECRET_KEY", limits)
@@ -160,7 +267,8 @@ class IngestLimitTests(unittest.TestCase):
         defaults = ingest_media.load_media_limits(env_file=None, environ={})
         self.assertEqual(1, defaults["MEDIA_FFMPEG_THREADS"])
         self.assertEqual(7200, defaults["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
-        self.assertEqual(1536 * 1024**2, defaults["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"])
+        self.assertEqual(1024 * 1024**2, defaults["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"])
+        self.assertEqual(1024 * 1024**2, defaults["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
         self.assertEqual(20 * 1024**3, defaults["MEDIA_MAX_INPUT_BYTES"])
         self.assertEqual(30 * 1024**3, defaults["MEDIA_MAX_OUTPUT_BYTES"])
 
@@ -169,12 +277,22 @@ class IngestLimitTests(unittest.TestCase):
             ("MEDIA_FFMPEG_TIMEOUT_SECONDS", "14401"),
             ("MEDIA_FFMPEG_MEMORY_LIMIT_BYTES", str(2 * 1024**3 + 1)),
             ("MEDIA_FFMPEG_MEMORY_LIMIT_BYTES", str(256 * 1024**2 - 1)),
+            ("MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES", str(512 * 1024**2 - 1)),
+            ("MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES", str(4 * 1024**3 + 1)),
             ("MEDIA_MAX_INPUT_BYTES", str(100 * 1024**3 + 1)),
             ("MEDIA_MAX_OUTPUT_BYTES", str(120 * 1024**3 + 1)),
             ("MEDIA_FFMPEG_THREADS", "2; touch /tmp/should-not-run"),
         ):
             with self.subTest(key=key, value=value), self.assertRaises(ingest_media.IngestError):
                 ingest_media.load_media_limits(env_file=None, environ={key: value})
+
+        for value in (512 * 1024**2, 4 * 1024**3):
+            with self.subTest(reserve=value):
+                limits = ingest_media.load_media_limits(
+                    env_file=None,
+                    environ={"MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": str(value)},
+                )
+                self.assertEqual(value, limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
 
     def test_input_size_is_checked_before_probe_or_ffmpeg(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -230,7 +348,8 @@ class IngestLimitTests(unittest.TestCase):
 
             argv, kwargs = calls[0]
             self.assertEqual(90, kwargs["timeout"])
-            self.assertEqual(1536 * 1024**2, kwargs["memory_limit_bytes"])
+            self.assertEqual(1024 * 1024**2, kwargs["memory_limit_bytes"])
+            self.assertEqual(1024 * 1024**2, kwargs["host_min_available_bytes"])
             self.assertEqual("1", argv[argv.index("-filter_threads") + 1])
             self.assertEqual("2", argv[argv.index("-threads:v") + 1])
             self.assertIn("-threads:a", argv)
@@ -266,7 +385,8 @@ class IngestLimitTests(unittest.TestCase):
 
             argv, kwargs = calls[0]
             self.assertEqual(7200, kwargs["timeout"])
-            self.assertEqual(1536 * 1024**2, kwargs["memory_limit_bytes"])
+            self.assertEqual(1024 * 1024**2, kwargs["memory_limit_bytes"])
+            self.assertEqual(1024 * 1024**2, kwargs["host_min_available_bytes"])
             self.assertNotIn("-threads:v", argv)
             self.assertNotIn("-filter_threads", argv)
             self.assertEqual("32212254720", argv[argv.index("-fs") + 1])
@@ -365,12 +485,15 @@ class PublicMediaConfigTests(unittest.TestCase):
     def test_checked_in_example_uses_conservative_documented_caps(self):
         example = PROJECT_ROOT / ".env.example"
         values = media_config.load_public_limits(example)
+        native_values = ingest_media.load_media_limits(env_file=example, environ={})
         self.assertEqual(32 * 1024**2, values["MEDIA_CLIP_INPUT_MAX_BYTES"])
         self.assertEqual(64 * 1024**2, values["MEDIA_CLIP_OUTPUT_MAX_BYTES"])
         self.assertEqual(300, values["MEDIA_CLIP_TIMEOUT_SECONDS"])
         self.assertEqual(5 * 1024**2, values["MEDIA_UPLOAD_CHUNK_BYTES"])
         self.assertEqual(1000, values["MEDIA_UPLOAD_MAX_FILES"])
         self.assertEqual(2 * 1024**4, values["MEDIA_UPLOAD_MAX_BYTES"])
+        self.assertEqual(1024 * 1024**2, native_values["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"])
+        self.assertEqual(1024 * 1024**2, native_values["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])
 
 
 class ComposeResourceConfigTests(unittest.TestCase):
