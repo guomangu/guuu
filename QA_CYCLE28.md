@@ -22,11 +22,11 @@ ne lancer que les tests de configuration synthétiques.
 - Aucun fichier média utilisateur n'a été consulté ni modifié.
 - Exception à l'absence de toucher aux artefacts ignorés: pour vérifier le
   chemin d'absence, `worker_tests` a supprimé temporairement l'asset généré
-  ignoré Clip Studio qui préexistait dans son worktree. Son contenu n'a pas été
-  lu. Le parent l'a ensuite restauré depuis la copie générée de `main` avec
-  `cp -p`, sans afficher ni lire son contenu; l'asset est maintenant restauré
-  dans `worker_tests`. Aucun `.env` n'a été lu. L'export `git archive` ne
-  contenait pas ces artefacts.
+  ignoré Clip Studio qui préexistait dans son worktree. Le parent l'a restauré
+  depuis `main` par `cp -p`: la copie a lu les octets source et écrit la
+  destination, sans affichage ni inspection humaine. Le worktree initial est
+  restauré. Aucun `.env` n'a été lu. L'export `git archive` ne contenait pas
+  ces artefacts.
 - Les quatre suites sélectionnées donnent les mêmes comptes sur l'export et sur
   `main` au même code.
 
