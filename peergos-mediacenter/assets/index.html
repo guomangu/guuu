@@ -158,7 +158,15 @@
             <div id="detail-tags" class="tag-list"></div><p id="detail-overview" class="detail-overview"></p>
             <p id="detail-cast" class="detail-cast"></p>
             <div class="detail-actions"><button id="detail-play" class="button button-primary" type="button">▶ Lire</button><button id="detail-close" class="button button-glass" type="button">Fermer</button></div>
-            <div id="episode-list" class="episode-list" hidden></div>
+            <div id="episode-list" class="episode-list" hidden>
+              <div id="episode-season-picker" class="season-picker">
+                <label for="episode-season-select">Saison</label>
+                <select id="episode-season-select" aria-controls="episode-season-episodes" aria-describedby="episode-season-help"></select>
+                <span id="episode-season-help" class="sr-only">Choisissez une saison pour afficher ses épisodes.</span>
+              </div>
+              <p id="episode-empty" class="episode-empty" role="status" hidden></p>
+              <div id="episode-season-episodes" class="episode-season-episodes" aria-live="polite"></div>
+            </div>
           </div>
         </div>
       </section>

@@ -11,6 +11,7 @@
     activeView: 'home',
     activeCategory: 'movie',
     selected: null,
+    seasonBySeries: new Map(),
     activeMedia: null,
     fuseMountRoot: '',
     fuseStorageNotice: '',
@@ -431,50 +432,138 @@
     $('#detail-backdrop').style.backgroundImage = backdrop ? `url("${backdrop.replace(/["\\\n\r]/g, '')}")` : '';
     const firstEpisode = firstPlayableEpisode(item);
     $('#detail-play').disabled = normalizeType(item) === 'series' ? !firstEpisode : !mediaPath(item);
-    $('#episode-list').hidden = type !== 'series' || !(item.children && item.children.length);
+    $('#episode-list').hidden = type !== 'series';
     renderEpisodes(item);
     setView('details');
   }
 
+  function seriesKey(item) {
+    return String(item.id || [item.grantId || '', item.folderPath || item.relativePath || item.mediaPath || '', mediaTitle(item)].join(':'));
+  }
+
+  function episodePaths(item) {
+    return [item.mediaPath, item.relativePath, item.folderPath, item.videoFile]
+      .filter((path) => typeof path === 'string' && path)
+      .map(String);
+  }
+
+  function episodeSeasonNumber(episode) {
+    if (Number.isInteger(episode.seasonNumber) && episode.seasonNumber >= 0 && episode.seasonNumber <= 9999) return episode.seasonNumber;
+    for (const path of episodePaths(episode)) {
+      const folderMatch = path.match(/(?:^|[/\\])(?:saison|season)\s*0*(\d{1,4})(?=$|[/\\])/i);
+      const namedMatch = path.match(/\bS\s*0*(\d{1,4})\s*E\s*\d{1,4}\b/i);
+      const value = folderMatch && folderMatch[1] || namedMatch && namedMatch[1];
+      if (value !== undefined) return Number(value);
+    }
+    return null;
+  }
+
+  function episodeNumber(episode) {
+    if (Number.isInteger(episode.episodeNumber) && episode.episodeNumber >= 0 && episode.episodeNumber <= 9999) return episode.episodeNumber;
+    for (const path of episodePaths(episode)) {
+      const seasonPattern = path.match(/\bS\s*\d{1,4}\s*E\s*0*(\d{1,4})\b/i);
+      const namedPattern = path.match(/\b(?:episode|ep|e)\s*0*(\d{1,4})\b/i);
+      const filename = path.split(/[\\/]/).pop() || '';
+      const leadingPattern = filename.match(/^0*(\d{1,4})(?=[\s._-]|$)/);
+      const value = seasonPattern && seasonPattern[1] || namedPattern && namedPattern[1] || leadingPattern && leadingPattern[1];
+      if (value !== undefined) return Number(value);
+    }
+    return null;
+  }
+
+  function compareNumbersWithUnknownLast(left, right) {
+    if (left === null) return right === null ? 0 : 1;
+    if (right === null) return -1;
+    return left - right;
+  }
+
+  function orderedSeasonGroups(item) {
+    const groups = new Map();
+    (Array.isArray(item.children) ? item.children : []).forEach((episode, index) => {
+      const number = episodeSeasonNumber(episode);
+      const key = number === null ? 'unknown' : String(number);
+      if (!groups.has(key)) groups.set(key, { key, number, label: number === null ? 'Saison inconnue' : number === 0 ? 'Spéciaux' : `Saison ${number}`, entries: [] });
+      groups.get(key).entries.push({ episode, index, number: episodeNumber(episode) });
+    });
+    return [...groups.values()]
+      .sort((left, right) => compareNumbersWithUnknownLast(left.number, right.number))
+      .map((group) => ({
+        ...group,
+        entries: group.entries.sort((left, right) => compareNumbersWithUnknownLast(left.number, right.number) || left.index - right.index),
+        episodes: group.entries.map((entry) => entry.episode)
+      }));
+  }
+
   function firstPlayableEpisode(item) {
     if (!item || !Array.isArray(item.children)) return null;
-    return item.children.find((episode) => mediaPath(episode) && (episode.grantId || item.grantId)) || null;
+    return orderedSeasonGroups(item).flatMap((group) => group.episodes).find((episode) => mediaPath(episode) && (episode.grantId || item.grantId)) || null;
+  }
+
+  function renderSelectedSeasonEpisodes(item, selectedKey, groups = orderedSeasonGroups(item)) {
+    const episodeContainer = $('#episode-season-episodes');
+    const emptyMessage = $('#episode-empty');
+    episodeContainer.replaceChildren();
+    const group = groups.find((candidate) => candidate.key === selectedKey);
+    if (!group || !group.episodes.length) {
+      emptyMessage.textContent = group ? `Aucun épisode indexé pour ${group.label}.` : 'Aucun épisode indexé pour cette série.';
+      emptyMessage.hidden = false;
+      return;
+    }
+    emptyMessage.textContent = '';
+    emptyMessage.hidden = true;
+    const section = document.createElement('section');
+    section.className = 'episode-season';
+    const heading = document.createElement('h2');
+    heading.id = 'episode-season-heading';
+    heading.textContent = group.label;
+    section.setAttribute('aria-labelledby', heading.id);
+    section.append(heading);
+    group.entries.forEach((entry) => {
+      const { episode } = entry;
+      const button = document.createElement('button');
+      button.className = 'episode-button';
+      button.type = 'button';
+      const number = document.createElement('span');
+      number.className = 'episode-number';
+      number.textContent = entry.number === null ? '—' : String(entry.number).padStart(2, '0');
+      const title = document.createElement('span');
+      title.className = 'episode-name';
+      title.textContent = mediaTitle(episode);
+      button.setAttribute('aria-label', `${entry.number === null ? 'Épisode sans numéro' : `Épisode ${entry.number}`} : ${mediaTitle(episode)}`);
+      button.append(number, title);
+      button.addEventListener('click', () => openPlayer({ ...episode, grantId: episode.grantId || item.grantId }));
+      section.append(button);
+    });
+    episodeContainer.append(section);
   }
 
   function renderEpisodes(item) {
-    const container = $('#episode-list');
-    container.replaceChildren();
-    if (!item.children || !item.children.length) return;
-    const seasonOf = (episode) => {
-      const location = String(episode.folderPath || episode.relativePath || episode.mediaPath || '');
-      const match = location.match(/(?:^|[/\\])(?:Saison|Season)\s*0*(\d+)(?:[/\\]|$)|(?:^|[/\\])S(\d{1,2})E\d{1,2}(?:\b|[-_ .])/i);
-      const number = match && (match[1] || match[2]);
-      return number ? `Saison ${String(Number(number)).padStart(2, '0')}` : 'Épisodes';
-    };
-    const groups = new Map();
-    item.children.forEach((episode) => {
-      const season = seasonOf(episode);
-      if (!groups.has(season)) groups.set(season, []);
-      groups.get(season).push(episode);
+    const selector = $('#episode-season-select');
+    const groups = orderedSeasonGroups(item);
+    selector.replaceChildren();
+    $('#episode-season-episodes').replaceChildren();
+    const emptyMessage = $('#episode-empty');
+    if (!groups.length) {
+      $('#episode-season-picker').hidden = true;
+      selector.hidden = true;
+      emptyMessage.textContent = 'Aucun épisode indexé pour cette série.';
+      emptyMessage.hidden = false;
+      return;
+    }
+    $('#episode-season-picker').hidden = false;
+    selector.hidden = false;
+    emptyMessage.hidden = true;
+    groups.forEach((group) => {
+      const option = document.createElement('option');
+      option.value = group.key;
+      option.textContent = group.label;
+      selector.append(option);
     });
-    const ordered = [...groups.entries()].sort(([a], [b]) => a === 'Épisodes' ? 1 : b === 'Épisodes' ? -1 : a.localeCompare(b, 'fr', { numeric: true }));
-    ordered.forEach(([season, episodes]) => {
-      const group = document.createElement('section');
-      group.className = 'episode-season';
-      group.setAttribute('aria-label', season);
-      const heading = document.createElement('h2');
-      heading.textContent = season;
-      group.append(heading);
-      episodes.forEach((episode, index) => {
-        const button = document.createElement('button'); button.className = 'episode-button'; button.type = 'button';
-        const number = document.createElement('span'); number.className = 'episode-number'; number.textContent = String(index + 1).padStart(2, '0');
-        const title = document.createElement('span'); title.className = 'episode-name'; title.textContent = mediaTitle(episode);
-        button.append(number, title);
-        button.addEventListener('click', () => openPlayer({ ...episode, grantId: episode.grantId || item.grantId }));
-        group.append(button);
-      });
-      container.append(group);
-    });
+    const rememberedKey = state.seasonBySeries.get(seriesKey(item));
+    const selectedGroup = groups.find((group) => group.key === rememberedKey) || groups[0];
+    selector.value = selectedGroup.key;
+    state.seasonBySeries.set(seriesKey(item), selectedGroup.key);
+    renderSelectedSeasonEpisodes(item, selectedGroup.key, groups);
   }
 
   function showPlayerMessage(message) {
@@ -1203,6 +1292,13 @@
       if (!state.selected) return;
       const item = normalizeType(state.selected) === 'series' ? firstPlayableEpisode(state.selected) : state.selected;
       if (item) openPlayer({ ...item, grantId: item.grantId || state.selected.grantId });
+    });
+    $('#episode-season-select').addEventListener('change', (event) => {
+      const item = state.selected;
+      if (!item || normalizeType(item) !== 'series') return;
+      const selectedKey = event.currentTarget.value;
+      state.seasonBySeries.set(seriesKey(item), selectedKey);
+      renderSelectedSeasonEpisodes(item, selectedKey);
     });
     $('#detail-close').addEventListener('click', () => setView('home'));
     $('#detail-back').addEventListener('click', () => setView('home'));

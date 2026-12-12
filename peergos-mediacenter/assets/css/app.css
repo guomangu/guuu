@@ -90,6 +90,8 @@
 :root[data-theme="light"] .filter-pill.is-active { background: #292e37; color: #fff; }
 :root[data-theme="light"] .episode-button { border-color: var(--control-border); }
 :root[data-theme="light"] .episode-button:hover { border-color: var(--accent-text); }
+:root[data-theme="light"] .season-picker label { color: var(--text-muted); }
+:root[data-theme="light"] .season-picker select { border-color: var(--control-border); background: var(--control-surface); color: var(--text); }
 :root[data-theme="light"] .tag { border-color: var(--control-border); background: var(--control-surface); color: var(--text-secondary); }
 :root[data-theme="light"] .footer { color: var(--text-muted); }
 :root[data-theme="light"] .footer #grant-summary { color: var(--text-secondary); }
@@ -115,7 +117,7 @@
 body { margin: 0; min-width: 320px; background: radial-gradient(ellipse at 75% -30%, rgba(116,140,69,.15), transparent 44%), var(--bg); }
 button, input { font: inherit; }
 button { color: inherit; }
-button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 .skip-link { position: absolute; top: -50px; left: 16px; z-index: 20; padding: 10px 14px; color: #080a0b; background: var(--accent); border-radius: 6px; }
 .skip-link:focus { top: 12px; }
@@ -218,6 +220,10 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .detail-cast { color: #9299a8; font-size: 12px; line-height: 1.7; }
 .detail-actions { display: flex; gap: 10px; margin: 24px 0; }
 .episode-list { margin-top: 20px; }
+.season-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 16px; }
+.season-picker label { color: var(--muted); font-size: 12px; font-weight: 750; }
+.season-picker select { min-width: 180px; max-width: 100%; padding: 9px 34px 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.episode-empty { margin: 14px 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .episode-list h2 { font-size: 18px; }
 .episode-button { display: flex; width: 100%; align-items: center; gap: 14px; margin: 8px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .episode-button:hover { border-color: rgba(193,245,107,.4); }
