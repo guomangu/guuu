@@ -21,10 +21,10 @@ OUTPUTS = (
 
 MIB = 1024 * 1024
 PUBLIC_LIMITS = {
-    "MEDIA_CLIP_INPUT_MAX_BYTES": ("clipInputMaxBytes", MIB, 64 * MIB),
-    "MEDIA_CLIP_OUTPUT_MAX_BYTES": ("clipOutputMaxBytes", MIB, 128 * MIB),
+    "MEDIA_CLIP_INPUT_MAX_BYTES": ("clipInputMaxBytes", MIB, 32 * MIB),
+    "MEDIA_CLIP_OUTPUT_MAX_BYTES": ("clipOutputMaxBytes", MIB, 64 * MIB),
     "MEDIA_UPLOAD_CHUNK_BYTES": ("uploadChunkBytes", 64 * 1024, 5 * MIB),
-    "MEDIA_UPLOAD_MAX_FILES": ("uploadMaxFiles", 1, 5_000),
+    "MEDIA_UPLOAD_MAX_FILES": ("uploadMaxFiles", 1, 1_000),
     "MEDIA_UPLOAD_MAX_BYTES": ("uploadMaxBytes", 1, 2 * 1024**4),
 }
 KEY_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
