@@ -699,7 +699,10 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             elif result != "created":
                 self._error(500, "upload-test block could not be stored")
             else:
-                self._json(201, {"created": True})
+                response_headers = {"Location": urlsplit(self.path).path}
+                if self.headers.get("Origin") == self.allowed_origin:
+                    response_headers["Access-Control-Expose-Headers"] = "Location"
+                self._json(201, {"created": True}, extra=response_headers)
             return
 
         result = self.preview_state.append_upload_block(relative_segments, raw)
