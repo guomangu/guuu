@@ -25,6 +25,7 @@
   };
 
   function status(message, kind = 'info') { const node = $('#status'); node.textContent = message; node.dataset.kind = kind; }
+  function unreadablePageStatus(index) { return `Planche ${index + 1} : image corrompue ou format non pris en charge par ce navigateur.`; }
   function safeAbsolute(path) {
     if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new TypeError('Chemin Peergos invalide.');
     const parts = path === '/' ? [] : path.slice(1).split('/');
@@ -246,7 +247,15 @@
           slot.classList.remove('is-loading');
         }, { once: true });
         image.addEventListener('error', () => {
-          if (state.verticalSlots === slots && slot.contains(image)) status(`Impossible de lire la planche ${index + 1}.`, 'error');
+          if (state.verticalSlots !== slots || !slot.contains(image)) return;
+          if (!windowed.fail(index)) {
+            image.removeAttribute('src');
+            slot.replaceChildren();
+            releaseUrl(url);
+          }
+          slot.classList.add('is-error');
+          slot.classList.remove('is-loading', 'is-loaded');
+          status(unreadablePageStatus(index), 'error');
         }, { once: true });
         slot.classList.add('is-loading');
         slot.classList.remove('is-error');
@@ -323,8 +332,16 @@
         currentIndex = index;
         const url = await pageImage(state.pages[index], zip);
         if (renderGeneration !== state.renderGeneration || zip !== state.zip) { releaseUrl(url); return; }
-        const image = document.createElement('img'); image.className = 'page-image'; image.alt = `Planche ${index + 1}`; image.loading = 'eager'; image.src = url;
+        const image = document.createElement('img'); image.className = 'page-image'; image.alt = `Planche ${index + 1}`; image.loading = 'eager';
+        image.addEventListener('error', () => {
+          if (renderGeneration !== state.renderGeneration || zip !== state.zip || !stage.contains(image)) return;
+          image.removeAttribute('src');
+          image.remove();
+          releaseUrl(url);
+          status(unreadablePageStatus(index), 'error');
+        }, { once: true });
         stage.append(image);
+        image.src = url;
       }
       updateControls();
     } catch (error) {

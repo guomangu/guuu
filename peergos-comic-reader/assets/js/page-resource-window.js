@@ -36,6 +36,14 @@
       this._pump();
     }
 
+    fail(key) {
+      if (this.disposed || !this.active.has(key) || !this.resident.has(key)) return false;
+      this.failed.add(key);
+      this._releaseResident(key);
+      this._pump();
+      return true;
+    }
+
     dispose() {
       if (this.disposePromise) return this.disposePromise;
       this.disposed = true;
