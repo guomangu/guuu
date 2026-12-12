@@ -440,29 +440,61 @@ deux contrôleurs avec différentes sources de mesure, de l’hystérésis, un
 fail-closed cgroup et des régressions synthétiques dédiées. Aucun code externe
 ni nouvelle dépendance n’est ajouté.
 
-## Cycle 33 — budget adaptatif pour Clip Studio WASM
+## Cycle 33 — voie de conversion contrôlable pour Clip Studio
 
-Clip Studio est maintenu suspendu fail-closed après le Cycle 32. Les limites
-historiques de 32 Mio en entrée, 64 Mio en sortie et le délai applicatif ne
-plafonnent ni la consommation CPU ni la mémoire totale du navigateur.
-`ffmpeg.exec` monopolise son worker pendant l’appel et ne permet pas de
-throttling ou de pause au milieu d’une conversion. Les essais de Cycles
-antérieurs ne prouvent donc pas que cette voie est désormais sûre. En attendant,
-le CLI `ingest-media.py` fournit le chemin natif avec budget CPU adaptatif.
+Clip Studio reste suspendu fail-closed depuis le Cycle 32. Ses limites
+historiques de 32 Mio en entrée, 64 Mio en sortie et de durée ne plafonnent ni
+le CPU ni la mémoire totale du navigateur. Le wrapper FFmpeg WASM exécute le
+travail dans un Worker; le document HTML définit `Worker.terminate()` comme un
+arrêt du Worker, pas comme une pause coopérative ni un quota. Un arrêt brutal
+peut abandonner l’opération sans produire une sortie complète et ne fournit
+pas le contrôle CPU/mémoire nécessaire pour la réactiver. La page n’a pas
+d’interface permettant de placer ce Worker dans le cgroup du processus natif.
 
-La prochaine priorité est de concevoir et tester un budget adaptatif mesurable
-pour WASM, y compris les ressources mémoire, avant toute réactivation. Le
-contrôle devra pouvoir suspendre ou arrêter le travail en cours de façon
-vérifiable; si le budget ne peut pas être appliqué, le chemin reste fermé.
+Le choix de sécurité est donc de garder WASM fermé et de proposer une
+conversion locale native, lancée explicitement par le CLI et placée dans le
+cgroup vérifié existant. `ingest-media.py video` convertit un média entier;
+le sous-commande `clip` du Cycle 33 vise les opérations natives explicitement
+exposées (`cut-mp4`, `remux-mp4`, `audio-mp3`, `audio-aac`) sous `run_program`.
+Cette commande CLI n’est pas un pont entre l’UI web et le système de fichiers
+local; son intégration est manuelle. Les entrées doivent rester intactes, la
+destination explicite et sans écrasement, et les ressources sous les contrôles
+du runner. Cette faisabilité reste soumise aux validations de fin de jalon. Le serveur
+`tools/preview_api.py` n’est qu’un mock de prévisualisation et ne doit pas
+recevoir ni convertir les médias utilisateur. Un service web dédié exigerait
+une authentification, un quota CPU/RAM/disque vérifié, une gestion de durée de
+vie des entrées/sorties et une frontière Peergos correctement sécurisée; ce
+service n’est pas introduit par ce cycle.
+
+La latence n’est pas un critère d’acceptation : le traitement peut ralentir ou
+attendre aussi longtemps que nécessaire. Le contrat visé pour `clip` autorise
+une attente initiale sans échéance et appelle `run_program(timeout=None)` pour
+ne pas tuer une tâche suspendue par son délai mur; il doit garder les sondes
+mémoire périodiques et le cgroup vérifié. Le contrôleur natif conserve un quota
+minimal de 1 % d’un cœur tant qu’un budget calculé positif existe; à budget nul
+il gèle le scope et attend jusqu’à un nouvel échantillon positif, puis vérifie
+la reprise. Cette attente indéfinie ne sera revendiquée qu’après preuve que le
+timeout et les sondes mémoire restent corrects. La mesure doit correspondre
+aux CPU réellement accessibles au processus; un calcul sur les compteurs
+agrégés de l’hôte multiplié par le nombre de CPU d’affinité peut surestimer la
+capacité si l’affinité vise un sous-ensemble occupé.
+
+| Source de comparaison | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [WHATWG HTML — Web Workers, terminaison](https://html.spec.whatwg.org/multipage/workers.html#dom-worker-terminate) | Standard HTML vivant; consulté pour la sémantique de `Worker.terminate()`. Il permet un arrêt immédiat, mais ne spécifie ni pause coopérative de `ffmpeg.exec` ni quota CPU système. Aucune reprise de code ou dépendance. | Un contrôle web qui ne sait qu’arrêter un Worker ne suffit pas à garantir une conversion récupérable à budget nul; maintenir WASM fermé tant que la régulation n’est pas vérifiée. |
+| `ingest-media.py` et `tools/run_limited_media_process.py` | Code interne; le runner natif vérifie son cgroup et ses plafonds. Ce périmètre ne donne pas au navigateur le droit d’exécuter une commande locale. | Préférer un chemin CLI natif local et plafonné aux limites de taille/délai du Worker; ne pas prétendre que le CLI est une intégration UI transparente. |
+| `tools/preview_api.py` | Mock interne qui sert des fixtures; il n’offre pas une frontière de conversion production ni une authentification pour des médias utilisateur. | Ne pas le détourner. Tout futur service de conversion devra établir ses propres contrôles d’identité, de quota, de stockage temporaire et de nettoyage. |
 
 | Amélioration | I | A | E | S = I×A/E | Décision |
 |---|---:|---:|---:|---:|---|
-| Concevoir et valider un budget CPU/mémoire adaptatif, interrompable et fail-closed pour Clip Studio avant réactivation | 10 | 10 | 5 | 20 | Très haute priorité |
+| Rétablir les opérations Clip Studio par une voie native réellement plafonnée; garder WASM fermé tant que CPU/RAM ne peuvent être régulés et testés | 10 | 10 | 6 | 16,7 | Priorité immédiate |
 
-L’impact est critique car cette voie de conversion s’exécute dans le navigateur
-et ses limites actuelles ne contrôlent pas ses ressources totales. L’alignement
-est maximal avec l’objectif de protéger l’hôte sans perdre la fonction à terme.
-L’effort est élevé : le worker WASM et son appel `ffmpeg.exec` doivent exposer
-un mécanisme fiable de régulation, d’annulation et de vérification; les tests
-synthétiques doivent prouver les seuils avant toute conversion réelle. Aucun
-code ou dépendance externe n’est prévu à ce stade.
+L’impact est critique après les pics de ressources observés et l’alignement est
+maximal avec la protection des hôtes et l’intégrité des médias. L’effort monte
+à six unités car il faut auditer l’écart entre les opérations Clip Studio et
+le CLI, appliquer les protections d’écriture et de ressources et tester
+pause/reprise avec des contrôles synthétiques. Aucun code externe n’est copié
+et aucune dépendance n’est ajoutée. Tant qu’un chemin équivalent n’est pas
+prouvé, l’interface affiche explicitement sa suspension; les tests
+antérieurs FFmpeg/WASM restent une preuve historique et ne réactivent pas
+l’action.
