@@ -88,6 +88,11 @@ function calendarAppSource() {
   return fs.readFileSync(agendaSourcePath, 'utf8');
 }
 
+function calendarIndexHtml() {
+  const htmlPath = process.env.GUUU_CALENDAR_INDEX_SOURCE || path.join(repoRoot, 'peergos-calendar-view/assets/index.html');
+  return fs.readFileSync(htmlPath, 'utf8');
+}
+
 const globalAppRoutes = [
   { appKey: 'media-center', directory: 'peergos-mediacenter', href: '/', label: 'Media Center' },
   { appKey: 'pdf-studio', directory: 'peergos-pdf-studio', href: '/apps/pdf-studio/', label: 'PDF Studio' },
@@ -374,11 +379,14 @@ function kanbanAppHarness({ search = '', fileStatus = 200, fileBoard = null, pri
 }
 
 const calendarICAL = require(path.join(repoRoot, 'peergos-calendar-view/assets/vendor/ical.min.js')).default;
+const calendarColorModule = require(path.join(repoRoot, 'peergos-calendar-view/assets/js/event-color.mjs'));
 
-function calendarRecurrenceApi() {
+function calendarRecurrenceApi(colorModule = calendarColorModule) {
   const source = calendarAppSource()
-    .replace(/^import ICAL from ['"]\.\.\/vendor\/ical\.min\.js['"];\s*/, 'const ICAL = window.ICAL;');
-  const window = { ICAL: calendarICAL };
+    .replace(/^import ICAL from ['"]\.\.\/vendor\/ical\.min\.js['"];[ \t]*\r?\n/, 'const ICAL = window.ICAL;\n')
+    .replace(/^import \{ DEFAULT_EVENT_COLOR, normalizeEventColor \} from ['"]\.\/event-color\.mjs['"];[ \t]*\r?\n?/m,
+      'const { DEFAULT_EVENT_COLOR, normalizeEventColor } = window.CalendarColor;\n');
+  const window = { ICAL: calendarICAL, CalendarColor: colorModule };
   const document = {
     getElementById() { return null; },
     addEventListener() {},
@@ -388,7 +396,7 @@ function calendarRecurrenceApi() {
   return window.CalendarRecurrence;
 }
 
-function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid, allDay = false }) {
+function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid, color, allDay = false }) {
   const dateProp = (name, value) => allDay ? `${name};VALUE=DATE:${value}` : `${name}${tzid ? `;TZID=${tzid}` : ''}:${value}`;
   return [
     'BEGIN:VCALENDAR', 'VERSION:2.0',
@@ -399,11 +407,134 @@ function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid, allDay =
       'END:VTIMEZONE',
     ] : []),
     'BEGIN:VEVENT', `UID:${uid}`, dateProp('DTSTART', start), dateProp('DTEND', end),
+    ...(color ? [`COLOR:${color}`] : []),
     ...(rrule ? [`RRULE:${rrule}`] : []),
     ...(rdate ? [dateProp('RDATE', rdate)] : []),
     ...(exdate ? [dateProp('EXDATE', exdate)] : []),
     'SUMMARY:Recurrence fixture', 'END:VEVENT', 'END:VCALENDAR', ''
   ].join('\r\n');
+}
+
+function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) {
+  const ids = [
+    'event-dialog', 'status', 'dialog-title', 'event-id', 'event-title', 'event-all-day',
+    'event-start', 'event-end', 'event-location', 'event-description', 'event-color',
+    'event-recurrence', 'delete-event', 'event-form', 'new-event', 'cancel-event',
+    'close-dialog', 'export-ics', 'import-drive', 'import-file', 'calendar',
+  ];
+  const elements = new Map(ids.map((id) => {
+    const element = {
+      id,
+      value: '',
+      type: '',
+      checked: false,
+      hidden: false,
+      textContent: '',
+      dataset: {},
+      files: [],
+      options: [],
+      listeners: new Map(),
+      addEventListener(type, callback) { this.listeners.set(type, callback); },
+      dispatch(type, extra = {}) {
+        const callback = this.listeners.get(type);
+        if (!callback) return undefined;
+        return callback({
+          target: this,
+          preventDefault() {},
+          ...extra,
+        });
+      },
+      querySelector(selector) {
+        if (selector === 'option[data-preserve-recurrence]') {
+          return this.options.find((option) => option.dataset?.preserveRecurrence) || null;
+        }
+        return null;
+      },
+      append(option) { this.options.push(option); },
+      focus() {},
+    };
+    return [id, element];
+  }));
+  const dialog = elements.get('event-dialog');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  const listeners = new Map();
+  const document = {
+    body: { dataset: {} },
+    getElementById(id) { return elements.get(id) || null; },
+    createElement() {
+      return { value: '', textContent: '', dataset: {}, remove() {} };
+    },
+    addEventListener(type, callback) { listeners.set(type, callback); },
+  };
+  const calendars = [];
+  class CalendarStub {
+    constructor(_host, options) {
+      this.options = options;
+      this.view = { activeStart: new Date('2026-01-01T00:00:00Z'), activeEnd: new Date('2027-01-01T00:00:00Z') };
+      this.eventSources = [];
+      calendars.push(this);
+    }
+    render() {}
+    removeAllEvents() { this.eventSources = []; }
+    addEventSource(events) { this.eventSources.push(events); }
+  }
+  const requests = [];
+  let data = JSON.parse(JSON.stringify(stored));
+  let exportedICS = '';
+  const dataUrl = '/peergos-api/v0/data/calendar.json';
+  const saveUrl = '/peergos-api/v0/save/calendar.ics';
+  async function fetch(url, options = {}) {
+    const request = { url: String(url), method: options.method || 'GET', body: options.body, headers: options.headers || {} };
+    requests.push(request);
+    if (request.url === dataUrl && request.method === 'GET') {
+      return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(data)) };
+    }
+    if (request.url === dataUrl && request.method === 'PUT') {
+      data = JSON.parse(request.body);
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+    if (request.url === saveUrl && request.method === 'PUT') {
+      exportedICS = String(request.body || '');
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  }
+  const window = {
+    ICAL: calendarICAL,
+    CalendarColor: calendarColorModule,
+    FullCalendar: { Calendar: CalendarStub },
+    PEERGOS_API_BASE: '/peergos-api/v0',
+    location: { search: '' },
+  };
+  const source = calendarAppSource()
+    .replace(/^import ICAL from ['"]\.\.\/vendor\/ical\.min\.js['"];[ \t]*\r?\n/, 'const ICAL = window.ICAL;\n')
+    .replace(/^import \{ DEFAULT_EVENT_COLOR, normalizeEventColor \} from ['"]\.\/event-color\.mjs['"];[ \t]*\r?\n?/m,
+      'const { DEFAULT_EVENT_COLOR, normalizeEventColor } = window.CalendarColor;\n');
+  vm.runInNewContext(source, {
+    window,
+    document,
+    Date,
+    URLSearchParams,
+    crypto,
+    fetch,
+    navigator: { language: 'fr' },
+    setTimeout,
+    console,
+  }, { filename: process.env.GUUU_CALENDAR_APP_SOURCE || 'peergos-calendar-view/assets/js/app.js' });
+
+  async function initialize() {
+    const onReady = listeners.get('DOMContentLoaded');
+    assert.equal(typeof onReady, 'function', 'Agenda registers its DOMContentLoaded initializer');
+    onReady();
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  async function settleWrites() {
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return { calendars, data: () => data, dialog, elements, exportedICS: () => exportedICS, initialize, requests, settleWrites };
 }
 
 function clipStudioHarness({
@@ -1127,6 +1258,157 @@ test('Calendar keeps vendor assets local, pins hashes and licenses, and uses no 
   assert.match(source, /DTSTART;VALUE=DATE/);
   assert.match(source, /DTEND;VALUE=DATE/);
   assert.match(source, /type = allDay \? 'date' : 'datetime-local'/);
+});
+
+test('Agenda exposes an accessible named color palette matching its fixed CSS3 allowlist', () => {
+  assert.equal(calendarColorModule.DEFAULT_EVENT_COLOR, 'teal');
+  assert.deepEqual(Array.from(calendarColorModule.EVENT_COLOR_OPTIONS, ({ value }) => value), [
+    'navy', 'firebrick', 'darkgreen', 'darkmagenta', 'teal', 'saddlebrown',
+  ]);
+
+  const html = calendarIndexHtml();
+  const selectTag = htmlTagById(html, 'select', 'event-color');
+  assert.ok(selectTag, 'event editor has a native color selector');
+  const descriptionId = htmlAttribute(selectTag, 'aria-describedby');
+  assert.ok(descriptionId, 'the selector is associated with accessible help text');
+  assert.match(html, new RegExp(`<[^>]+\\bid=["']${descriptionId}["']`), 'the referenced help text exists');
+  const start = html.indexOf(selectTag);
+  const end = html.indexOf('</select>', start);
+  assert.ok(end > start, 'the color selector has a closing tag');
+  const optionHtml = html.slice(start, end);
+  const options = Array.from(optionHtml.matchAll(/<option\b[^>]*\bvalue=["']([^"']+)["'][^>]*>([^<]*)<\/option>/gi),
+    (match) => ({ value: match[1], label: match[2].trim() }));
+  assert.deepEqual(options.map(({ value }) => value).sort(),
+    Array.from(calendarColorModule.EVENT_COLOR_OPTIONS, ({ value }) => value).sort());
+  assert.ok(options.every(({ label }) => label.length > 0), 'every color option has a visible name');
+  assert.ok(labelTextFor(html, 'event-color'), 'the selector has an explicit visible label');
+});
+
+test('Agenda color helper canonicalizes only the six named CSS3 palette values', () => {
+  const { DEFAULT_EVENT_COLOR, EVENT_COLOR_OPTIONS, isEventColor, normalizeEventColor } = calendarColorModule;
+  for (const { value } of EVENT_COLOR_OPTIONS) {
+    assert.equal(isEventColor(value), true);
+    assert.equal(normalizeEventColor(value), value);
+    assert.equal(normalizeEventColor(value.toUpperCase()), value);
+    assert.equal(normalizeEventColor(` ${value} `), value);
+  }
+  for (const unsafe of [
+    undefined, null, 7, {}, '', 'red', '#fff', 'navy;position:fixed',
+    'teal;background:url(javascript:alert(1))', 'url(https://attacker.invalid/x)', 'inherit',
+  ]) {
+    assert.equal(isEventColor(unsafe), false, `unexpectedly accepted ${String(unsafe)}`);
+    assert.equal(normalizeEventColor(unsafe), DEFAULT_EVENT_COLOR, `did not use fallback for ${String(unsafe)}`);
+  }
+});
+
+test('Calendar imports and exports RFC 7986 COLOR while preserving RRULE, RDATE, EXDATE and TZID', () => {
+  const api = calendarRecurrenceApi();
+  const source = calendarFixture({
+    uid: 'color-tz-series',
+    tzid: 'America/New_York',
+    start: '20260307T090000',
+    end: '20260307T100000',
+    color: 'NAVY',
+    rrule: 'FREQ=DAILY;COUNT=4',
+    rdate: '20260312T090000',
+    exdate: '20260308T090000',
+  });
+  const [event] = api.parseICS(source);
+  assert.equal(event.color, 'navy', 'imported case-insensitive CSS3 names are canonicalized');
+
+  const exported = api.serializeICS([event]);
+  assert.match(exported, /COLOR:navy\r\n/);
+  assert.match(exported, /RRULE:FREQ=DAILY;COUNT=4\r\n/);
+  assert.match(exported, /RDATE(?:;TZID=America\/New_York)?:20260312T090000/);
+  assert.match(exported, /EXDATE(?:;TZID=America\/New_York)?:20260308T090000/);
+  assert.match(exported, /DTSTART;TZID=America\/New_York:20260307T090000/);
+
+  const [roundTripped] = api.parseICS(exported);
+  assert.equal(roundTripped.color, 'navy');
+  assert.deepEqual(Array.from(roundTripped.recurrenceProperties), Array.from(event.recurrenceProperties));
+  assert.equal(roundTripped.icalStart, event.icalStart);
+  assert.equal(roundTripped.icalEnd, event.icalEnd);
+});
+
+test('Agenda editor creates and edits colors through private JSON persistence and ICS export', async () => {
+  const harness = calendarEditorHarness();
+  await harness.initialize();
+  harness.elements.get('new-event').dispatch('click');
+  harness.elements.get('event-title').value = 'Planification';
+  harness.elements.get('event-start').value = '2026-03-10T10:00';
+  harness.elements.get('event-end').value = '2026-03-10T11:00';
+  harness.elements.get('event-color').value = 'navy';
+  harness.elements.get('event-recurrence').value = 'WEEKLY';
+  harness.elements.get('event-form').dispatch('submit');
+  await harness.settleWrites();
+
+  let saved = harness.data();
+  assert.equal(saved.events.length, 1);
+  const created = saved.events[0];
+  assert.equal(created.title, 'Planification');
+  assert.equal(created.color, 'navy');
+  assert.equal(created.rrule, 'FREQ=WEEKLY');
+  const createWrite = harness.requests.find((request) => request.url === '/peergos-api/v0/data/calendar.json' && request.method === 'PUT');
+  assert.ok(createWrite, 'creating an event writes private JSON');
+  assert.deepEqual(JSON.parse(createWrite.body).events.map(({ color }) => color), ['navy'],
+    'the PUT body persists the selected allowlisted color');
+
+  const reload = calendarEditorHarness({ stored: saved });
+  await reload.initialize();
+  reload.calendars[0].options.eventClick({ event: { id: created.id, extendedProps: { sourceId: created.id } } });
+  assert.equal(reload.elements.get('event-color').value, 'navy', 'editing restores the stored color');
+  reload.elements.get('event-title').value = 'Planification modifiée';
+  reload.elements.get('event-color').value = 'firebrick';
+  reload.elements.get('event-form').dispatch('submit');
+  await reload.settleWrites();
+
+  saved = reload.data();
+  assert.equal(saved.events[0].title, 'Planification modifiée');
+  assert.equal(saved.events[0].color, 'firebrick');
+  assert.equal(saved.events[0].rrule, 'FREQ=WEEKLY', 'editing color preserves recurrence');
+  const editWrite = reload.requests.filter((request) => request.url === '/peergos-api/v0/data/calendar.json' && request.method === 'PUT').at(-1);
+  assert.deepEqual(JSON.parse(editWrite.body).events.map(({ color }) => color), ['firebrick'],
+    'editing sends the new color in the private JSON PUT body');
+  reload.elements.get('export-ics').dispatch('click');
+  await reload.settleWrites();
+  assert.match(reload.exportedICS(), /COLOR:firebrick\r\n/);
+  assert.match(reload.exportedICS(), /RRULE:FREQ=WEEKLY\r\n/);
+
+  reload.elements.get('new-event').dispatch('click');
+  reload.elements.get('event-title').value = 'Valeur invalide';
+  reload.elements.get('event-start').value = '2026-03-11T10:00';
+  reload.elements.get('event-end').value = '2026-03-11T11:00';
+  reload.elements.get('event-color').value = 'navy;background:url(javascript:alert(1))';
+  reload.elements.get('event-form').dispatch('submit');
+  await reload.settleWrites();
+  assert.equal(reload.data().events[1].color, calendarColorModule.DEFAULT_EVENT_COLOR,
+    'the editor falls back safely when a non-allowlisted value is submitted');
+  const unsafeWrite = reload.requests.filter((request) => request.url === '/peergos-api/v0/data/calendar.json' && request.method === 'PUT').at(-1);
+  assert.deepEqual(JSON.parse(unsafeWrite.body).events.map(({ color }) => color), ['firebrick', 'teal']);
+  assert.doesNotMatch(unsafeWrite.body, /javascript:|background:/i, 'untrusted color text never enters the JSON body');
+});
+
+test('Agenda imports unknown ICS colors as the safe default and persists only allowlisted colors', async () => {
+  const harness = calendarEditorHarness();
+  await harness.initialize();
+  const input = harness.elements.get('import-file');
+  await input.dispatch('change', {
+    target: {
+      files: [{ text: async () => calendarFixture({
+        uid: 'unsafe-color', start: '20260310T100000Z', end: '20260310T110000Z',
+        color: 'teal;background:url(javascript:alert(1))',
+      }) }],
+    },
+  });
+  await harness.settleWrites();
+
+  const saved = harness.data();
+  assert.equal(saved.events.length, 1);
+  assert.equal(saved.events[0].color, calendarColorModule.DEFAULT_EVENT_COLOR);
+  assert.equal(calendarColorModule.isEventColor(saved.events[0].color), true);
+  const importWrite = harness.requests.filter((request) => request.url === '/peergos-api/v0/data/calendar.json' && request.method === 'PUT').at(-1);
+  assert.deepEqual(JSON.parse(importWrite.body).events.map(({ color }) => color), [calendarColorModule.DEFAULT_EVENT_COLOR]);
+  assert.doesNotMatch(JSON.stringify(saved), /javascript:|background:/i);
 });
 
 test('Calendar serializes all-day events as date-only and timed events as UTC iCalendar values', () => {
