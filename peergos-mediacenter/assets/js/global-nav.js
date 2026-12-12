@@ -109,6 +109,10 @@
 
   async function runGuardedNavigation(action, control) {
     if (navigationPending) return;
+    if (!window.MediaCenterUploadNavigation) {
+      action();
+      return;
+    }
     navigationPending = true;
     const oldBusy = nav.getAttribute('aria-busy');
     const oldDisabled = control && 'disabled' in control ? control.disabled : null;
@@ -151,7 +155,8 @@
     });
   }
 
-  nav.querySelectorAll('a[data-app-link]').forEach((link) => {
+  const appLinks = typeof nav.querySelectorAll === 'function' ? nav.querySelectorAll('a[data-app-link]') : [];
+  appLinks.forEach((link) => {
     link.addEventListener('click', (event) => {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       if (link.target && link.target !== '_self' || link.hasAttribute('download')) return;
