@@ -313,17 +313,73 @@ def check_resource_gate(
     samples: int = 5,
     interval: float = 2.0,
 ) -> None:
-    """Require 2 GiB available for ten seconds and zero swap traffic throughout."""
-    previous_swap = _read_swap_pages(proc_root / "vmstat")
-    for index in range(samples):
-        if _read_meminfo(proc_root / "meminfo") < 2 * 1024**3:
+    """Gate launch on RAM and swap over ``samples`` intervals (default 10 s).
+
+    Each interval allows at most 64 KiB/s of isolated swap-in, with at most
+    1 MiB total over the window and no more than two consecutive non-zero
+    intervals. Any swap-out or decreasing vmstat counter is rejected.
+    ``pswpin``/``pswpout`` are page counts, converted using the host page size.
+    """
+    if samples < 1 or interval <= 0:
+        raise RunnerError("The resource preflight window must have positive intervals.")
+    try:
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+    except (OSError, ValueError):
+        raise RunnerError("Could not determine the host page size; refusing to start Peergos.") from None
+    if page_size <= 0:
+        raise RunnerError("Could not determine the host page size; refusing to start Peergos.")
+
+    meminfo = proc_root / "meminfo"
+    vmstat = proc_root / "vmstat"
+    try:
+        previous_swap = _read_swap_pages(vmstat)
+        previous_mem = _read_meminfo(meminfo)
+    except RunnerError:
+        raise
+    except (OSError, ValueError):
+        raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
+    consecutive_swap_in = 0
+    total_swap_in_bytes = 0
+    per_interval_limit_bytes = 64 * 1024 * interval
+
+    # `samples` counts intervals, not readings: five 2 s intervals means six
+    # observations spanning a real 10 s window, including both endpoints.
+    for _ in range(samples):
+        if previous_mem < 2 * 1024**3:
             raise RunnerError("MemAvailable fell below 2 GiB; refusing to start Peergos.")
-        current_swap = _read_swap_pages(proc_root / "vmstat")
-        if current_swap != previous_swap:
-            raise RunnerError("Swap activity changed during preflight; refusing to start Peergos.")
+        sleeper(interval)
+        try:
+            current_mem = _read_meminfo(meminfo)
+            current_swap = _read_swap_pages(vmstat)
+        except RunnerError:
+            raise
+        except (OSError, ValueError):
+            raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
+        if current_mem < 2 * 1024**3:
+            raise RunnerError("MemAvailable fell below 2 GiB; refusing to start Peergos.")
+
+        swap_in_pages = current_swap[0] - previous_swap[0]
+        swap_out_pages = current_swap[1] - previous_swap[1]
+        if swap_in_pages < 0 or swap_out_pages < 0:
+            raise RunnerError("Host swap counters decreased; refusing to start Peergos.")
+        if swap_out_pages:
+            raise RunnerError("Host swap-out was detected; refusing to start Peergos.")
+
+        swap_in_bytes = swap_in_pages * page_size
+        total_swap_in_bytes += swap_in_bytes
+        if swap_in_bytes > per_interval_limit_bytes:
+            raise RunnerError("Swap-in exceeded 64 KiB/s in an interval; refusing to start Peergos.")
+        if total_swap_in_bytes > 1024 * 1024:
+            raise RunnerError("Swap-in exceeded 1 MiB during preflight; refusing to start Peergos.")
+
+        if swap_in_pages:
+            consecutive_swap_in += 1
+            if consecutive_swap_in > 2:
+                raise RunnerError("Swap-in persisted for more than two consecutive intervals; refusing to start Peergos.")
+        else:
+            consecutive_swap_in = 0
+        previous_mem = current_mem
         previous_swap = current_swap
-        if index + 1 < samples:
-            sleeper(interval)
 
 
 def _check_host(command_runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
