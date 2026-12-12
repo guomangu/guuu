@@ -1,0 +1,287 @@
+"""Synthetic regression coverage for media resource caps and safe packaging."""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from test_ingest_media import ingest_media
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+BUILDER_PATH = PROJECT_ROOT / "tools" / "build_public_media_config.py"
+BUILDER_SPEC = importlib.util.spec_from_file_location("build_public_media_config", BUILDER_PATH)
+if BUILDER_SPEC is None or BUILDER_SPEC.loader is None:
+    raise RuntimeError(f"Could not load media config builder at {BUILDER_PATH}")
+media_config = importlib.util.module_from_spec(BUILDER_SPEC)
+BUILDER_SPEC.loader.exec_module(media_config)
+
+
+def default_ingest_limits() -> dict[str, int]:
+    return {key: spec[0] for key, spec in ingest_media.MEDIA_LIMIT_SPECS.items()}
+
+
+class IngestLimitTests(unittest.TestCase):
+    def test_dotenv_media_values_are_allowlisted_and_process_values_override(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".env.synthetic"
+            path.write_text(
+                "MEDIA_FFMPEG_THREADS=1\n"
+                "MEDIA_FFMPEG_TIMEOUT_SECONDS=3600\n"
+                "MEDIA_MAX_INPUT_BYTES=1073741824\n"
+                "MEDIA_MAX_OUTPUT_BYTES=2147483648\n"
+                "S3_SECRET_KEY=private-sentinel-value\n",
+                encoding="utf-8",
+            )
+            limits = ingest_media.load_media_limits(
+                env_file=path,
+                environ={"MEDIA_FFMPEG_THREADS": "2"},
+            )
+
+        self.assertEqual(2, limits["MEDIA_FFMPEG_THREADS"])
+        self.assertEqual(3600, limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
+        self.assertEqual(1073741824, limits["MEDIA_MAX_INPUT_BYTES"])
+        self.assertEqual(2147483648, limits["MEDIA_MAX_OUTPUT_BYTES"])
+        self.assertNotIn("S3_SECRET_KEY", limits)
+        self.assertNotIn("private-sentinel-value", repr(limits))
+
+    def test_media_limit_defaults_and_hard_bounds(self):
+        defaults = ingest_media.load_media_limits(env_file=None, environ={})
+        self.assertEqual(2, defaults["MEDIA_FFMPEG_THREADS"])
+        self.assertEqual(7200, defaults["MEDIA_FFMPEG_TIMEOUT_SECONDS"])
+        self.assertEqual(20 * 1024**3, defaults["MEDIA_MAX_INPUT_BYTES"])
+        self.assertEqual(30 * 1024**3, defaults["MEDIA_MAX_OUTPUT_BYTES"])
+
+        for key, value in (
+            ("MEDIA_FFMPEG_THREADS", "5"),
+            ("MEDIA_FFMPEG_TIMEOUT_SECONDS", "14401"),
+            ("MEDIA_MAX_INPUT_BYTES", str(100 * 1024**3 + 1)),
+            ("MEDIA_MAX_OUTPUT_BYTES", str(120 * 1024**3 + 1)),
+            ("MEDIA_FFMPEG_THREADS", "2; touch /tmp/should-not-run"),
+        ):
+            with self.subTest(key=key, value=value), self.assertRaises(ingest_media.IngestError):
+                ingest_media.load_media_limits(env_file=None, environ={key: value})
+
+    def test_input_size_is_checked_before_probe_or_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "synthetic.mkv"
+            source.write_bytes(b"0123456789")
+            limits = default_ingest_limits()
+            limits["MEDIA_MAX_INPUT_BYTES"] = 9
+            with mock.patch.object(ingest_media, "probe_media") as probe, mock.patch.object(
+                ingest_media, "run_program"
+            ) as run:
+                with self.assertRaisesRegex(ingest_media.IngestError, "MEDIA_MAX_INPUT_BYTES"):
+                    ingest_media.transcode_video(
+                        source,
+                        root / "out.mp4",
+                        ffmpeg="ffmpeg",
+                        ffprobe="ffprobe",
+                        limits=limits,
+                    )
+            probe.assert_not_called()
+            run.assert_not_called()
+
+    def test_encoding_uses_bounded_threads_timeout_and_output_size(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "synthetic.mkv"
+            source.write_bytes(b"synthetic video fixture")
+            destination = root / "out.mp4"
+            limits = default_ingest_limits()
+            limits["MEDIA_FFMPEG_TIMEOUT_SECONDS"] = 90
+            limits["MEDIA_MAX_OUTPUT_BYTES"] = 1024
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                calls.append((argv, kwargs))
+                Path(argv[-1]).write_bytes(b"synthetic-output")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            streams = [
+                {"codec_type": "video", "codec_name": "hevc"},
+                {"codec_type": "audio", "codec_name": "dts"},
+            ]
+            with mock.patch.object(ingest_media, "run_program", side_effect=fake_run):
+                ingest_media.transcode_video(
+                    source,
+                    destination,
+                    ffmpeg="ffmpeg",
+                    ffprobe="ffprobe",
+                    limits=limits,
+                    streams=streams,
+                )
+
+            argv, kwargs = calls[0]
+            self.assertEqual(90, kwargs["timeout"])
+            self.assertEqual("1", argv[argv.index("-filter_threads") + 1])
+            self.assertEqual("2", argv[argv.index("-threads:v") + 1])
+            self.assertIn("-threads:a", argv)
+            self.assertEqual("1024", argv[argv.index("-fs") + 1])
+            self.assertTrue(destination.is_file())
+            self.assertEqual(b"synthetic-output", destination.read_bytes())
+
+    def test_remux_copy_avoids_encoder_thread_overhead(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "synthetic.mkv"
+            source.write_bytes(b"synthetic video fixture")
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                calls.append((argv, kwargs))
+                Path(argv[-1]).write_bytes(b"remuxed")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            streams = [
+                {"codec_type": "video", "codec_name": "h264"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ]
+            with mock.patch.object(ingest_media, "run_program", side_effect=fake_run):
+                ingest_media.transcode_video(
+                    source,
+                    root / "out.mp4",
+                    ffmpeg="ffmpeg",
+                    ffprobe="ffprobe",
+                    limits=default_ingest_limits(),
+                    streams=streams,
+                )
+
+            argv, kwargs = calls[0]
+            self.assertEqual(7200, kwargs["timeout"])
+            self.assertNotIn("-threads:v", argv)
+            self.assertNotIn("-filter_threads", argv)
+            self.assertEqual("32212254720", argv[argv.index("-fs") + 1])
+
+    def test_output_at_the_hard_cap_is_discarded_and_temp_file_removed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "synthetic.mkv"
+            source.write_bytes(b"synthetic video fixture")
+            destination = root / "out.mp4"
+            limits = default_ingest_limits()
+            limits["MEDIA_MAX_OUTPUT_BYTES"] = 16
+
+            def fake_run(argv, **kwargs):
+                Path(argv[-1]).write_bytes(b"x" * 16)
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            with mock.patch.object(ingest_media, "run_program", side_effect=fake_run):
+                with self.assertRaisesRegex(ingest_media.IngestError, "MEDIA_MAX_OUTPUT_BYTES"):
+                    ingest_media.transcode_video(
+                        source,
+                        destination,
+                        ffmpeg="ffmpeg",
+                        ffprobe="ffprobe",
+                        limits=limits,
+                        streams=[{"codec_type": "video", "codec_name": "h264"}],
+                    )
+
+            self.assertFalse(destination.exists())
+            self.assertEqual([source], list(root.iterdir()))
+
+
+class PublicMediaConfigTests(unittest.TestCase):
+    def _dotenv(self, extra: str = "") -> str:
+        return (
+            "MEDIA_CLIP_INPUT_MAX_BYTES=33554432\n"
+            "MEDIA_CLIP_OUTPUT_MAX_BYTES=67108864\n"
+            "MEDIA_UPLOAD_CHUNK_BYTES=5242880\n"
+            "MEDIA_UPLOAD_MAX_FILES=1000\n"
+            "MEDIA_UPLOAD_MAX_BYTES=2199023255552\n"
+            + extra
+        )
+
+    def test_public_allowlist_packages_only_integer_media_caps(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env_path = root / ".env.synthetic"
+            env_path.write_text(self._dotenv("S3_SECRET_KEY=private-sentinel-value\nS3_BUCKET=private-bucket\n"), encoding="utf-8")
+            clip_out = root / "clip" / "media-limits.generated.js"
+            center_out = root / "center" / "media-limits.generated.js"
+
+            public = media_config.load_public_limits(env_path)
+            outputs = media_config.build(env_path, (clip_out, center_out))
+
+            self.assertEqual(2, len(outputs))
+            self.assertEqual(33554432, public["MEDIA_CLIP_INPUT_MAX_BYTES"])
+            expected_props = (
+                "clipInputMaxBytes: 33554432",
+                "clipOutputMaxBytes: 67108864",
+                "uploadChunkBytes: 5242880",
+                "uploadMaxFiles: 1000",
+                "uploadMaxBytes: 2199023255552",
+            )
+            for output in outputs:
+                source = output.read_text(encoding="utf-8")
+                self.assertIn("Object.freeze", source)
+                for prop in expected_props:
+                    self.assertIn(prop, source)
+                self.assertNotIn("private-sentinel-value", source)
+                self.assertNotIn("private-bucket", source)
+                self.assertNotIn("S3_SECRET_KEY", source)
+
+    def test_public_builder_rejects_shell_syntax_duplicates_and_oversized_chunks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".env.synthetic"
+            invalid_contents = (
+                self._dotenv("MEDIA_UPLOAD_CHUNK_BYTES=5242880\n"),
+                self._dotenv().replace("MEDIA_CLIP_INPUT_MAX_BYTES=33554432", "MEDIA_CLIP_INPUT_MAX_BYTES=$(touch /tmp/nope)"),
+                self._dotenv().replace("MEDIA_UPLOAD_CHUNK_BYTES=5242880", "MEDIA_UPLOAD_CHUNK_BYTES=5242881"),
+            )
+            for contents in invalid_contents:
+                with self.subTest(contents=contents[:60]):
+                    path.write_text(contents, encoding="utf-8")
+                    with self.assertRaises(media_config.ConfigError):
+                        media_config.load_public_limits(path)
+
+    def test_checked_in_example_uses_conservative_documented_caps(self):
+        example = PROJECT_ROOT / ".env.example"
+        values = media_config.load_public_limits(example)
+        self.assertEqual(32 * 1024**2, values["MEDIA_CLIP_INPUT_MAX_BYTES"])
+        self.assertEqual(64 * 1024**2, values["MEDIA_CLIP_OUTPUT_MAX_BYTES"])
+        self.assertEqual(5 * 1024**2, values["MEDIA_UPLOAD_CHUNK_BYTES"])
+        self.assertEqual(1000, values["MEDIA_UPLOAD_MAX_FILES"])
+        self.assertEqual(2 * 1024**4, values["MEDIA_UPLOAD_MAX_BYTES"])
+
+
+class ComposeResourceConfigTests(unittest.TestCase):
+    def test_peergos_uses_effective_jvm_and_container_caps(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML is not installed")
+
+        compose_path = PROJECT_ROOT / "docker-compose.yml"
+        compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+        service = compose["services"]["peergos"]
+        environment = service["environment"]
+        sample = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+        sample_values = {
+            key.strip(): value.strip()
+            for line in sample.splitlines()
+            if line.strip() and not line.lstrip().startswith("#") and "=" in line
+            for key, value in [line.split("=", 1)]
+        }
+
+        self.assertEqual('${JAVA_TOOL_OPTIONS:?Set JAVA_TOOL_OPTIONS in .env}', environment["JAVA_TOOL_OPTIONS"])
+        self.assertNotIn("JAVA_OPTS", environment)
+        self.assertEqual('${PEERGOS_MEMORY_LIMIT:?Set PEERGOS_MEMORY_LIMIT in .env}', service["mem_limit"])
+        self.assertEqual('${PEERGOS_CPU_LIMIT:?Set PEERGOS_CPU_LIMIT in .env}', service["cpus"])
+        memory_limit_mib = int(sample_values["PEERGOS_MEMORY_LIMIT"].removesuffix("m"))
+        heap_limit_mib = int(sample_values["JAVA_TOOL_OPTIONS"].split("-Xmx", 1)[1].split("m", 1)[0])
+        cpu_limit = float(sample_values["PEERGOS_CPU_LIMIT"])
+        active_processors = int(sample_values["JAVA_TOOL_OPTIONS"].split("-XX:ActiveProcessorCount=", 1)[1])
+        self.assertLess(heap_limit_mib, memory_limit_mib, "JVM heap leaves headroom for native allocations")
+        self.assertEqual(cpu_limit, active_processors, "JVM sees no more CPUs than the cgroup permits")
+        self.assertEqual(2, int(sample_values["MEDIA_FFMPEG_THREADS"]))
+        self.assertEqual(7200, int(sample_values["MEDIA_FFMPEG_TIMEOUT_SECONDS"]))
+        self.assertEqual(20 * 1024**3, int(sample_values["MEDIA_MAX_INPUT_BYTES"]))
+        self.assertEqual(30 * 1024**3, int(sample_values["MEDIA_MAX_OUTPUT_BYTES"]))
+        self.assertNotIn("JAVA_OPTS=", sample)
+
