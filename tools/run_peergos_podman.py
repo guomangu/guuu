@@ -528,7 +528,10 @@ def _listener_matches_host(listener_address: str, host: str, host_addresses: set
         # An IPv4 wildcard conflicts with any IPv4-specific bind, but not a
         # listener bound only to an IPv6-specific address (for example ::1).
         return isinstance(listener_ip, ipaddress.IPv4Address)
-    return listener_address in host_addresses
+    # Keep validating and retaining the zone while parsing, but ignore it for
+    # collision matching. This can conservatively block the same link-local
+    # address bound on a different interface.
+    return str(listener_ip) in host_addresses
 
 
 def _assert_ports_free(
