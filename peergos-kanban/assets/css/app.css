@@ -101,3 +101,22 @@
   .global-app-menu > summary { min-height: 2.1rem; padding: .3rem .45rem; }
   .global-current { grid-area: current; overflow: visible; font-size: .87rem; text-overflow: clip; white-space: normal; }
 }
+
+.task-description { min-width: 0; }
+.task-description p { margin: 7px 0; }
+.task-description p:first-child { margin-top: 0; }
+.task-description p:last-child { margin-bottom: 0; }
+.task-description .markdown-link { color: var(--accent); overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: .15em; }
+.task-description .markdown-link:focus-visible { outline: 3px solid #7283ff80; outline-offset: 2px; }
+.task-description .markdown-code { padding: .1em .32em; border-radius: .3em; background: var(--soft); color: var(--ink); font: .85em/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+.task-description .markdown-code-block { max-width: 100%; overflow: auto; margin: 8px 0; padding: 10px; border-radius: 8px; background: var(--soft); color: var(--ink); }
+.task-description .markdown-code-block code { white-space: pre; font: .8rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.task-description .markdown-heading { margin: .35em 0; color: var(--ink); line-height: 1.25; }
+.task-description h4.markdown-heading { font-size: .92rem; }
+.task-description h5.markdown-heading { font-size: .88rem; }
+.task-description h6.markdown-heading { font-size: .84rem; }
+.task-description .markdown-list { margin: .4em 0; padding-left: 1.35em; color: var(--muted); font-size: .88rem; }
+.task-description .markdown-list .markdown-list { margin: .2em 0; }
+.task-description .markdown-refusal { color: var(--danger); font-size: .82em; font-weight: 650; }
+.field-help { margin: 6px 0 0; color: var(--muted); font-size: .82rem; line-height: 1.45; }
+.field-help code { padding: .08em .25em; border-radius: .25em; background: var(--soft); color: var(--ink); font: .9em ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
