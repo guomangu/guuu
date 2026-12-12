@@ -132,6 +132,119 @@ class CgroupLimitTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             limited_process.verify_limits(1610612736, cpu_quota_percent)
 
+
+class AdaptiveCpuBudgetMathTests(unittest.TestCase):
+    def test_proc_stat_parser_and_idle_fraction_use_synthetic_counters(self):
+        previous = ingest_media.parse_proc_stat_counters(
+            "cpu 100 0 50 700 150 0 0 0\n"
+            "cpu0 50 0 20 350 80 0 0 0\n"
+        )
+        current = ingest_media.parse_proc_stat_counters(
+            "cpu 200 0 100 1200 200 200 100 0\n"
+            "cpu0 100 0 40 600 100 0 0 0\n"
+        )
+
+        self.assertEqual((1000, 850), previous)
+        self.assertEqual((2000, 1400), current)
+        self.assertAlmostEqual(0.55, ingest_media.cpu_idle_fraction(previous, current))
+
+    def test_cpu_count_and_adaptive_quota_curve_are_bounded(self):
+        with (
+            mock.patch.object(ingest_media.os, "sched_getaffinity", return_value={0, 2, 4}),
+            mock.patch.object(ingest_media.os, "cpu_count", return_value=8),
+        ):
+            self.assertEqual(3, ingest_media.available_cpu_count())
+        with (
+            mock.patch.object(ingest_media.os, "sched_getaffinity", side_effect=OSError("synthetic")),
+            mock.patch.object(ingest_media.os, "cpu_count", return_value=4),
+        ):
+            self.assertEqual(4, ingest_media.available_cpu_count())
+
+        cases = (
+            (0.0, 4, 50, 0),
+            (0.1, 4, 50, 20),
+            (0.25, 4, 50, 50),
+            (1.0, 8, 40, 40),
+            (0.333, 3, 50, 49),
+        )
+        for idle_fraction, cpu_count, hard_cap, expected in cases:
+            with self.subTest(idle_fraction=idle_fraction, cpu_count=cpu_count, hard_cap=hard_cap):
+                self.assertEqual(
+                    expected,
+                    ingest_media.compute_cpu_quota_percent(idle_fraction, cpu_count, hard_cap_percent=hard_cap),
+                )
+
+    def test_quota_sample_cadence_enforces_five_second_minimum(self):
+        self.assertTrue(ingest_media.cpu_quota_sample_due(10.0, None, interval=5))
+        self.assertFalse(ingest_media.cpu_quota_sample_due(14.999, 10.0, interval=5))
+        self.assertTrue(ingest_media.cpu_quota_sample_due(15.0, 10.0, interval=5))
+
+    def test_fake_quota_transitions_reduce_freeze_recover_and_cap_at_fifty(self):
+        events = []
+
+        def quota_setter(unit, percent):
+            events.append(("quota", unit, percent))
+
+        def freezer(unit, frozen):
+            events.append(("freeze" if frozen else "thaw", unit))
+
+        def limits_verifier(unit, memory_limit_bytes, percent):
+            events.append(("verify_limits", unit, memory_limit_bytes, percent))
+
+        def state_verifier(unit, expected_frozen):
+            events.append(("verify_state", unit, expected_frozen))
+
+        applied, frozen = 50, False
+        for idle_fraction, desired_quota, expected_applied, expected_frozen in (
+            (0.1, 20, 20, False),
+            (0.0, 0, 1, True),
+            (0.8, 50, 50, False),
+        ):
+            desired = ingest_media.compute_cpu_quota_percent(idle_fraction, 4)
+            self.assertEqual(desired_quota, desired)
+            applied, frozen = ingest_media.apply_adaptive_cpu_budget(
+                "synthetic.scope",
+                256 * 1024**2,
+                desired,
+                applied,
+                frozen,
+                quota_setter=quota_setter,
+                freezer=freezer,
+                limits_verifier=limits_verifier,
+                state_verifier=state_verifier,
+            )
+            self.assertEqual((expected_applied, expected_frozen), (applied, frozen))
+
+        self.assertEqual([20, 1, 50], [event[2] for event in events if event[0] == "quota"])
+        self.assertEqual([("freeze", "synthetic.scope"), ("thaw", "synthetic.scope")], [
+            event for event in events if event[0] in {"freeze", "thaw"}
+        ])
+        self.assertTrue(all(event[0] != "quota" or event[2] <= 50 for event in events))
+        self.assertTrue(any(event == ("verify_state", "synthetic.scope", True) for event in events))
+        self.assertTrue(any(event == ("verify_state", "synthetic.scope", False) for event in events))
+        self.assertIn(("verify_limits", "synthetic.scope", 256 * 1024**2, 1), events)
+
+    def test_fake_quota_verification_failure_fails_closed(self):
+        events = []
+
+        def fail_quota_setter(unit, percent):
+            events.append((unit, percent))
+            raise OSError("synthetic quota setter failure")
+
+        with self.assertRaises(ingest_media.IngestError):
+            ingest_media.apply_adaptive_cpu_budget(
+                "synthetic.scope",
+                256 * 1024**2,
+                20,
+                50,
+                False,
+                quota_setter=fail_quota_setter,
+                freezer=lambda *_args: self.fail("must not thaw or freeze after setter failure"),
+                limits_verifier=lambda *_args: None,
+                state_verifier=lambda *_args: None,
+            )
+        self.assertEqual([("synthetic.scope", 20)], events)
+
     def test_actual_child_cgroup_limits_and_synthetic_ffmpeg_rss(self):
         require_systemd_user_manager(self)
         if not shutil.which("ffmpeg"):

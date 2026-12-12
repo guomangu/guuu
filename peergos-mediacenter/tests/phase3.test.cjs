@@ -477,6 +477,87 @@ test('upload duty cycle pauses between acknowledged chunks by the computed idle 
   assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
 });
 
+test('a late wake recalculates the remaining idle time toward the reduced duty target in the same block', async () => {
+  let monotonicNow = 0;
+  let injectSlowWake = true;
+  const sleeps = [];
+  const stateSnapshots = [];
+  const { queue } = makeSyntheticUploadQueue({
+    limits: { uploadDutyCyclePercent: 50 },
+    options: {
+      chunkSize: 1,
+      now: () => monotonicNow,
+      onChange: (_items, state) => stateSnapshots.push(state),
+      sleep: async (requestedMs) => {
+        sleeps.push(requestedMs);
+        monotonicNow += requestedMs + (injectSlowWake ? 60 : 0);
+        injectSlowWake = false;
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 50;
+      return { ok: true, status: 201 };
+    },
+  });
+
+  queue.enqueue([syntheticVideoFile(1)]);
+  await queue.start(syntheticWritableGrant);
+
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 25);
+  const reducedState = stateSnapshots.find((state) => state.lastDutyCycleAdjustmentPercent === -25);
+  assert.ok(reducedState);
+  assert.equal(reducedState.lastEventLoopLagMs, 60);
+  assert.equal(sleeps.reduce((total, durationMs) => total + durationMs, 0), 90,
+    'after 85 ms of rest, the new 150 ms target leaves 65 ms to sleep');
+  assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
+});
+
+test('event loop lag halves upload duty and twenty responsive wakes recover five points under the cap', async () => {
+  let monotonicNow = 0;
+  let queue;
+  let injectSlowWake = true;
+  let responsiveWakes = 0;
+  const { queue: createdQueue } = makeSyntheticUploadQueue({
+    limits: { uploadDutyCyclePercent: 50 },
+    options: {
+      chunkSize: 1,
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        monotonicNow += requestedMs + (injectSlowWake ? 100 : 0);
+        if (injectSlowWake) {
+          injectSlowWake = false;
+          void queue.pause();
+        } else {
+          responsiveWakes += 1;
+          if (responsiveWakes === 20) void queue.pause();
+        }
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 50;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(64)]);
+
+  await queue.start(syntheticWritableGrant);
+  const throttled = queue.getState();
+  assert.equal(throttled.effectiveUploadDutyCyclePercent, 25);
+  assert.equal(throttled.lastEventLoopLagMs, 100);
+  assert.equal(throttled.lastDutyCycleAdjustmentPercent, -25);
+  assert.equal(queue.getItems()[0].offset, 1, 'the slow wake must preserve only the acknowledged block');
+
+  await queue.start(syntheticWritableGrant);
+  const recovered = queue.getState();
+  assert.equal(responsiveWakes, 20);
+  assert.equal(recovered.effectiveUploadDutyCyclePercent, 30);
+  assert.equal(recovered.lastDutyCycleAdjustmentPercent, 5);
+  assert.ok(recovered.effectiveUploadDutyCyclePercent <= recovered.uploadDutyCyclePercent);
+  assert.equal(queue.getItems()[0].status, 'paused');
+  assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
+});
+
 test('upload chunks stay sequential and clamp configured chunk size to one MiB', async () => {
   let activeRequests = 0;
   let maximumActiveRequests = 0;
