@@ -237,10 +237,11 @@ temporaire, sans modifier la source.
 Clip Studio et la file d’import du Media Center sont des applications statiques
 isolées dans Peergos et ne doivent jamais télécharger ni lire `.env`. Leurs
 seules valeurs publiques autorisées sont `MEDIA_CLIP_INPUT_MAX_BYTES`,
-`MEDIA_CLIP_OUTPUT_MAX_BYTES`, `MEDIA_UPLOAD_CHUNK_BYTES`,
-`MEDIA_UPLOAD_MAX_FILES` et `MEDIA_UPLOAD_MAX_BYTES`. Avant d’envoyer ou
-d’installer les dossiers d’applications après une modification de ces valeurs,
-générer `media-limits.generated.js` à partir de cette liste blanche :
+`MEDIA_CLIP_OUTPUT_MAX_BYTES`, `MEDIA_CLIP_TIMEOUT_SECONDS`,
+`MEDIA_UPLOAD_CHUNK_BYTES`, `MEDIA_UPLOAD_MAX_FILES` et
+`MEDIA_UPLOAD_MAX_BYTES`. Avant de créer le paquet destiné à Peergos après une
+modification de ces valeurs, générer `media-limits.generated.js` à partir de
+cette liste blanche :
 
 ```sh
 python3 tools/build_public_media_config.py
@@ -249,10 +250,30 @@ python3 tools/build_public_media_config.py
 Le générateur accepte uniquement des entiers validés, écrit un petit objet
 `window.PEERGOS_MEDIA_LIMITS` dans les dossiers Clip Studio et Media Center,
 et ne copie aucune autre valeur de `.env`. Les deux fichiers générés sont
-ignorés par Git; exécuter le générateur après chaque checkout propre et avant
-le packaging des applications. Les valeurs codées par défaut côté interface
-restent prudentes si le fichier généré manque ou contient une configuration
-invalide; elles ne constituent pas une lecture dynamique de `.env`.
+ignorés par Git. Ils ne sont pas requis pour tester le contrat statique P3 ni
+pour lancer l'application en développement : le test vérifie que le HTML
+référence le chemin public attendu, mais ne confond pas cette référence avec
+un fichier source. Les valeurs codées par défaut côté interface restent
+prudentes si le fichier généré manque ou contient une configuration invalide;
+elles ne constituent pas une lecture dynamique de `.env`.
+
+Les suites reproductibles ne dépendent ni d'un `.env` local ni d'un artefact
+ignoré. Depuis la racine du dépôt, le test P3 peut être lancé sur un checkout
+propre :
+
+```sh
+node --test peergos-mediacenter/tests/phase3.test.cjs
+python3 -m unittest discover -s tests/phase5 -p 'test_public_media_config.py' -v
+```
+
+Le test du générateur lui passe explicitement `.env.example` et deux destinations
+dans un répertoire temporaire; il contrôle les valeurs publiques numériques,
+la stabilité de la sortie et l'absence de valeurs non allowlistées. Il ne lit
+jamais `.env` et ne crée rien dans les assets des applications. Le test P3 garde
+la vérification des références HTML locales et autorise uniquement la référence
+au chemin généré prévu sans exiger que le fichier soit présent. Le générateur
+réel reste à exécuter avant le packaging si les limites publiques locales ont
+été changées.
 
 Les serveurs preview sont des processus indépendants de Compose et lisent les
 valeurs preview du même `.env` sans exécuter son contenu. Depuis la racine :
