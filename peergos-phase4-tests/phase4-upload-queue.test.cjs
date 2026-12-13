@@ -14,7 +14,7 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
-function loadQueueWindow(mediaLimits = {}, navigator = undefined) {
+function loadQueueWindow(mediaLimits = {}, navigator = { deviceMemory: 8, hardwareConcurrency: 8 }) {
   const source = fs.readFileSync(queuePath, 'utf8');
   const window = { PEERGOS_MEDIA_LIMITS: mediaLimits };
   if (navigator !== undefined) window.navigator = navigator;
