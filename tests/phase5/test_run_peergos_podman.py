@@ -870,6 +870,129 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         self.assertNotIn(self.access_sentinel, repr(calls) + stdout.getvalue() + stderr.getvalue())
         self.assertNotIn(self.secret_sentinel, repr(calls) + stdout.getvalue() + stderr.getvalue())
 
+    def test_severe_swap_budget_fits_256_mib_minimum_and_verifies_limited_runtime(self):
+        runner = load_runner()
+        budget_module = load_resource_budget()
+        available_memory = 1845 * 1024**2
+        memory_limit = 276 * 1024**2
+        self.write_env({
+            "PEERGOS_MEMORY_LIMIT": "1536m",
+            "PEERGOS_RESOURCE_MEMORY_MIN": "256m",
+        })
+        config_path = self.make_config()
+        container_id = SYNTHETIC_CONTAINER_ID
+        cgroup_output = f"{memory_limit}\n{memory_limit}\n0\n30000 100000\n"
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            if args[:3] == ["podman", "run", "--rm"]:
+                return self.completed(stdout=cgroup_output)
+            if args[:3] == ["podman", "run", "--detach"]:
+                return self.completed(stdout=container_id + "\n")
+            if args[:3] == ["podman", "exec", container_id]:
+                return self.completed(stdout=cgroup_output)
+            self.fail(f"unexpected mocked command in severe-pressure path: {args!r}")
+
+        pressure = budget_module.compute_swap_pressure_share(30, 1025)
+        self.assertEqual("severe", pressure.severity)
+        self.assertEqual(15, pressure.share_percent)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock_adaptive_host_metrics(runner, mem_available_bytes=available_memory) as (_budget, controller),
+            mock.patch.object(
+                controller, "effective_resource_envelope", return_value=(available_memory, 2.0),
+            ),
+            mock.patch.object(runner, "check_resource_gate", return_value=pressure),
+            mock.patch.object(runner, "_assert_ports_free"),
+            mock.patch.object(runner, "ensure_config", return_value=config_path),
+            mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(
+                ["--env-file", str(self.env_file)],
+                command_runner=fake_command,
+                sleeper=lambda _seconds: None,
+            )
+
+        self.assertEqual(0, result, stderr.getvalue())
+        self.assertIn("Host swap pressure is severe", stderr.getvalue())
+        image_probe = next(call for call in calls if call[:3] == ["podman", "run", "--rm"])
+        runtime = next(call for call in calls if call[:3] == ["podman", "run", "--detach"])
+        cgroup_readback = next(call for call in calls if call[:3] == ["podman", "exec", container_id])
+        for command in (image_probe, runtime):
+            self.assertEqual(f"{memory_limit}b", command[command.index("--memory") + 1])
+            self.assertLessEqual(runner.parse_size(command[command.index("--memory") + 1]), 276 * 1024**2)
+            self.assertEqual("0.300", command[command.index("--cpus") + 1])
+            command_pairs = [command[index:index + 2] for index in range(len(command) - 1)]
+            self.assertIn(["--cgroup-conf", f"memory.high={memory_limit}"], command_pairs)
+            self.assertIn(["--cgroup-conf", "memory.swap.max=0"], command_pairs)
+        self.assertIn("/sys/fs/cgroup/memory.max", cgroup_readback)
+        self.assertIn("/sys/fs/cgroup/memory.high", cgroup_readback)
+        self.assertIn("/sys/fs/cgroup/memory.swap.max", cgroup_readback)
+        self.assertIn("/sys/fs/cgroup/cpu.max", cgroup_readback)
+
+        java_setting = next(value for value in runtime if value.startswith("JAVA_TOOL_OPTIONS="))
+        java_options = java_setting.split("=", 1)[1].split()
+        xms = runner.parse_size(next(option[4:] for option in java_options if option.startswith("-Xms")))
+        xmx = runner.parse_size(next(option[4:] for option in java_options if option.startswith("-Xmx")))
+        self.assertEqual(64 * 1024**2, xms)
+        self.assertLessEqual(xms, xmx)
+        self.assertLessEqual(xmx, 138 * 1024**2)
+        self.assertIn("-XX:ActiveProcessorCount=1", java_options)
+        self.assertNotIn(self.access_sentinel, repr(calls) + stdout.getvalue() + stderr.getvalue())
+        self.assertNotIn(self.secret_sentinel, repr(calls) + stdout.getvalue() + stderr.getvalue())
+
+    def test_severe_swap_budget_below_256_mib_minimum_fails_before_image_probe(self):
+        runner = load_runner()
+        budget_module = load_resource_budget()
+        available_memory = 1700 * 1024**2
+        pressure = budget_module.compute_swap_pressure_share(30, 1025)
+        self.assertEqual(15, pressure.share_percent)
+        self.write_env({
+            "PEERGOS_MEMORY_LIMIT": "1536m",
+            "PEERGOS_RESOURCE_MEMORY_MIN": "256m",
+        })
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            self.fail(f"sub-minimum adaptive RAM must fail before image/runtime start: {args!r}")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock_adaptive_host_metrics(runner, mem_available_bytes=available_memory) as (_budget, controller),
+            mock.patch.object(
+                controller, "effective_resource_envelope", return_value=(available_memory, 2.0),
+            ),
+            mock.patch.object(runner, "check_resource_gate", return_value=pressure),
+            mock.patch.object(runner, "_assert_ports_free"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(["--env-file", str(self.env_file)], command_runner=fake_command)
+
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertEqual(2, result)
+        self.assertIn("Adaptive Peergos RAM budget at 15% is 255 MiB", stderr.getvalue())
+        self.assertIn("PEERGOS_RESOURCE_MEMORY_MIN (256 MiB)", stderr.getvalue())
+        self.assertNotIn("Traceback", output)
+        self.assertNotIn(self.access_sentinel, output)
+        self.assertNotIn(self.secret_sentinel, output)
+        self.assertFalse(any(call[:3] == ["podman", "run", "--rm"] for call in calls))
+        self.assertFalse(any(call[:3] == ["podman", "run", "--detach"] for call in calls))
+
     def _assert_resource_error_returns_concise_failure(self, error_source):
         runner = load_runner()
         calls = []
