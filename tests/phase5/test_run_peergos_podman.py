@@ -682,6 +682,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         result = runner.verify_cgroup_limits(
             SYNTHETIC_CONTAINER_ID,
             1536 * 1024**2,
+            1536 * 1024**2,
             2.0,
             command_runner=command,
         )
@@ -708,6 +709,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 runner.verify_cgroup_limits(
                     SYNTHETIC_CONTAINER_ID,
                     1536 * 1024**2,
+                    1536 * 1024**2,
                     2.0,
                     command_runner=mock.Mock(return_value=self.completed(stdout=response)),
                 )
@@ -715,6 +717,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         with self.assertRaises(runner.RunnerError):
             runner.verify_cgroup_limits(
                 SYNTHETIC_CONTAINER_ID,
+                1536 * 1024**2,
                 1536 * 1024**2,
                 2.0,
                 command_runner=mock.Mock(return_value=self.completed(returncode=1)),
@@ -874,14 +877,15 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         runner = load_runner()
         budget_module = load_resource_budget()
         available_memory = 1845 * 1024**2
-        memory_limit = 276 * 1024**2
+        memory_limit = 553 * 1024**2
+        memory_high = 276 * 1024**2
         self.write_env({
             "PEERGOS_MEMORY_LIMIT": "1536m",
             "PEERGOS_RESOURCE_MEMORY_MIN": "256m",
         })
         config_path = self.make_config()
         container_id = SYNTHETIC_CONTAINER_ID
-        cgroup_output = f"{memory_limit}\n{memory_limit}\n0\n30000 100000\n"
+        cgroup_output = f"{memory_limit}\n{memory_high}\n0\n30000 100000\n"
         calls = []
 
         def fake_command(args, **kwargs):
@@ -901,6 +905,10 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         pressure = budget_module.compute_swap_pressure_share(30, 1025)
         self.assertEqual("severe", pressure.severity)
         self.assertEqual(15, pressure.share_percent)
+        expected_hard = (available_memory * 30 // 100 // (1024**2)) * (1024**2)
+        expected_high = (available_memory * pressure.share_percent // 100 // (1024**2)) * (1024**2)
+        self.assertEqual(expected_hard, memory_limit)
+        self.assertEqual(expected_high, memory_high)
         stdout = io.StringIO()
         stderr = io.StringIO()
         with (
@@ -928,31 +936,126 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         cgroup_readback = next(call for call in calls if call[:3] == ["podman", "exec", container_id])
         for command in (image_probe, runtime):
             self.assertEqual(f"{memory_limit}b", command[command.index("--memory") + 1])
-            self.assertLessEqual(runner.parse_size(command[command.index("--memory") + 1]), 276 * 1024**2)
+            self.assertEqual(memory_limit, runner.parse_size(command[command.index("--memory") + 1]))
+            self.assertLessEqual(memory_limit, 553 * 1024**2)
             self.assertEqual("0.300", command[command.index("--cpus") + 1])
             command_pairs = [command[index:index + 2] for index in range(len(command) - 1)]
-            self.assertIn(["--cgroup-conf", f"memory.high={memory_limit}"], command_pairs)
+            self.assertIn(["--cgroup-conf", f"memory.high={memory_high}"], command_pairs)
             self.assertIn(["--cgroup-conf", "memory.swap.max=0"], command_pairs)
         self.assertIn("/sys/fs/cgroup/memory.max", cgroup_readback)
         self.assertIn("/sys/fs/cgroup/memory.high", cgroup_readback)
         self.assertIn("/sys/fs/cgroup/memory.swap.max", cgroup_readback)
         self.assertIn("/sys/fs/cgroup/cpu.max", cgroup_readback)
+        self.assertEqual(
+            [str(memory_limit), str(memory_high), "0", "30000 100000"],
+            cgroup_output.strip().splitlines(),
+        )
 
         java_setting = next(value for value in runtime if value.startswith("JAVA_TOOL_OPTIONS="))
         java_options = java_setting.split("=", 1)[1].split()
         xms = runner.parse_size(next(option[4:] for option in java_options if option.startswith("-Xms")))
         xmx = runner.parse_size(next(option[4:] for option in java_options if option.startswith("-Xmx")))
-        self.assertEqual(32 * 1024**2, xms)
+        self.assertEqual(69 * 1024**2, xms)
         self.assertLessEqual(xms, xmx)
-        self.assertLessEqual(xmx, 138 * 1024**2)
+        self.assertEqual(276 * 1024**2, xmx)
+        self.assertLessEqual(xmx, memory_limit // 2)
         self.assertIn("-XX:ActiveProcessorCount=1", java_options)
         self.assertNotIn(self.access_sentinel, repr(calls) + stdout.getvalue() + stderr.getvalue())
         self.assertNotIn(self.secret_sentinel, repr(calls) + stdout.getvalue() + stderr.getvalue())
 
-    def test_severe_swap_budget_below_256_mib_minimum_fails_before_image_probe(self):
+    def test_initial_and_runtime_memory_high_below_256_are_allowed_and_reported(self):
         runner = load_runner()
         budget_module = load_resource_budget()
-        available_memory = 1700 * 1024**2
+        controller = load_resource_controller()
+        available_memory = 1000 * 1024**2
+        hard_limit = 300 * 1024**2
+        soft_limit = 150 * 1024**2
+        budget = budget_module.compute_startup_budget(
+            mem_available_bytes=available_memory,
+            idle_fraction=0.5,
+            available_cpus=2,
+            configured_memory_cap_bytes=1536 * 1024**2,
+            configured_cpu_cap_cpus=2,
+            minimum_memory_bytes=256 * 1024**2,
+            minimum_cpu_cap_cpus=0.01,
+            share_percent=30,
+            cpu_share_percent=30,
+            memory_high_share_percent=15,
+        )
+        self.assertEqual(hard_limit, budget.memory_limit_bytes)
+        self.assertGreaterEqual(budget.memory_limit_bytes, 256 * 1024**2)
+        self.assertEqual(soft_limit, budget.memory_high_bytes)
+        self.assertLess(budget.memory_high_bytes, 256 * 1024**2)
+
+        cgroup_output = f"{hard_limit}\n{soft_limit}\n0\n30000 100000\n"
+        calls = []
+
+        def fake_readback(args, **kwargs):
+            calls.append(list(args))
+            return self.completed(stdout=cgroup_output)
+
+        image = "registry.invalid/peergos:synthetic-tag"
+        self.assertTrue(runner.verify_image_cgroup_limits(
+            image,
+            f"{hard_limit}b",
+            "0.300",
+            hard_limit,
+            soft_limit,
+            0.3,
+            command_runner=fake_readback,
+        ))
+        self.assertTrue(runner.verify_cgroup_limits(
+            SYNTHETIC_CONTAINER_ID,
+            hard_limit,
+            soft_limit,
+            0.3,
+            command_runner=fake_readback,
+        ))
+        image_probe, runtime_readback = calls
+        image_pairs = [image_probe[index:index + 2] for index in range(len(image_probe) - 1)]
+        self.assertIn(["--memory", f"{hard_limit}b"], image_pairs)
+        self.assertIn(["--cgroup-conf", f"memory.high={soft_limit}"], image_pairs)
+        self.assertIn(["--cgroup-conf", "memory.swap.max=0"], image_pairs)
+        self.assertEqual(
+            ["podman", "exec", SYNTHETIC_CONTAINER_ID, "cat"],
+            runtime_readback[:4],
+        )
+        self.assertIn("/sys/fs/cgroup/memory.max", runtime_readback)
+        self.assertIn("/sys/fs/cgroup/memory.high", runtime_readback)
+        self.assertIn("/sys/fs/cgroup/memory.swap.max", runtime_readback)
+        self.assertIn("/sys/fs/cgroup/cpu.max", runtime_readback)
+
+        sample = controller.CgroupSample(
+            memory_max_bytes=hard_limit,
+            memory_current_bytes=100 * 1024**2,
+            memory_high_bytes=soft_limit,
+            memory_swap_max_bytes=0,
+            cpu_limit_cpus=0.3,
+        )
+
+        def no_controller_command(*_args, **_kwargs):
+            self.fail("matching synthetic limits must not trigger a Podman update")
+
+        runtime_targets = controller.control_iteration(
+            SYNTHETIC_CONTAINER_ID,
+            mem_available_bytes=500 * 1024**2,
+            idle_fraction=0.5,
+            effective_cpus=2,
+            sample=sample,
+            memory_hard_limit_bytes=hard_limit,
+            cpu_hard_limit_cpus=0.3,
+            share_percent=30,
+            command_runner=no_controller_command,
+        )
+        self.assertEqual(150 * 1024**2, runtime_targets.memory_high_bytes)
+        self.assertTrue(runtime_targets.memory_high_below_startup_minimum)
+        self.assertFalse(runtime_targets.memory_high_below_current)
+
+    def test_hard_memory_budget_below_256_mib_minimum_fails_before_image_probe(self):
+        runner = load_runner()
+        budget_module = load_resource_budget()
+        initial_memory = 900 * 1024**2
+        available_memory = 850 * 1024**2
         pressure = budget_module.compute_swap_pressure_share(30, 1025)
         self.assertEqual(15, pressure.share_percent)
         self.write_env({
@@ -972,9 +1075,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with (
-            mock_adaptive_host_metrics(runner, mem_available_bytes=available_memory) as (_budget, controller),
+            mock_adaptive_host_metrics(runner, mem_available_bytes=initial_memory) as (_budget, controller),
             mock.patch.object(
-                controller, "effective_resource_envelope", return_value=(available_memory, 2.0),
+                controller,
+                "effective_resource_envelope",
+                side_effect=((initial_memory, 2.0), (available_memory, 2.0)),
             ),
             mock.patch.object(runner, "check_resource_gate", return_value=pressure),
             mock.patch.object(runner, "_assert_ports_free"),
@@ -985,7 +1090,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
 
         output = stdout.getvalue() + stderr.getvalue()
         self.assertEqual(2, result)
-        self.assertIn("Adaptive Peergos RAM budget at 15% is 255 MiB", stderr.getvalue())
+        self.assertIn("Computed Peergos hard memory.max at 30% is 255 MiB", stderr.getvalue())
         self.assertIn("PEERGOS_RESOURCE_MEMORY_MIN (256 MiB)", stderr.getvalue())
         self.assertNotIn("Traceback", output)
         self.assertNotIn(self.access_sentinel, output)
@@ -1303,7 +1408,7 @@ class PeergosAdaptiveResourceBudgetTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(
             budget_module.ResourceBudgetError,
-            r"RAM budget at .* is .* MiB, below PEERGOS_RESOURCE_MEMORY_MIN",
+            r"hard memory\.max at .* is .* MiB, below PEERGOS_RESOURCE_MEMORY_MIN",
         ):
             budget_module.compute_startup_budget(**case)
 
