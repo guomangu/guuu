@@ -493,9 +493,24 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function focusViewStart(view) {
+    const selector = view === 'library'
+      ? '#library-title'
+      : view === 'details'
+        ? '#detail-title'
+        : view === 'player'
+          ? '#player-title'
+          : state.searchQuery.trim()
+            ? '#search-input'
+            : '#hero-title';
+    const target = $(selector);
+    if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+  }
+
   function returnFromDetails() {
     const returnView = ['home', 'library'].includes(state.detailReturnView) ? state.detailReturnView : 'home';
     setView(returnView);
+    focusViewStart(returnView);
   }
 
   function openLibrary(category) {
@@ -514,6 +529,7 @@
     $('#library-empty').textContent = names[category]?.[3] || names.movie[3];
     renderLibrary();
     setView('library');
+    focusViewStart('library');
   }
 
   function getLibraryItems() {
@@ -614,6 +630,7 @@
     $('#episode-list').hidden = type !== 'series';
     renderEpisodes(item);
     setView('details');
+    focusViewStart('details');
   }
 
   function seriesKey(item) {
@@ -1184,6 +1201,7 @@
     clearInterval(state.progressTimer);
     state.progressTimer = window.setInterval(() => persistProgress(item, player), 15000);
     setView('player');
+    focusViewStart('player');
     player.src = url;
   }
 
@@ -2005,7 +2023,7 @@
   function bindEvents() {
     $$('.nav-link').forEach((button) => button.addEventListener('click', () => {
       const view = button.dataset.view;
-      if (view === 'home') { setView('home'); return; }
+      if (view === 'home') { setView('home'); focusViewStart('home'); return; }
       openLibrary(view);
     }));
     $$('[data-view]').filter((button) => !button.classList.contains('nav-link')).forEach((button) => button.addEventListener('click', () => openLibrary(button.dataset.view)));
@@ -2105,9 +2123,16 @@
       state.seasonBySeries.set(seriesKey(item), selectedKey);
       renderSelectedSeasonEpisodes(item, selectedKey);
     });
-    $('#detail-close').addEventListener('click', () => setView('home'));
+    $('#detail-close').addEventListener('click', () => {
+      setView('home');
+      focusViewStart('home');
+    });
     $('#detail-back').addEventListener('click', returnFromDetails);
-    $('#player-back').addEventListener('click', () => setView(state.playerReturnView || 'home'));
+    $('#player-back').addEventListener('click', () => {
+      const returnView = state.playerReturnView || 'home';
+      setView(returnView);
+      focusViewStart(returnView);
+    });
     $('#fuse-mount-form').addEventListener('submit', saveFuseMountRoot);
     $('#fuse-mount-root').addEventListener('input', handleFuseMountInput);
     $('#copy-fuse-path').addEventListener('click', copyFusePath);
