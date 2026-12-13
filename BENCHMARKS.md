@@ -1155,3 +1155,92 @@ Peergos authentifiée ni possession d'un grant réel.
 Le score est **I=5, A=10, E=1, S=(I×A)/E=50**. Cette actualisation
 améliore la traçabilité et la précision des preuves sans changement produit,
 dépendance ou nouvelle validation runtime.
+
+## Cycle 48 — Récupération sûre de la file média après rechargement
+
+### Audit, comparaison et choix
+
+Avant ce cycle, `upload-queue.js` conservait les objets `File`, les offsets et
+les entrées uniquement en mémoire. Un rechargement effaçait donc l'inventaire
+et ne permettait pas de savoir si une requête PUT/PATCH interrompue avait été
+confirmée. Le choix est un manifeste de métadonnées limité à l'onglet : les
+octets média et les handles de fichiers ne sont jamais persistés; la personne
+doit réautoriser la destination et sélectionner à nouveau le dossier source.
+Le chargement du manifeste ne déclenche aucune requête de récupération ni
+écriture Peergos (les appels habituels d'initialisation/actualisation des
+grants restent inchangés). Les données corrompues, sources ambiguës et erreurs
+de stockage sont traitées fail-closed. Le parcours de validation a toutefois
+révélé une lacune distincte dans la persistance de l'empreinte de destination,
+décrite ci-dessous; la sûreté après plusieurs reloads n'est donc pas encore
+établie.
+
+| Source de comparaison | Licence / contrat | Décision |
+|---|---|---|
+| [MDN — `sessionStorage`](https://developer.mozilla.org/en-US/docs/Web/API/Window/sessionStorage) | Documentation MDN; stockage isolé à la page d'onglet, conservé au rechargement/restauration et supprimé à la fermeture de l'onglet. | Persister seulement les métadonnées de la file pour le même onglet; annoncer qu'une fermeture de l'onglet termine la possibilité de reprise. |
+| [MDN — `FileSystemFileHandle`](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemFileHandle) | Documentation MDN sur les permissions; l'accès à un handle peut nécessiter un nouveau consentement après rechargement. | Ne pas persister de handles en supposant qu'ils restent autorisés; exiger une sélection explicite et comparer les chemins relatifs, tailles, dates de modification et types disponibles. |
+| [Documentation officielle Peergos — Custom Apps](https://book.peergos.org/features/apps.html) | Contrat d'API Peergos; PUT crée/remplace, PATCH ajoute par plage, les chemins intermédiaires manquants sont créés. | Avant toute reprise, vérifier le probe Range et lister les parents de façon fraîche. Un parent listé avec segment absent autorise le chemin imbriqué selon le contrat; un ancêtre annoncé mais illisible, ou un ancêtre fichier, est ambigu et bloque l'écriture. |
+| [RFC 9559 §27.18.1](https://www.rfc-editor.org/rfc/rfc9559.html#section-27.18.1), [IANA Media Types](https://www.iana.org/assignments/media-types) | Enregistrement du type MIME moderne `video/matroska`; l'alias historique `video/x-matroska` est conservé. | Accepter `.mkv` avec le type moderne observé dans le navigateur, garder les alias connus; le fallback `application/octet-stream` demeure inchangé. Aucun code externe n'est repris. |
+
+La solution borne le manifeste à **1 000 entrées et 2 Mio**. Le stockage est
+versionné et publié par un pointeur de génération; les progrès sont écrits par
+élément afin que chaque bloc ne resérialise pas toute la file. Le grant brut
+n'est pas enregistré; seule une empreinte est conservée. L'état `lastAttempt`
+requiert un probe avant un nouvel envoi même si l'offset est nul : un crash
+après un premier PUT peut laisser une ressource distante sans progrès local.
+Les états terminaux `done`, `duplicate` et `rejected` n'empêchent pas les
+autres éléments de la file de démarrer. Aucune reprise après fermeture de
+l'onglet n'est promise.
+
+Le contrôle BrowserOS a détecté qu'un checkpoint après restauration pouvait
+perdre l'empreinte attendue d'une file simplement `queued` (offset nul, sans
+`lastAttempt`). Le correctif intégré conserve désormais cette empreinte
+jusqu'à la revalidation du grant; il ne change pas l'autorisation, refuse une
+empreinte différente et garde le démarrage bloqué avant revalidation. Deux
+régressions couvrent la file sans tentative et la tentative PUT incertaine,
+avec second restore, refus du grant différent et aucune requête réseau.
+
+Le score est **I=8, A=10, E=6, S=(I×A)/E=13,3**. Le gain est la récupération
+de l'inventaire après rechargement, tout en gardant source et destination sous
+confirmation explicite; l'effort couvre stockage atomique borné, reprise
+Range, chemins imbriqués et états UI.
+
+### Mesure du coût d'écriture
+
+Dans BrowserOS Neo, le vrai `saveItem` a été mesuré sur des fixtures de
+métadonnées synthétiques, dans l'onglet local du Media Center. Après cinq
+échauffements, 30 écritures par taille ont été mesurées avec `performance.now`;
+les valeurs inférieures à la résolution de l'horloge s'affichent comme 0 ms.
+
+| File synthétique | Octets de stockage | p50 | p95 | Maximum |
+|---:|---:|---:|---:|---:|
+| 100 éléments | 47 290 | < résolution (0 ms) | 0,2 ms | 0,2 ms |
+| 1 000 éléments | 466 484 | < résolution (0 ms) | 0,1 ms | 0,7 ms |
+
+Le contrôle historique `save()` complet pour 1 000 éléments/502 Ko mesurait
+p50/p95/max **4,9/8,3/10,9 ms**; près du plafond, à 1,76 Mo,
+**13,5/14,6/19,3 ms**. Ces mesures concernent uniquement la sérialisation de
+métadonnées dans un navigateur local : elles ne garantissent pas la réactivité
+sur chaque appareil et ne mesurent aucun transfert réseau ou média.
+
+### Validation
+
+Après le correctif d'empreinte, la suite ciblée file+récupération passe
+**52/52** (35 tests de premier niveau, sous-tests compris). `node --check` sur
+`upload-queue.js`, `app.js`, `upload-session-store.js` et le test de
+récupération passent; `git diff --check 81390aa..HEAD` passe également. Après
+le dernier merge, store, navigation et Media Center P3 passent respectivement
+**11/11**, **4/4** et **43/43**. Les commandes exactes, commits intégrés et
+limites sont consignés dans [`QA_CYCLE48.md`](QA_CYCLE48.md).
+
+La revue BrowserOS utilise un seul onglet sur le preview statique local
+`http://127.0.0.1:18890/assets/index.html`. Le scénario synthétique
+`video/matroska`, offset 0 avec `lastAttempt`, a été rechargé : la ligne reste
+à vérifier; après resélection exacte, la source est associée sans avertissement
+de stockage, tandis que Démarrer et Vérifier/Réessayer restent désactivés sans
+grant. Après un second reload, la source est de nouveau détachée et l'empreinte
+ainsi que la tentative restent enregistrées. Aucun appel de récupération
+GET/Range/PUT/PATCH n'a été observé. Pour sélectionner un seul fichier, le
+contrôle `webkitdirectory` a été retiré temporairement du DOM; le picker de
+dossier/racine et l'API Peergos authentifiée n'ont pas été validés. Un fichier
+de taille différente reste bloqué. Ces vérifications n'ont créé ni grant ni
+transfert réel.
