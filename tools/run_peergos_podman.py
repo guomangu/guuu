@@ -39,8 +39,6 @@ HOST_RE = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\d{1,
 IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$")
 SS_SCOPE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 MIN_AVAILABLE_MEMORY_BYTES = 2 * 1024**3
-MAX_SWAP_RATE_KIB_PER_SECOND = 64
-MAX_SWAP_WINDOW_BYTES = 1024 * 1024
 
 
 class RunnerError(ValueError):
@@ -484,21 +482,25 @@ def check_resource_gate(
     samples: int = 5,
     interval: float = 2.0,
     minimum_available_bytes: int = MIN_AVAILABLE_MEMORY_BYTES,
-) -> None:
+    share_percent: int = 30,
+):
     """Gate launch on RAM and swap over ``samples`` intervals (default 10 s).
 
     ``minimum_available_bytes`` is the RAM threshold at every sample. Its
     2 GiB default preserves the legacy direct-call/test behavior; the runner
     supplies ceil(PEERGOS_RESOURCE_MEMORY_MIN * 100 / share_percent) so its
     computed 30% startup budget can meet the configured service minimum.
-    Each swap direction allows at most 64 KiB/s per interval and at most 1 MiB
-    cumulatively over the window.
+    Host swap activity is returned as an adaptive pressure tier; it does not
+    veto startup by itself. Missing, malformed, or decreasing counters still
+    fail closed. The caller applies the returned share before computing the
+    RAM budget and enforcing its configured minimum.
     ``pswpin``/``pswpout`` are page counts, converted using the host page size.
-    Small background swap-out is tolerated within those same strict bounds;
-    sustained pressure or counter anomalies still block startup.
+    Swap-in and swap-out rates are both considered when selecting the tier.
     """
     if samples < 1 or interval <= 0 or minimum_available_bytes <= 0:
         raise RunnerError("The resource preflight window must have positive intervals.")
+    if not isinstance(share_percent, int) or isinstance(share_percent, bool) or not 1 <= share_percent <= 30:
+        raise RunnerError("Resource share must be an integer percentage from 1 to 30.")
     try:
         page_size = int(os.sysconf("SC_PAGE_SIZE"))
     except (OSError, ValueError):
@@ -515,9 +517,8 @@ def check_resource_gate(
         raise
     except (OSError, ValueError):
         raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
-    total_swap_in_bytes = 0
-    total_swap_out_bytes = 0
-    per_interval_limit_bytes = MAX_SWAP_RATE_KIB_PER_SECOND * 1024 * interval
+    total_activity_bytes = 0
+    max_rate_kib_per_second = 0.0
 
     # `samples` counts intervals, not readings: five 2 s intervals means six
     # observations spanning a real 10 s window, including both endpoints.
@@ -542,33 +543,19 @@ def check_resource_gate(
 
         swap_in_bytes = swap_in_pages * page_size
         swap_out_bytes = swap_out_pages * page_size
-        total_swap_in_bytes += swap_in_bytes
-        total_swap_out_bytes += swap_out_bytes
-        if swap_in_bytes > per_interval_limit_bytes:
-            rate_kib_per_second = swap_in_bytes / interval / 1024
-            raise RunnerError(
-                f"Swap-in reached {rate_kib_per_second:.1f} KiB/s, exceeding the "
-                f"{MAX_SWAP_RATE_KIB_PER_SECOND} KiB/s interval limit; refusing to start Peergos."
-            )
-        if swap_out_bytes > per_interval_limit_bytes:
-            rate_kib_per_second = swap_out_bytes / interval / 1024
-            raise RunnerError(
-                f"Swap-out reached {rate_kib_per_second:.1f} KiB/s, exceeding the "
-                f"{MAX_SWAP_RATE_KIB_PER_SECOND} KiB/s interval limit; refusing to start Peergos."
-            )
-        if total_swap_in_bytes > MAX_SWAP_WINDOW_BYTES:
-            raise RunnerError(
-                f"Swap-in reached {total_swap_in_bytes} bytes, exceeding the "
-                f"{MAX_SWAP_WINDOW_BYTES}-byte (1 MiB) window limit; refusing to start Peergos."
-            )
-        if total_swap_out_bytes > MAX_SWAP_WINDOW_BYTES:
-            raise RunnerError(
-                f"Swap-out reached {total_swap_out_bytes} bytes, exceeding the "
-                f"{MAX_SWAP_WINDOW_BYTES}-byte (1 MiB) window limit; refusing to start Peergos."
-            )
+        total_activity_bytes += swap_in_bytes + swap_out_bytes
+        interval_rate = max(swap_in_bytes, swap_out_bytes) / interval / 1024
+        max_rate_kib_per_second = max(max_rate_kib_per_second, interval_rate)
 
         previous_mem = current_mem
         previous_swap = current_swap
+
+    budget_module = _load_local_module("peergos_resource_budget")
+    return budget_module.compute_swap_pressure_share(
+        configured_share_percent=share_percent,
+        max_rate_kib_per_second=max_rate_kib_per_second,
+        total_activity_bytes=total_activity_bytes,
+    )
 
 
 def _check_host(command_runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
@@ -938,13 +925,19 @@ def main(
             raise RunnerError("Effective host/cgroup memory is below the calculated minimum for Peergos startup.")
         if initial_cpus < minimum_cpu:
             raise RunnerError("Parent cgroup CPU capacity is below PEERGOS_RESOURCE_CPU_MIN; refusing to exceed it.")
-        check_resource_gate(
+        pressure = check_resource_gate(
             proc_root=proc_root,
             sleeper=sleeper,
             samples=5,
             interval=sample_seconds / 5,
             minimum_available_bytes=minimum_available,
+            share_percent=share,
         )
+        if pressure.severity != "normal" or pressure.share_percent < share:
+            print(
+                f"Host swap pressure is {pressure.severity}; the startup RAM share is {pressure.share_percent}%.",
+                file=sys.stderr,
+            )
         cpu_after = controller.read_cpu_snapshot(proc_root, allowed_cpus)
         idle_fraction = controller.idle_fraction_between(cpu_before, cpu_after)
         host_memory_available = _read_meminfo(proc_root / "meminfo")
@@ -959,7 +952,8 @@ def main(
             configured_cpu_cap_cpus=configured_cpu,
             minimum_memory_bytes=minimum_memory,
             minimum_cpu_cap_cpus=minimum_cpu,
-            share_percent=share,
+            share_percent=pressure.share_percent,
+            cpu_share_percent=share,
         )
         if budget.cpu_floor_applied:
             print("Host idle CPU is below the 0.01 CPU survival floor; the 30% target is exceeded and useful throughput is not promised.", file=sys.stderr)

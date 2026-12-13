@@ -40,6 +40,14 @@ class ResourceTargets:
     memory_high_below_current: bool
 
 
+@dataclass(frozen=True)
+class SwapPressure:
+    severity: str
+    max_rate_kib_per_second: float
+    share_percent: int
+    total_activity_bytes: int
+
+
 def _validate_share(share_percent: int) -> None:
     if isinstance(share_percent, bool) or not isinstance(share_percent, int):
         raise ResourceBudgetError("Resource share must be an integer percentage.")
@@ -82,6 +90,42 @@ def _round_down_cpu(value: float) -> float:
     return math.floor(value * 1000) / 1000
 
 
+def compute_swap_pressure_share(
+    configured_share_percent: int,
+    max_rate_kib_per_second: float,
+    total_activity_bytes: int = 0,
+) -> SwapPressure:
+    """Turn observed host swap activity into a bounded startup-share signal.
+
+    Swap activity is not a veto by itself. The resulting share is still
+    capped at the configured value and at 30%; the startup RAM minimum remains
+    enforced by ``compute_startup_budget`` after this reduction.
+    """
+    _validate_share(configured_share_percent)
+    try:
+        peak_rate = float(max_rate_kib_per_second)
+    except (TypeError, ValueError):
+        raise ResourceBudgetError("Swap pressure rate must be a finite non-negative value.") from None
+    if not math.isfinite(peak_rate) or peak_rate < 0:
+        raise ResourceBudgetError("Swap pressure rate must be a finite non-negative value.")
+    activity = _positive_bytes(total_activity_bytes, "Swap activity", allow_zero=True)
+
+    if peak_rate <= 64:
+        severity, tier_share = "normal", 30
+    elif peak_rate <= 512:
+        severity, tier_share = "moderate", 28
+    elif peak_rate <= 1024:
+        severity, tier_share = "high", 20
+    else:
+        severity, tier_share = "severe", 15
+    return SwapPressure(
+        severity=severity,
+        max_rate_kib_per_second=peak_rate,
+        share_percent=min(configured_share_percent, tier_share),
+        total_activity_bytes=activity,
+    )
+
+
 def compute_startup_budget(
     mem_available_bytes: int,
     idle_fraction: float,
@@ -91,16 +135,20 @@ def compute_startup_budget(
     minimum_memory_bytes: int,
     minimum_cpu_cap_cpus: float,
     share_percent: int = 30,
+    cpu_share_percent: int | None = None,
 ) -> ResourceBudget:
     """Calculate a safe launch budget from current free host resources.
 
-    Memory is rounded down to MiB and CPU to 0.001 core so neither rounded
-    limit exceeds the configured share. RAM below its configured startup
-    minimum fails closed. CPU uses an explicit minimum survival quota and marks
-    when that quota exceeds 30% of measured idle CPU; that floor does not imply
-    useful service.
+    Memory uses ``share_percent`` and is rounded down to MiB; CPU uses
+    ``cpu_share_percent`` (or the memory share when omitted) and is rounded
+    down to 0.001 core. Neither target exceeds its respective share. RAM below
+    its configured startup minimum fails closed. CPU uses an explicit minimum
+    survival quota and marks when that quota exceeds its measured idle share;
+    that floor does not imply useful service.
     """
     _validate_share(share_percent)
+    cpu_share = share_percent if cpu_share_percent is None else cpu_share_percent
+    _validate_share(cpu_share)
     mem_available = _positive_bytes(mem_available_bytes, "MemAvailable")
     memory_cap = _positive_bytes(configured_memory_cap_bytes, "Configured memory cap")
     memory_min = _positive_bytes(minimum_memory_bytes, "Minimum memory")
@@ -112,13 +160,14 @@ def compute_startup_budget(
         raise ResourceBudgetError("Minimum CPU cap exceeds the configured hard CPU cap.")
 
     memory_limit = _round_down_mib(min(memory_cap, mem_available * share_percent // 100))
-    raw_cpu_limit = min(cpu_cap, idle * cpus_available * share_percent / 100)
+    raw_cpu_limit = min(cpu_cap, idle * cpus_available * cpu_share / 100)
     cpu_floor_applied = raw_cpu_limit < cpu_min
     cpu_limit = max(cpu_min, _round_down_cpu(raw_cpu_limit))
     if memory_limit < memory_min:
         raise ResourceBudgetError(
-            "Adaptive Peergos RAM budget is below PEERGOS_RESOURCE_MEMORY_MIN; "
-            "wait for more MemAvailable before starting."
+            f"Adaptive Peergos RAM budget at {share_percent}% is {memory_limit // MIB} MiB, "
+            f"below PEERGOS_RESOURCE_MEMORY_MIN ({memory_min // MIB} MiB); "
+            "wait for more MemAvailable or less host swap pressure before starting."
         )
 
     # Startup hard and soft limits share the same conservative budget. Runtime
