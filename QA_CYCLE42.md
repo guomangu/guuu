@@ -84,15 +84,26 @@ Validations statiques :
 - `python3 -m py_compile ingest-media.py tests/phase5/test_media_resource_caps.py` — réussi.
 - `git diff --check 67c8bf1..HEAD` — réussi après intégration du code et des tests.
 
+## Revue exploratoire BrowserOS
+
+**Statut : PASSÉE**, sur le preview statique local uniquement :
+`http://127.0.0.1:18889/`. La vue d'accessibilité a montré le Media Center;
+la navigation vers Films puis Musique a affiché les régions attendues. L'API
+n'était pas lancée et aucun stockage ni média n'a été touché. Les listes
+vides et les actions d'import désactivées sont attendues dans ce test
+statique. Le serveur preview et l'onglet BrowserOS ont été fermés après la
+revue.
+
 ## Limites
 
 Ces tests valident le flux de descripteur avec des doubles; ils ne vérifient
 pas le comportement du noyau lors d'un vrai verrouillage de fichier ou d'une
 erreur matérielle de `close`. `CgroupIntegrationTests`, systemd, cgroup,
-FFmpeg, processus média et services réels n'ont pas été lancés. Aucun `.env`,
-média utilisateur ou appel réseau produit n'a été utilisé. La validation
-couvre les deux modules Phase 5 indiqués, pas toute la suite de tests du
-dépôt.
+FFmpeg, processus média, API et stockage réel n'ont pas été lancés. Seul le
+serveur de preview statique local décrit ci-dessus a été utilisé. Aucun
+`.env`, média utilisateur ou appel réseau produit n'a été utilisé. La
+validation couvre les deux modules Phase 5 indiqués, pas toute la suite de
+tests du dépôt.
 
 Le choix et le score sont documentés dans `BENCHMARKS.md` : **I=3, A=8,
 E=1, S=24**. Le Cycle 42 reste `IN_PROGRESS` jusqu'au checkpoint de
