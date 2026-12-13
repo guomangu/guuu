@@ -136,19 +136,25 @@ def compute_startup_budget(
     minimum_cpu_cap_cpus: float,
     share_percent: int = 30,
     cpu_share_percent: int | None = None,
+    memory_high_share_percent: int | None = None,
 ) -> ResourceBudget:
     """Calculate a safe launch budget from current free host resources.
 
-    Memory uses ``share_percent`` and is rounded down to MiB; CPU uses
-    ``cpu_share_percent`` (or the memory share when omitted) and is rounded
-    down to 0.001 core. Neither target exceeds its respective share. RAM below
-    its configured startup minimum fails closed. CPU uses an explicit minimum
-    survival quota and marks when that quota exceeds its measured idle share;
-    that floor does not imply useful service.
+    ``memory_limit_bytes`` is the hard max from the configured share, while
+    ``memory_high_bytes`` uses the optional lower swap-pressure share and is
+    clamped to that hard max. Both RAM limits are rounded down to MiB. CPU uses
+    ``cpu_share_percent`` (or the configured memory share) and is rounded down
+    to 0.001 core. The startup minimum applies only to the hard max. CPU uses
+    an explicit minimum survival quota and marks when it exceeds measured idle
+    capacity; that floor does not imply useful service.
     """
     _validate_share(share_percent)
     cpu_share = share_percent if cpu_share_percent is None else cpu_share_percent
     _validate_share(cpu_share)
+    high_share = share_percent if memory_high_share_percent is None else memory_high_share_percent
+    _validate_share(high_share)
+    if high_share > share_percent:
+        raise ResourceBudgetError("Initial memory.high share must not exceed the hard memory.max share.")
     mem_available = _positive_bytes(mem_available_bytes, "MemAvailable")
     memory_cap = _positive_bytes(configured_memory_cap_bytes, "Configured memory cap")
     memory_min = _positive_bytes(minimum_memory_bytes, "Minimum memory")
@@ -160,19 +166,20 @@ def compute_startup_budget(
         raise ResourceBudgetError("Minimum CPU cap exceeds the configured hard CPU cap.")
 
     memory_limit = _round_down_mib(min(memory_cap, mem_available * share_percent // 100))
+    memory_high = _round_down_mib(min(memory_limit, mem_available * high_share // 100))
     raw_cpu_limit = min(cpu_cap, idle * cpus_available * cpu_share / 100)
     cpu_floor_applied = raw_cpu_limit < cpu_min
     cpu_limit = max(cpu_min, _round_down_cpu(raw_cpu_limit))
     if memory_limit < memory_min:
         raise ResourceBudgetError(
-            f"Adaptive Peergos RAM budget at {share_percent}% is {memory_limit // MIB} MiB, "
+            f"Computed Peergos hard memory.max at {share_percent}% is {memory_limit // MIB} MiB, "
             f"below PEERGOS_RESOURCE_MEMORY_MIN ({memory_min // MIB} MiB); "
             "wait for more MemAvailable or less host swap pressure before starting."
         )
 
-    # Startup hard and soft limits share the same conservative budget. Runtime
-    # adaptation may lower only memory.high while keeping memory.max unchanged.
-    memory_high = memory_limit
+    # Keep the hard cap independent of the pressure tier. The initial soft
+    # limit can be lower, and runtime adaptation may move it only up to the
+    # same fixed memory.max.
     java_heap = _round_down_mib(memory_limit // 2)
     if java_heap < 64 * MIB:
         raise ResourceBudgetError("Adaptive Peergos RAM budget cannot provide a safe minimum JVM heap.")

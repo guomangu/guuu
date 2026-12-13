@@ -255,6 +255,8 @@ def read_cgroup_sample(
     sample = _parse_cgroup_sample(result.stdout)
     if sample.memory_max_bytes != memory_hard_limit_bytes:
         raise ResourceBudgetError("Peergos memory.max changed unexpectedly; adaptive control failed closed.")
+    if sample.memory_high_bytes <= 0 or sample.memory_high_bytes > memory_hard_limit_bytes:
+        raise ResourceBudgetError("Peergos memory.high is outside its fixed memory.max; adaptive control failed closed.")
     if sample.memory_swap_max_bytes != 0:
         raise ResourceBudgetError("Peergos memory.swap.max is not zero; adaptive control failed closed.")
     if sample.cpu_limit_cpus > cpu_hard_limit_cpus + 0.001:
@@ -418,10 +420,11 @@ def run_controller(
             command_runner=command_runner,
         )
         if (
-            initial.memory_high_bytes != memory_hard_limit_bytes
+            initial.memory_high_bytes <= 0
+            or initial.memory_high_bytes > memory_hard_limit_bytes
             or abs(initial.cpu_limit_cpus - cpu_hard_limit_cpus) > 0.001
         ):
-            raise ResourceBudgetError("Initial Peergos cgroup controls do not match the hard startup budget.")
+            raise ResourceBudgetError("Initial Peergos cgroup controls exceed the verified startup budget.")
         _write_ready_file(ready_file)
     except ResourceBudgetError:
         _safe_stop_own_container(container_id, command_runner)
@@ -469,7 +472,7 @@ def run_controller(
             if flags[0]:
                 print("Peergos CPU survival floor active; the 30% target is exceeded and useful throughput is not promised.", file=sys.stderr)
             if flags[1]:
-                print("Peergos memory.high is below the startup minimum; useful throughput is not promised.", file=sys.stderr)
+                print("Peergos memory.high is below the startup minimum; hard memory.max remains fixed, but useful throughput is not promised.", file=sys.stderr)
             if flags[2]:
                 print("Peergos memory.high is below current usage; cgroup reclaim may slow requests.", file=sys.stderr)
             previous_flags = flags
