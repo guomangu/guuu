@@ -217,6 +217,8 @@ function kanbanNode(tagName, nodeType = 1, initialText = '') {
       listeners.get(type).push(callback);
     },
     dispatch(type, event = {}) {
+      if (event.target === undefined) event.target = this;
+      if (event.currentTarget === undefined) event.currentTarget = this;
       let result;
       for (const callback of listeners.get(type) || []) result = callback(event);
       return result;
@@ -957,6 +959,161 @@ test('Kanban Markdown renders paragraphs, emphasis, code and safe HTTP/HTTPS/mai
     'mailto:qa@example.test',
   ]);
   assert.deepEqual(fetchCalls, [], 'rendering does not load linked content');
+});
+
+test('Kanban card edit action and Markdown links remain independent native controls', async () => {
+  const title = 'Lien indépendant';
+  const markdown = [
+    '[HTTP](http://127.0.0.1:18892/mock-http)',
+    '[HTTPS](https://127.0.0.1:18892/mock-https)',
+    '[Courriel](mailto:qa@example.test)',
+  ].join(' ');
+  const board = {
+    schemaVersion: 1,
+    title: 'Cycle 65',
+    columns: [{
+      id: 'todo', name: 'À faire', cards: [{ id: 'card-links', title, description: markdown, label: '', color: '#7c9cff', due: '' }],
+    }],
+  };
+  const harness = kanbanAppHarness({ search: '?path=%2Fshare%2Flinks.kanban', fileBoard: board });
+  await harness.initialize();
+
+  const article = kanbanTreeNodes(harness.elements.get('#board')).find((node) => node.tagName === 'ARTICLE');
+  assert.ok(article, 'the imported Kanban card is an article');
+  assert.equal(article.getAttribute('role'), null, 'the article is not exposed as a button');
+  assert.equal(article.getAttribute('tabindex'), null, 'the article itself is outside the tab order');
+  assert.equal(article.getAttribute('aria-label'), null, 'the article has no button-style accessible name');
+  assert.equal(article._listeners.has('keydown'), false, 'the article does not intercept keys from its descendants');
+  assert.equal(article.draggable, true, 'the card remains draggable independently of its semantics');
+
+  const nodes = kanbanTreeNodes(article);
+  for (const node of nodes.filter((candidate) => candidate.nodeType === 1)) {
+    const originalClosest = node.closest.bind(node);
+    node.closest = function (selector) {
+      if (selector === '.column') return originalClosest(selector);
+      const tags = String(selector).split(',').map((part) => part.trim().toLowerCase());
+      let current = this;
+      while (current) {
+        if (tags.includes(current.tagName?.toLowerCase())) return current;
+        current = current.parentNode;
+      }
+      return null;
+    };
+  }
+  const edit = nodes.find((node) => node.tagName === 'BUTTON' && node.className.includes('task-card-edit'));
+  assert.ok(edit, 'the card exposes a real Modifier button');
+  assert.equal(edit.type, 'button', 'Modifier is a non-submit native button');
+  assert.equal(edit.getAttribute('aria-label'), `Modifier ${title}`, 'Modifier has a descriptive accessible name');
+  assert.equal(edit.parentNode.tagName, 'H3', 'the title remains the heading and contains the edit action');
+  assert.equal(edit.getAttribute('tabindex'), null, 'the native button keeps its natural keyboard order');
+
+  const anchors = nodes.filter((node) => node.tagName === 'A');
+  assert.equal(anchors.length, 3, 'all safe Markdown links remain native anchors');
+  assert.deepEqual(anchors.map((anchor) => anchor.textContent), ['HTTP', 'HTTPS', 'Courriel']);
+  assert.deepEqual(anchors.map((anchor) => anchor.href), [
+    'http://127.0.0.1:18892/mock-http',
+    'https://127.0.0.1:18892/mock-https',
+    'mailto:qa@example.test',
+  ]);
+  for (const anchor of anchors) {
+    assert.equal(anchor.tagName, 'A');
+    assert.equal(anchor.parentNode.className, 'markdown-paragraph');
+    assert.equal(edit.contains(anchor), false, 'a Markdown link is never nested in the edit button');
+  }
+
+  const kanbanCss = read('peergos-kanban/assets/css/app.css');
+  const editFocusRule = /\.task-card-edit:focus-visible\s*\{([^}]*)\}/i.exec(kanbanCss);
+  assert.ok(editFocusRule, 'Modifier has a dedicated visible keyboard-focus rule');
+  const focusOutline = /(?:^|;)\s*outline\s*:\s*([^;]+)/i.exec(editFocusRule[1]);
+  assert.ok(focusOutline, 'Modifier focus uses a visible outline');
+  assert.match(focusOutline[1].trim(), /^3px\s+solid\s+var\(--accent\)$/i,
+    'the outline uses the opaque theme accent instead of a translucent color');
+  const lightAccent = /:root\s*\{[^}]*--accent\s*:\s*(#[\da-f]{6})/i.exec(kanbanCss)?.[1];
+  assert.ok(lightAccent, 'the light theme defines a concrete accent token');
+  const focusContrast = wcagContrastRatio(lightAccent, '#ffffff');
+  assert.ok(focusContrast >= 3, `focus outline contrast ${focusContrast.toFixed(2)}:1 is below 3:1 on white`);
+
+  const dialog = harness.document.querySelector('#card-dialog');
+  let editorOpenCount = 0;
+  dialog.showModal = () => { dialog.open = true; editorOpenCount += 1; };
+  const cardTitle = harness.document.querySelector('#card-title');
+  const dispatchBubbling = (target, type, properties = {}) => {
+    const event = {
+      ...properties,
+      type,
+      target,
+      currentTarget: null,
+      defaultPrevented: false,
+      propagationStopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.propagationStopped = true; },
+    };
+    let current = target;
+    while (current) {
+      event.currentTarget = current;
+      for (const listener of current._listeners?.get(type) || []) listener(event);
+      if (event.propagationStopped) break;
+      current = current.parentNode;
+    }
+    return event;
+  };
+  const activateButtonByKeyboard = (button, key) => {
+    const keydown = dispatchBubbling(button, 'keydown', { key });
+    if (!keydown.defaultPrevented) dispatchBubbling(button, 'click');
+    return keydown;
+  };
+  const activateAnchorByEnter = (anchor) => {
+    const keydown = dispatchBubbling(anchor, 'keydown', { key: 'Enter' });
+    if (!keydown.defaultPrevented) dispatchBubbling(anchor, 'click');
+    return keydown;
+  };
+  const assertEditorClosedAndNoWrites = (message) => {
+    assert.equal(dialog.open, false, message);
+    assert.equal(harness.fetchCalls.some((request) => request.method === 'PUT'), false, 'navigation does not persist board data');
+  };
+
+  const beforeSurfaceClick = editorOpenCount;
+  dispatchBubbling(article, 'click');
+  assert.equal(editorOpenCount, beforeSurfaceClick + 1, 'a click on noninteractive card surface still opens the editor');
+  dialog.close();
+
+  const beforeEditClick = editorOpenCount;
+  dispatchBubbling(edit, 'click');
+  assert.equal(dialog.open, true, 'clicking Modifier opens the card editor');
+  assert.equal(editorOpenCount, beforeEditClick + 1, 'the bubbling edit click opens the dialog exactly once');
+  assert.equal(cardTitle.value, title, 'the editor receives the selected card title');
+  dialog.close();
+  for (const key of ['Enter', ' ']) {
+    const beforeKeyboard = editorOpenCount;
+    const keydown = activateButtonByKeyboard(edit, key);
+    assert.equal(keydown.defaultPrevented, false, 'native button keyboard activation is not intercepted');
+    assert.equal(dialog.open, true, `${key === ' ' ? 'Space' : key} activates Modifier`);
+    assert.equal(editorOpenCount, beforeKeyboard + 1, 'keyboard activation opens the editor exactly once');
+    assert.equal(cardTitle.value, title);
+    dialog.close();
+  }
+
+  for (const anchor of anchors) {
+    const beforeLinkClick = editorOpenCount;
+    const click = dispatchBubbling(anchor, 'click');
+    assert.equal(click.defaultPrevented, false, 'click preserves native link activation');
+    assertEditorClosedAndNoWrites('clicking a Markdown link does not open the editor');
+    assert.equal(editorOpenCount, beforeLinkClick, 'bubbled anchor click does not invoke the article edit action');
+
+    const beforeLinkEnter = editorOpenCount;
+    const enter = activateAnchorByEnter(anchor);
+    assert.equal(enter.defaultPrevented, false, 'Enter preserves native anchor activation');
+    assertEditorClosedAndNoWrites('Enter on a Markdown link does not open the editor');
+    assert.equal(editorOpenCount, beforeLinkEnter, 'native Enter activation does not invoke the article edit action');
+
+    const beforeLinkSpace = editorOpenCount;
+    const space = dispatchBubbling(anchor, 'keydown', { key: ' ' });
+    assert.equal(space.defaultPrevented, false, 'Space is not repurposed as a card edit shortcut on an anchor');
+    assertEditorClosedAndNoWrites('Space on a Markdown link does not open the editor');
+    assert.equal(editorOpenCount, beforeLinkSpace, 'Space on the anchor does not invoke the article edit action');
+  }
+
+  assert.deepEqual(harness.fetchCalls.map((request) => request.method), ['GET'], 'link navigation and editing do not issue PUTs');
 });
 
 test('Kanban Markdown maps headings to h4-h6 and bounds ordered and unordered lists to three levels', () => {
