@@ -454,6 +454,7 @@
     if(card.label){const label=document.createElement('span');label.className='label-chip';label.style.setProperty('--label',card.color);label.textContent=card.label;meta.append(label);}
     if(card.due){const due=document.createElement('time');due.dateTime=card.due;due.textContent=`Échéance ${card.due}`;meta.append(due);}
     if(meta.childElementCount)article.append(meta);
+    article.addEventListener('click',(event)=>{if(event.target.closest?.('a,button'))return;if(!state.loadFailed)openCardDialog(article.closest('.column').dataset.column,card.id);});
     return article;
   }
   function moveCard(cardId,columnId) {
