@@ -1268,3 +1268,52 @@ Peergos non authentifiée.
 Le score est **I=6, A=10, E=1, S=(I×A)/E=60**. La mise à jour facilite la
 lecture et la traçabilité du statut fonctionnel sans changement produit,
 dépendance, ou prétention de runtime authentifié.
+
+## Cycle 50 — Sérialisation des sauvegardes de progression Podcaster
+
+### Audit et choix
+
+Le Podcaster appelle `saveState()` pour les mises à jour périodiques de position,
+`pause`, `ended` et les actions sur les signets. Chaque appel envoyait
+immédiatement un PUT complet de `audiobooks-state.json`; plusieurs snapshots
+pouvaient donc être en vol et le serveur pouvait recevoir ou terminer un ancien
+état après un état plus récent. La correction sérialise les requêtes et borne
+l’attente à une seule chaîne JSON : pendant un PUT, les appels suivants
+remplacent l’unique snapshot en attente par l’état complet le plus récent.
+Après la réponse, ce snapshot est envoyé. Les erreurs de sauvegarde continuent
+d’afficher le message existant.
+
+| Source interne | Principe observé | Décision |
+|---|---|---|
+| `peergos-podcaster/assets/js/app.js` avant Cycle 50 | Chaque appel lançait directement un PUT du document complet; pause, minuterie et signets pouvaient se chevaucher. | Garder les champs de progression et signets dans le même document, mais n’autoriser qu’un PUT actif et coalescer les appels en attente vers le snapshot le plus récent. |
+| `peergos-comic-reader/assets/js/progress-store.js` | File de promesses sérialise les lectures/fusions/écritures de la progression. Ce code est interne au dépôt. | Réutiliser le principe de sérialisation adapté au Podcaster; aucune dépendance ou code tiers ajouté. |
+| Régression différée de `peergos-phase4-tests/phase4.test.cjs` | Trois événements pause aux positions 11, 22 et 33 révélaient initialement trois PUT actifs. | Maintenir le premier snapshot déjà en vol, fusionner les mises à jour suivantes vers un seul envoi final de position 33, avec au plus une requête active. |
+
+Le score est **I=7, A=9, E=2, S=(I×A)/E=31,5**. La progression et les signets sont essentiels à un lecteur de livres audio; la correction garde le format du document et évite la perte d’un état récent quand les événements se chevauchent.
+
+### Validation et limites
+
+Sur l’état intégré : Phase 4 **50/50**, tests ciblés Podcaster **4/4**,
+`node --check` sur l’application et le test, et `git diff --check` passent.
+Le test différé vérifie qu’un seul PUT est actif, que deux mises à jour en
+attente sont remplacées par le dernier snapshot et que l’état distant simulé
+termine à la position 33.
+
+Une archive Git propre de `9e87e5e` avant Cycle 50 échouait à **48/49** sur
+l’assertion Clip Studio demandant `ffmpeg.readFile(outputName)`. Cette attente
+était périmée depuis la suspension fail-closed de la conversion navigateur. Le
+test a été corrigé dans `638634c` pour refléter le contrat suspendu; aucun code
+de production Clip Studio n’a changé. L’assertion de régression Podcaster
+reproduisait aussi le comportement antérieur avec trois PUT concurrents.
+
+La revue BrowserOS a chargé en lecture seule le preview statique local
+`http://127.0.0.1:18890/apps/podcaster/`; l’interface reste inchangée et la
+console ne montre aucune erreur ni avertissement. L’API du preview était absente,
+les contrôles dépendants d’un grant sont restés inactifs. Les sondes GET vers
+`10.8.0.4:8888` et `10.8.0.4:3333` ont expiré; aucun compte/grant Peergos,
+média, stockage, bucket, secret ou `.env` n’a été utilisé. Le test simulé ne
+démontre pas une sauvegarde réelle dans Peergos.
+
+Les changements intégrés sont l’implémentation `ab62446`, les tests
+`fb8b1d4` et la correction de contrat de test `638634c`; les merges de main
+sont documentés dans [`QA_CYCLE50.md`](QA_CYCLE50.md).
