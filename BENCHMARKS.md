@@ -1832,3 +1832,36 @@ Les détails d’implémentation, seuils, tests et limitations de ce cycle sont
 consignés dans [`QA_CYCLE75.md`](QA_CYCLE75.md). Aucun service,
 compte, grant, `.env`, bucket S3, média utilisateur ou appareil TV n’est utilisé
 pour cette comparaison.
+
+## Cycle 76 — pacing de l’upload client selon les signaux disponibles
+
+### Audit et comparaison
+
+Le Cycle 75 adapte le service Peergos côté Linux, tandis que le navigateur
+garde un bloc initial par défaut. Ce cycle borne le travail coopératif de la
+queue Media Center selon les indications de capacité et de pression locale,
+sans confondre les plafonds cgroup du service avec les limites du navigateur.
+
+| Source officielle | Constat pertinent | Décision et limite |
+|---|---|---|
+| [W3C Media Capabilities](https://www.w3.org/TR/media-capabilities/) et [MDN `decodingInfo()`](https://developer.mozilla.org/en-US/docs/Web/API/MediaCapabilities/decodingInfo) | `decodingInfo()` rapporte `supported`, `smooth` et `powerEfficient` pour une configuration de décodage fournie, décrite avec le type/codec, les dimensions, le débit et la fréquence d’image. L’API n’identifie pas un flux et ne choisit pas seule une variante. | Pas d’appel ajouté : le catalogue courant n’expose pas les champs techniques requis pour une requête fidèle, et aucun nouveau transcodage n’est activé. |
+| [MDN `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) | Indice approximatif, limité et non standard, volontairement grossier pour la confidentialité; il ne représente pas la mémoire libre maintenant. | Utilisé uniquement comme seuil advisory de taille/duty cycle, avec fallback inconnu prudent. |
+| [MDN `Navigator.hardwareConcurrency`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/hardwareConcurrency) | Le nombre de processeurs logiques annoncé peut être inférieur au matériel réel. | Utilisé comme indice prudent, jamais comme mesure CPU ou identification d’appareil. Aucun sniffing user-agent. |
+| [MDN Network Information API](https://developer.mozilla.org/en-US/docs/Web/API/Network_Information_API), [`saveData`](https://developer.mozilla.org/en-US/docs/Web/API/NetworkInformation/saveData) et [brouillon WICG](https://wicg.github.io/netinfo/) | API réseau à disponibilité limitée; `saveData` exprime une préférence, pas une mesure de RAM, de CPU ou de performance du décodeur. | Aucun couplage réseau ajouté à l’upload ou à la lecture. |
+| Code interne `upload-queue.js` / `app.js` | Queue séquentielle, un seul bloc en vol; indices de capacité initiale, retard event-loop et récupération graduelle sont des signaux du client. | Bloc initial 256/512 Kio ou jusqu’au plafond configuré de 1 Mio; sous pression, baisse jusqu’à 64 Kio. Duty cycle plafonné à 30 %, avec fallback conservateur; ce n’est ni un quota OS ni une protection universelle contre la saturation. |
+
+Les références guident l’interprétation des APIs; aucun code tiers ou nouvelle
+dépendance n’est repris. Le contrôle ne s’étend pas à une autre interface
+Peergos qui ne passe pas par la queue personnalisée. La réservation mémoire de
+`Blob`/`fetch`, le décodage média et la politique d’ordonnancement appartiennent
+au navigateur. Les limites cgroup/JVM restent côté processus Peergos hôte.
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Réduire les blocs initiaux et le pacing sous indices faibles/inconnus, sans deviner le type d’appareil ni changer le lecteur sans métadonnées | 8 | 10 | 4 | 20 | Retenue; une seule requête reste en vol, inconnus/TV sans hints restent prudents, et les garanties restent coopératives. |
+
+Les tests sont synthétiques seulement. Aucun matériel de téléphone, desktop ou
+TV n’a été évalué, et aucun parcours Peergos natif ni codec n’a été mesuré. Les
+seuils et limites exécutés sont détaillés dans [`QA_CYCLE76.md`](QA_CYCLE76.md).
