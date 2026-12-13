@@ -31,25 +31,40 @@ Score : **I=7, A=10, E=3, S=(I×A)/E≈23,3**.
 
 | Périmètre | Commande/scénario | Résultat |
 |---|---|---|
-| Tests ciblés focus | Click/Enter, Retour/Escape depuis Accueil, Bibliothèque page 2 et Recherche page 2; focus visible et contexte conservé; Détails→Lecteur→Détails; Escape hors Détails sans effet; aucun PUT | EN ATTENTE |
-| Phase 3 Media Center | `node --test peergos-mediacenter/tests/phase3.test.cjs` | EN ATTENTE |
-| Agrégat Phase 4 | `node --test peergos-phase4-tests/*.test.cjs` | EN ATTENTE |
-| Vérifications syntaxe | `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs` | EN ATTENTE |
-| Patch intégré depuis le checkpoint | `git diff --check <checkpoint>..HEAD` | EN ATTENTE |
+| Tests ciblés focus | P3 `name-pattern` pour les transitions de focus | PASS, **6/6** |
+| Phase 3 Media Center | `node --test peergos-mediacenter/tests/phase3.test.cjs` | PASS, **121/121** |
+| Agrégat Phase 4 | `node --test peergos-phase4-tests/*.test.cjs` | PASS, **155/155 sur 9 fichiers**, 0 échec/skip |
+| Vérifications syntaxe | `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs` | PASS |
+| Patch intégré depuis le checkpoint | `git diff --check 6e732d8..HEAD` | PASS |
 
-Les comptes ciblés, Phase 3 et agrégat Phase 4 seront rapportés séparément; ils
-ne seront pas additionnés si leurs suites se recouvrent.
+Le compte ciblé, le compte Phase 3 et l’agrégat Phase 4 sont des périmètres
+séparés et ne s’additionnent pas; l’agrégat peut recouvrir des tests ciblés.
 
 ## Revue BrowserOS Neo
 
-**EN ATTENTE** — un seul onglet de preview local réutilisé avec API mock et
-données synthétiques. Le parcours vérifiera l’ouverture des détails par clic et
-clavier, les retours Home/Bibliothèque page 2/Recherche page 2, le point de
-focus actif, le focus visible et le retour Détails depuis le lecteur. Aucune
-API, permission/grant ou persistance Peergos réelle ne sera utilisée.
+**PASS — onglet 17 réutilisé**, `http://127.0.0.1:18892/`, avec mock local
+sur `:3334/peergos-api/v0` et 53 entrées synthétiques. La racine de scan mock
+répond 404; le catalogue en cache de 53 titres reste affiché. Observations :
+
+- Clic sur une carte Home → `#detail-title`; Retour → `#hero-title`.
+- Films page 2 (`49–53 sur 53 · Page 2 sur 2`) → Détails → Escape : focus sur
+  `#library-title`, catégorie/page conservées.
+- Recherche `Cycle63 Fixture`, page 2 → activation clavier Enter → Détails →
+  Escape : focus sur `#search-input`; requête et page conservées.
+- Détails → Lecteur : `#player-title`; Retour au détail : `#detail-title`.
+  « Fermer » revient à Home. Escape hors Détails ne change ni vue ni focus.
+- Les titres de vue observés (`#detail-title`, `#hero-title`,
+  `#library-title` et `#player-title`) sont visibles, ont `tabIndex=-1` et un
+  contour calculé `solid` de 3 px; ils restent hors de l’ordre Tab. Le champ
+  natif `#search-input` conserve `tabIndex=0` et présente son style de focus
+  visible lorsqu’il reçoit le focus au retour de recherche.
+
+L’état du mock contient seulement `catalog.json` préchargé, sans
+`watch-progress.json`; aucun PUT n’a été observé. Aucune API/grant Peergos,
+média utilisateur ou persistance distante n’a été utilisée.
 
 ## Limites
 
-Les tests et le parcours BrowserOS n’ont pas encore été exécutés pour ce cycle.
-La revue ne validera pas les permissions ni le comportement runtime d’une
-instance Peergos réelle, les médias utilisateur ou le stockage distant.
+Cette validation synthétique ne couvre pas les permissions ni le comportement
+runtime d’une instance Peergos réelle, les médias utilisateur ou le stockage
+à distance.

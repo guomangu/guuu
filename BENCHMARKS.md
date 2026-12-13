@@ -1461,9 +1461,15 @@ Jellyfin n’est repris. La comparaison reste conceptuelle.
 | [WAI-ARIA APG — navigation SPA](https://www.w3.org/TR/2021/NOTE-wai-aria-practices-1.2-20211129/examples/treeview/treeview-navigation.html) | Recommandation d’accessibilité W3C; référence conceptuelle seulement. Aucun extrait ni exemple de code repris. | Focaliser le début du nouveau contenu, idéalement son titre, lorsque l’utilisateur doit ensuite interagir avec lui. |
 | [WAI Rich Applications](https://2021-11nov-06--wai-website.netlify.app/curricula/developer-modules/rich-applications/) | Guidance pédagogique WAI; référence conceptuelle seulement. Aucun code repris. | Placer le focus de façon appropriée lors d’un changement d’écran dans une SPA. |
 
-Approche proposée : focaliser `#detail-title` à l’ouverture, puis le titre
-Bibliothèque, le champ de recherche ou le titre visible de l’Accueil au retour
-selon le contexte source. Les cibles de titres restent exclues de l’ordre Tab;
-leur focus est visuellement repérable. Catégorie, page et requête restent
-inchangées. Aucun code ni dépendance externe n’est retenu. Score : **I=7,
-A=10, E=3, S=(I×A)/E≈23,3**. Tests et revue BrowserOS en attente d’intégration.
+Le Cycle 63 focalise `#detail-title` à l’ouverture, puis le titre Bibliothèque,
+le champ de recherche ou le titre visible de l’Accueil au retour selon le
+contexte source. Les titres restent exclus de l’ordre Tab et leur focus est
+visible; le champ de recherche garde sa tabulation native. Catégorie, page et
+requête sont conservées. Aucun code ni dépendance externe n’est retenu.
+
+Validation intégrée : ciblé focus 6/6, Phase 3 121/121, agrégat Phase 4
+155/155 sur 9 fichiers, `node --check` et `git diff --check` PASS. BrowserOS Neo
+sur le preview local/API mock confirme le focus Home, Bibliothèque page 2,
+Recherche page 2 et Détails→Lecteur→Détails; aucun PUT observé. L’API était
+synthétique et aucun grant ou média Peergos réel n’a été utilisé. Score :
+**I=7, A=10, E=3, S=(I×A)/E≈23,3**.
