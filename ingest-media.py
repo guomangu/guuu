@@ -1528,8 +1528,23 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
         raise IngestError("Metadata airDate is only supported for TV series or episodes.")
     if "rating" in normalized and (isinstance(normalized["rating"], bool) or not isinstance(normalized["rating"], (int, float)) or not 0 <= normalized["rating"] <= 10):
         raise IngestError("Metadata rating must be between 0 and 10.")
-    for field in ("durationMinutes", "trackNumber", "discNumber", "volumeNumber", "pageCount"):
-        if field in normalized and (isinstance(normalized[field], bool) or not isinstance(normalized[field], int) or normalized[field] < (0 if field == "durationMinutes" else 1)):
+    integer_bounds = {
+        "durationMinutes": (0, None),
+        "trackNumber": (1, 9999),
+        "discNumber": (1, 999),
+        "volumeNumber": (1, None),
+        "pageCount": (1, None),
+    }
+    for field, (minimum, maximum) in integer_bounds.items():
+        if field not in normalized:
+            continue
+        number = normalized[field]
+        if (
+            isinstance(number, bool)
+            or not isinstance(number, int)
+            or number < minimum
+            or (maximum is not None and number > maximum)
+        ):
             raise IngestError(f"Metadata {field} has an invalid value.")
     for field in ("title", "originalTitle", "overview", "seriesTitle", "artist", "album", "author", "narrator", "language", "isbn"):
         if field in normalized and not isinstance(normalized[field], str):
