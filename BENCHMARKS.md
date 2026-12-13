@@ -829,17 +829,15 @@ sont simulés; `ingest-media.py` n'a pas été modifié.
 
 ### Candidat restant — couverture différentielle complète
 
-Les mêmes chemins montrent encore des contrats à rapprocher au-delà des
-écarts principaux du cycle : `durationMinutes` accepte des nombres
-non négatifs dans le schéma mais le runtime exige un entier; les longueurs
-et plafonds d'éléments des titres, genres et distributions ne sont pas tous
-réappliqués par le validateur runtime. Une vérification exhaustive des
-champs facultatifs et de leurs règles conditionnelles évitera que ces
-différences subsistent dans des chemins peu exercés.
+Ce candidat est repris par le Cycle 43 ci-dessous. L'hypothèse ancienne selon
+laquelle `durationMinutes` devait être entière est infirmée : le schéma et le
+contrat runtime acceptent un nombre fini non négatif, y compris une fraction.
+Le Cycle 43 vérifie les autres limites de chaînes, listes et règles
+conditionnelles au niveau du producteur et du consommateur.
 
 | Amélioration évaluée | I | A | E | S = (I×A)/E | Décision |
 |---|---:|---:|---:|---:|---|
-| Comparer chaque champ facultatif et règle conditionnelle du producteur au schéma, puis couvrir les divergences restantes | 6 | 9 | 5 | 10,8 | Backlog de fiabilité après les corrections bornées du Cycle 40 |
+| Comparer chaque champ facultatif et règle conditionnelle du producteur au schéma, puis couvrir les divergences restantes | 6 | 9 | 5 | 10,8 | Retenue au Cycle 43; résultats détaillés ci-dessous et dans [QA_CYCLE43.md](QA_CYCLE43.md) |
 
 ## Cycle 41 — Test déterministe du garde mémoire runtime
 
@@ -914,3 +912,64 @@ Résultats intégrés : tests ciblés **6/6**, module resource caps filtré
 `git diff --check` passent. La QA complète, les commandes et les limites
 figurent dans [QA_CYCLE42.md](QA_CYCLE42.md). Le jalon reste `IN_PROGRESS`
 jusqu'au checkpoint de l'orchestrateur.
+
+## Cycle 43 — Audit contractuel du sidecar metadata
+
+### Portée et évaluation
+
+L'audit compare trois contrats distincts : ce que le schéma Draft 2020-12
+autorise, ce que `_validated_metadata` accepte/canonise et ce que les
+producteurs peuvent réellement publier. Les tests de producteur utilisent
+des entrées synthétiques et des dépendances externes mockées; ils ne traitent
+aucun média utilisateur et ne lancent ni FFmpeg ni service. Le score de
+priorisation retenu est **I=6, A=9, E=5, S=(I×A)/E=10,8** : les sidecars sont
+la frontière commune entre ingestion et lecteurs, l'alignement sert le
+contrat local du projet, et l'audit couvre une surface large de champs.
+
+### Matrice producteur, schéma et runtime
+
+| Champ / règle | Écart prouvé avant correction | Arbitrage du Cycle 43 |
+|---|---|---|
+| `title`, `originalTitle` (1–300) | Le producteur vidéo manuel et la réponse TMDb mockée pouvaient publier une valeur de 301 caractères alors que le schéma plafonne à 300. | Le runtime vérifie les deux avant publication/transcodage; les sorties trop longues sont refusées. |
+| `seriesTitle` (1–300), `artist`, `album`, `author`, `narrator` (≤300), `language` (≤35) | Le staging synthétique de comic pouvait publier `artist`, `author`, `narrator` à 301 caractères et `language` à 36; le staging audiobook pouvait publier `author` à 301. | Les limites du schéma sont réappliquées dans le validateur runtime avant copie/publication. Les champs restent facultatifs hors des conditions de type explicites. |
+| `overview` (≤20000), `genres` (≤30, uniques, éléments 1–100), `cast` (≤50, éléments 1–200) | Les producteurs pouvaient dépasser les bornes ou publier genres répétés; les fixtures du Cycle 40 avaient déjà démontré des valeurs hors limites pour overview et cast. | Le runtime applique les longueurs, comptes et unicité correspondants. Les tests producteurs synthétiques couvrent les chemins vidéo/TMDb concernés. |
+| `year`, `seasonNumber`, `episodeNumber`, `trackNumber`, `discNumber`, `volumeNumber`, `pageCount`, `schemaVersion`, `source.id` | Les représentations numériques JSON intégralement équivalentes, par exemple `1.0`, peuvent satisfaire le type `integer` Draft 2020-12; `bool`, fraction, non-fini et valeurs hors bornes ne le doivent pas. | Le runtime accepte les valeurs mathématiquement entières, les canonise en `int`, et refuse booléens, fractions, non-finis et dépassements. `durationMinutes` reste un nombre fini non négatif, fractionnaire compris. |
+| `rating` (0–10), `durationMinutes` (≥0), `year` (1800–2200) | La durée fractionnaire du schéma était rejetée par le runtime; les trois propriétés peuvent être absentes/nullables selon le schéma. | La durée est un nombre fini fractionnaire ou entier; le rating reste entre 0 et 10 et les booléens sont refusés; l'année est un entier dans ses bornes. Les propriétés `null` admises sont retirées des sidecars canonisés. |
+| `releaseDate`, `airDate`, `source.retrievedAt` | `format` JSON Schema peut être une annotation; un simple contrôle lexical ne prouve pas une date calendrier ni un horodatage exploitable. | Le schéma borne les dates selon le type (date de sortie pour film, date de diffusion pour TV); le runtime parse les dates ISO calendaires et le timestamp de provenance. En tests, seul `format: date` est explicitement activé avec `FormatChecker`; `date-time` demeure une annotation du validateur choisi. |
+| `source.provider`, `id`, `mediaType`, `url` | Le validateur acceptait une chaîne `source.id` vide; une URL générique pouvait aussi passer un contrôle trop faible. Les producteurs courants utilisent surtout les identifiants TMDb numériques. | L'id chaîne doit être non vide; les énumérations restent bornées aux valeurs du schéma. Les URLs runtime doivent être HTTPS, sans identifiants, espaces, antislash ou caractère Cc, avec hôte et port valides, et ≤2048 caractères. Le schéma porte `^https://`; `format: uri` reste annotationnel dans la configuration de test. |
+| `credits.text` / `credits.url` | La longueur 501 avait été reproduite comme valeur publiée hors du maximum schéma de 500; les objets sans texte n'ont pas de contrat utile au lecteur. | `text` est requis et plafonné à 500; l'URL suit la même politique HTTPS. Le contenu vide de `text` reste permis par le contrat. |
+| `videoFile`, `audioFile`, `comicFile`, couvertures, sous-titres, `tracks[].audioFile` | Les propriétés de chemin pouvaient contenir chemins absolus, séparateurs dangereux, contrôles ou composants de traversée. Les sous-titres ne doivent pas dépasser 32 et leur langue suit le motif prévu. | Toutes les références passent la validation de chemin relatif sûre, ≤255 caractères, sans C0/C1, antislash, composant vide ni `..`; les chemins imbriqués sûrs et composantes `.` restent admis. Le producteur vidéo limite les sous-titres à 32 et valide leur code langue. |
+| `type=episode`, `type=series`, fichiers conditionnels | Le schéma ne rendait pas obligatoires contexte de série/saison/épisode; le runtime rejetait les épisodes incomplets. Le runtime acceptait des références fichier sur `series`, bien que le schéma les interdise. Le CLI vidéo refusait auparavant saison/épisode 0, pourtant utiles pour les spéciaux. | Le schéma exige pour `episode` `videoFile`, `seriesTitle`, `seasonNumber` et `episodeNumber`; `series` interdit `videoFile` et `audioFile`. Le backend accepte désormais E00 et garde les bornes 0–999 / 0–9999. |
+| `type=music`, `tracks`, `audioFile` racine, `trackNumber`, `discNumber` | Une piste imbriquée avec un chemin relatif sûr était auparavant rejetée par le runtime; le schéma ne peut exprimer l'identité de chemins après normalisation Unicode/casse ni l'ordre de compatibilité historique. | Les pistes imbriquées sûres sont acceptées. L'écrivain conserve intentionnellement l'unicité après NFC/casefold et exige que `audioFile` racine référence la première piste pour les lecteurs legacy; ce sont des invariants inter-éléments documentés par le schéma, au-delà de `uniqueItems`. Les titres de piste doivent contenir un caractère non blanc et excluent C0/C1. |
+| `type=audiobook`, `chapters` | `chapters: []` était schéma-valide mais rejeté par runtime; un ordre temporel valide ne se décrit pas par les seules contraintes JSON Schema. | Le schéma exige 1–100 chapitres, des titres sans caractères C0/C1 et `startSeconds` non négatif. Le runtime exige en outre des débuts strictement croissants et des nombres finis. Les titres de chapitre peuvent être composés d'espaces, comme le permet le validateur runtime; les contrôles C0/C1 restent interdits. |
+| `isbn` | Le staging pouvait valider une forme avec espaces/tirets puis la publier telle quelle, ce qui contredisait le schéma compact. | Le runtime accepte les séparateurs à l'entrée, vérifie le ISBN compact à 10 ou 13 caractères et publie la forme ASCII compacte; le schéma décrit cette sortie canonique. |
+| Valeurs `null` et champs peu ou pas consommés | Le schéma autorise `null` pour `year`, `rating` et `durationMinutes`; le runtime retire les champs facultatifs nuls. Plusieurs références sont déclarées sans consommateur actif. | Le retrait de `null` est une canonicalisation de sortie. `coverFile`, `posterFile`, `backdropFile`, `originalTitle`, `source` et `credits` ne pilotent pas actuellement le scanner; `comicFile` est produit mais le Comic Reader parcourt les archives directement. Aucun contrat n'est supprimé dans ce cycle. |
+
+Les champs requis et conditionnels restent limités au type concerné : les
+films et épisodes portent une vidéo, les épisodes ajoutent leur contexte TV,
+la musique et les audiobooks portent un fichier audio, les comics un fichier
+BD, et les séries sont des entrées de catalogue sans fichier média direct.
+Les sous-titres sont actuellement produits avec les vidéos mais la structure
+du sidecar reste générique. Le scanner du Media Center consomme principalement
+les champs de catalogue, dates, genre, distributions, piste et sous-titres;
+le Podcaster consomme titre, auteur, album et chapitres; le Comic Reader lit
+les archives sans s'appuyer sur les champs metadata BD. Ces distinctions
+décrivent les chemins courants, pas une suppression des propriétés optionnelles.
+
+### Corrections de contrat et validation
+
+Le changement schema du Cycle 43 aligne les conditions d'épisode, les crédits,
+les chapitres, les contrôles de titres, les URLs HTTPS et la représentation
+compacte ISBN. Le backend applique les limites de longueurs/listes/chemins,
+canonise les entiers intégralement représentés et les ISBN, accepte les durées
+fractionnaires finies, accepte les épisodes E00 et valide la vidéo avant les
+opérations de transcodage. Le module de validation Draft 2020-12 reste
+exclusivement dev/test; aucune dépendance n'est ajoutée à `ingest-media.py`.
+
+Le module ingestion intégré sur `main` a réussi **69/69 tests**, le groupe
+Cycle 43 + `SchemaTests` **14/14**, `py_compile` et `pip check` passent après
+mise à jour de deux assertions Cycle 39 devenues obsolètes pour la
+canonicalisation des nombres entiers. Le rapport [QA_CYCLE43.md](QA_CYCLE43.md)
+donne les commandes exactes et les limites de portée. La découverte Phase 5
+complète et `git diff --check` sur `main` restent à confirmer. Le jalon reste
+`IN_PROGRESS` jusqu'au checkpoint de l'orchestrateur.
