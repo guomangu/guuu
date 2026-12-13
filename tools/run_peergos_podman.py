@@ -243,8 +243,16 @@ def _java_options_for_budget(configured: str, budget) -> str:
     if heap_mib < 64:
         raise RunnerError("Adaptive RAM budget cannot provide at least 64 MiB of JVM heap.")
     configured_xms = min(xms_values) if xms_values else 128 * 1024**2
-    conservative_xms_mib = max(64, heap_mib // 4)
-    xms_mib = min(heap_mib, max(64, min(configured_xms // (1024**2), conservative_xms_mib)))
+    if heap_mib < 256:
+        xms_floor_mib = 32
+        conservative_xms_mib = 32
+    else:
+        xms_floor_mib = 64
+        conservative_xms_mib = max(64, heap_mib // 4)
+    xms_mib = min(
+        heap_mib,
+        max(xms_floor_mib, min(configured_xms // (1024**2), conservative_xms_mib)),
+    )
     active_processors = min(processors) if processors else budget.java_active_processors
     active_processors = max(1, min(active_processors, budget.java_active_processors))
     return f"-Xms{xms_mib}m -Xmx{heap_mib}m -XX:ActiveProcessorCount={active_processors}"
