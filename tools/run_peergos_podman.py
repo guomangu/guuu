@@ -102,6 +102,62 @@ def _safe_java_options(value: str) -> str:
     return " ".join(options)
 
 
+def _configured_hosts_may_overlap(left: str, right: str) -> bool:
+    """Conservatively determine whether two configured IPv4/hostname binds overlap."""
+    if left == right or left == "0.0.0.0" or right == "0.0.0.0":
+        return True
+    try:
+        left_ip = ipaddress.ip_address(left)
+        right_ip = ipaddress.ip_address(right)
+    except ValueError:
+        # Hostnames may resolve to the same address. Do not perform DNS while
+        # constructing a command; treat ambiguous same-port binds as conflict.
+        return True
+    return left_ip == right_ip
+
+
+def _configured_port_bindings(values: Mapping[str, str]) -> tuple[tuple[str, int, str], ...]:
+    """Return the host-side listeners created by the Peergos container."""
+    return (
+        (
+            _required(values, "PEERGOS_WEB_PUBLISHED_HOST", "10.8.0.4"),
+            _port(values, "PEERGOS_WEB_PUBLISHED_PORT", "8888"),
+            "tcp",
+        ),
+        (
+            _required(values, "PEERGOS_API_PUBLISHED_HOST", "10.8.0.4"),
+            _port(values, "PEERGOS_API_PUBLISHED_PORT", "3333"),
+            "tcp",
+        ),
+        (
+            _required(values, "PUBLIC_BIND_HOST", "0.0.0.0"),
+            _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"),
+            "tcp",
+        ),
+        (
+            _required(values, "PUBLIC_BIND_HOST", "0.0.0.0"),
+            _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"),
+            "udp",
+        ),
+    )
+
+
+def _assert_configured_bindings_do_not_overlap(
+    bindings: Sequence[tuple[str, int, str]],
+) -> None:
+    for index, (host, port, protocol) in enumerate(bindings):
+        for other_host, other_port, other_protocol in bindings[index + 1 :]:
+            # TCP and UDP have separate port spaces; all HTTP mappings and P2P
+            # TCP still share the TCP space. Wildcards and unresolved hostnames
+            # are treated conservatively when the port is the same.
+            if (
+                protocol == other_protocol
+                and port == other_port
+                and _configured_hosts_may_overlap(host, other_host)
+            ):
+                raise RunnerError("Configured Peergos host ports overlap; refusing to start.")
+
+
 def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]:
     """Construct an argv allowlist. S3 settings are intentionally not read here."""
     image = _required(values, "PEERGOS_IMAGE")
@@ -141,10 +197,15 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
     if not HOST_RE.fullmatch(web_host):
         raise RunnerError("PEERGOS_WEB_PUBLISHED_HOST must be an IP address or hostname.")
     web_port = _port(values, "PEERGOS_WEB_PUBLISHED_PORT", "8888")
+    api_host = _required(values, "PEERGOS_API_PUBLISHED_HOST", "10.8.0.4")
+    if not HOST_RE.fullmatch(api_host):
+        raise RunnerError("PEERGOS_API_PUBLISHED_HOST must be an IP address or hostname.")
+    api_port = _port(values, "PEERGOS_API_PUBLISHED_PORT", "3333")
     p2p_host = _required(values, "PUBLIC_BIND_HOST", "0.0.0.0")
     if not HOST_RE.fullmatch(p2p_host):
         raise RunnerError("PUBLIC_BIND_HOST must be an IP address or hostname.")
     p2p_port = _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001")
+    _assert_configured_bindings_do_not_overlap(_configured_port_bindings(values))
     java_options = _safe_java_options(_required(values, "JAVA_TOOL_OPTIONS"))
     max_users = _required(values, "PEERGOS_MAX_USERS", "5")
     quota = _required(values, "PEERGOS_DEFAULT_QUOTA", "2199023255552")
@@ -161,6 +222,7 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
         # `:Z` assigns a private SELinux MCS label for this container's volume.
         "--volume", f"{data_path}:/opt/peergos/data:rw,Z",
         "--publish", f"{web_host}:{web_port}:8000/tcp",
+        "--publish", f"{api_host}:{api_port}:8000/tcp",
         "--publish", f"{p2p_host}:{p2p_port}:4001/tcp",
         "--publish", f"{p2p_host}:{p2p_port}:4001/udp",
         image,
@@ -566,11 +628,8 @@ def _assert_ports_free(
     values: Mapping[str, str],
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> None:
-    bindings = (
-        (_required(values, "PEERGOS_WEB_PUBLISHED_HOST", "10.8.0.4"), _port(values, "PEERGOS_WEB_PUBLISHED_PORT", "8888"), "tcp"),
-        (_required(values, "PUBLIC_BIND_HOST", "0.0.0.0"), _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"), "tcp"),
-        (_required(values, "PUBLIC_BIND_HOST", "0.0.0.0"), _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"), "udp"),
-    )
+    bindings = _configured_port_bindings(values)
+    _assert_configured_bindings_do_not_overlap(bindings)
     listeners = {protocol: _read_ss_listeners(command_runner, protocol) for protocol in {entry[2] for entry in bindings}}
     resolved: dict[str, set[str]] = {}
     for host, port, protocol in bindings:
