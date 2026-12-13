@@ -2,10 +2,9 @@
 
 ## État
 
-L’implémentation adaptative initiale est intégrée sur `main`; les suites
-générales ont passé avant le correctif ciblé des paliers host-swap. Le backend
-et les tests ajustent ce point; le rerun du test runner et les contrôles finaux
-de syntaxe/`git diff --check` par l’orchestrateur restent à confirmer. Aucun
+L’implémentation et les corrections des paliers host-swap sont intégrées sur
+`main`. Le test ciblé du runner et les six suites de validation passent; les
+comptes finaux et contrôles de syntaxe/diff sont consignés ci-dessous. Aucun
 runtime réel ni matériel utilisateur n’a été utilisé.
 
 ## Audit de départ
@@ -50,12 +49,13 @@ navigateur restent des indices, pas des mesures de charge instantanée.
 
 ## Contrat d’implémentation intégré
 
-Au démarrage, la pression host swap adapte uniquement la part mémoire de
-`PEERGOS_RESOURCE_SHARE_PERCENT` par intervalles, selon le maximum des taux
-swap-in/swap-out : ≤64 KiB/s → 30 %; >64–512 → 28 %; >512–1024 → 20 %;
->1024 → 15 %. Le pourcentage mémoire effectif est le minimum du palier et de
-la valeur configurée. Un taux haut réduit le budget RAM; il ne constitue pas un
-veto autonome. Au démarrage,
+Au préflight de démarrage, la pression host swap adapte uniquement la part
+mémoire de `PEERGOS_RESOURCE_SHARE_PERCENT`, selon le maximum des taux
+swap-in/swap-out mesurés pendant la fenêtre de préflight : ≤64 KiB/s → 30 %;
+>64–512 → 28 %; >512–1024 → 20 %; >1024 → 15 %. Le pourcentage mémoire
+effectif est le minimum du palier et de la valeur configurée. Ces compteurs ne
+sont pas rééchantillonnés par le contrôleur runtime. Un taux haut réduit le
+budget RAM initial; il ne constitue pas un veto autonome. Au démarrage,
 `memory.max = min(PEERGOS_MEMORY_LIMIT, part_mémoire × MemAvailable)`,
 arrondi au Mio; si le résultat ou la marge mémoire du cgroup parent est sous
 `PEERGOS_RESOURCE_MEMORY_MIN` (768 MiB par défaut), le runner refuse avant de
@@ -74,10 +74,12 @@ adaptatif l’ignore et ne construit aucun `--memory-swap`. Après le readback
 initial des cgroups durs et de swap, l’unité transitoire
 `guuu-peergos-resource-controller-<12 premiers caractères de l’ID Podman>` exécute
 `tools/peergos_resource_controller.py` sous systemd utilisateur. Toutes les
-15 secondes par défaut, le contrôleur ajuste `memory.high` à
-`min(memory.max, part_mémoire × MemAvailable)` sans plancher et le quota CPU
-selon la part configurée d’idleness (swap host ne le réduit pas); il ne réduit
-jamais `memory.max` sous le processus. `memory_high_below_startup_minimum` ou
+15 secondes par défaut, le contrôleur recalcule `memory.high` à
+`min(memory.max, PEERGOS_RESOURCE_SHARE_PERCENT × MemAvailable)` sans
+plancher. La part utilisée reste la valeur configurée; le `memory.max` fixe
+borne le résultat. Il ne relit pas `/proc/vmstat`, et ne réduit jamais
+`memory.max` sous le processus. Le quota CPU suit la part configurée de l’idle
+(indépendamment des paliers swap host). `memory_high_below_startup_minimum` ou
 `memory_high_below_current` signale un `memory.high` sous le seuil initial ou
 usage actuel; reclaim/throttling peut ralentir fortement et **aucune opération
 utile n’est garantie**. Tout contrôle effectif manquant ou différent est
@@ -101,9 +103,9 @@ peuvent être arrondies, bornées, absentes ou choisies par le navigateur.
 
 | Vérification | Résultat |
 |---|---|
-| Entrée de validation `python3 tools/run_validation.py` sur main | PASS sur l’intégration initiale; six suites nommées : P3 133/133, release catalog 23/23, Phase 4 agrégée 157/157 (upload queue comprise), Preview 61/61, Phase 5 safe 23/23, audit manifests 8/8. Comptes distincts, sans addition des sous-suites. Rerun après le correctif paliers host-swap en attente. |
-| Runner/contrôleur adaptatif `python3 -m unittest tests.phase5.test_run_peergos_podman` sur main | PASS 63/63 avant ajout des paliers host-swap; worker tests prépare les cas 30/28/20/15 %, acceptation pression modérée et refus explicite sous-minimum; rerun final en attente. |
-| Syntaxe et `git diff --check` finaux sur main | Relance finale orchestrateur en attente; `git diff --check` sur le commit documentaire précédent était PASS. |
+| Entrée de validation `python3 tools/run_validation.py` sur main | PASS, 6/6 suites nommées : P3 133/133, release catalog 23/23, Phase 4 agrégée 157/157 sur 9 fichiers (upload queue comprise), Preview 61/61, Phase 5 safe 23/23, audit manifests 8/8. Les comptes sont distincts et les sous-suites ne sont pas additionnées une seconde fois. |
+| Runner/contrôleur adaptatif `python3 -m unittest tests.phase5.test_run_peergos_podman` sur main | PASS 60/60 après le correctif swap adaptatif. Le nombre est passé de 63 à 60 parce que les cas de veto swap seuls ont été retirés et remplacés par des cas de réduction du budget RAM; aucun test n’a échoué. Les tests couvrent les paliers 30/28/20/15 %, 332 KiB/s accepté si le budget atteint 768 MiB, refus explicite si le budget calculé descend sous le minimum, les compteurs invalides/décroissants et le readback cgroup `memory.swap.max=0`. |
+| Syntaxe et diff sur main | `py_compile` du runner, du budget, du contrôleur et des tests PASS; `node --check` de `upload-queue.js` et `phase3.test.cjs` PASS; `git diff --check 6fda1b2..HEAD` PASS. |
 | Runtime Peergos, hôte, cgroups et swap réels | Non exécutés par conception |
 | `.env`, auth, grant, S3, upload/streaming, comptes, médias et appareils | Non lus, consultés ou touchés |
 | BrowserOS Neo | BLOQUÉE / NON EXÉCUTÉE; `python3 tools/browseros_neo.py ensure-running` a lancé PID 13784, mais aucun MCP BrowserOS n’est exposé à l’orchestrateur. Aucun autre navigateur ni preview n’a été utilisé. Reprise après connexion BrowserOS MCP puis redémarrage du client Codex. |
