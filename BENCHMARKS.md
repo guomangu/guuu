@@ -596,3 +596,71 @@ L’effort élevé inclut l’authentification, les tests d’isolation par prop
 la gestion transactionnelle des transitions, les quotas physiques et la
 récupération après redémarrage. Cette phase apporte le contrat et l’audit
 seulement : aucun service, stockage ou test runtime n’est ajouté.
+
+## Cycle 37 — Audit des transactions du sidecar musical
+
+### Audit interne
+
+Les cycles 34–36 ont gardé Clip Studio fermé tant que l’identité Peergos côté
+serveur n’est pas vérifiable, borné le traitement natif et corrigé son
+annulation. L’objectif de validation Peergos/S3 reste indépendant : le runtime
+n’était pas accessible dans le contexte du Cycle 37, donc aucune connexion,
+écriture distante ou revue navigateur n’a été tentée.
+
+L’audit backend révèle une course dans `stage_command` pour la musique. Deux
+processus peuvent lire le même `metadata.json`, préparer chacun une liste
+contenant leur piste, copier deux fichiers de destination différents, puis
+remplacer le sidecar chacun à partir de la même ancienne version. Le dernier
+remplacement atomique peut supprimer de l’index la piste enregistrée par le
+premier processus. Le contrôle actuel qui relit les octets et compare
+`current_bytes` avec `previous_sidecar_bytes` empêche le second commit si le
+premier remplacement a déjà eu lieu avant cette comparaison; il n’est pas un
+compare-and-swap et ne couvre pas l’ordre où les deux processus réussissent la
+comparaison avant le premier remplacement.
+
+Les tests de staging couvrent les ajouts séquentiels, les doublons, les
+sidecars invalides, le rollback et la compatibilité des entrées legacy. Ils ne
+créent pas deux transactions concurrentes et ne couvrent pas la fenêtre
+lecture/comparaison/remplacement. Un futur test peut utiliser deux invocations
+du CLI, des octets audio synthétiques minuscules et un `TemporaryDirectory`,
+avec synchronisation contrôlée pour forcer le chevauchement. Il doit vérifier
+que les deux pistes sont conservées et que les sources restent intactes, sans
+Peergos, FFmpeg, `.env` ou médias utilisateur. Une sérialisation par verrou
+fichier doit être vérifiée entre processus, et la création du fichier audio et
+la mise à jour du sidecar doivent garder le rollback actuel en cas d’échec.
+
+L’audit frontend des huit apps ne retient pas de défaut supplémentaire : les
+styles de focus visibles et contrôles natifs sont présents; le focus du
+Podcaster change de couleur, technique compatible avec la référence WCAG 2.4.7
+examinée. L’audit DB/config ne trouve pas d’autre défaut de persistance hors
+prérequis Peergos déjà bloqués. L’audit tests confirme que les scénarios
+existants sont hermétiques et séquentiels; le schéma metadata est inspecté et
+les enregistrements sont contrôlés par des assertions maison, mais il n’est
+pas exécuté contre un validateur Draft 2020-12 complet.
+
+### Comparaison et licences
+
+| Source de comparaison | Licence / limites examinées | Idée retenue |
+|---|---|---|
+| [Peergos/Peergos](https://github.com/Peergos/Peergos) | AGPL-3.0. Le dépôt décrit les fichiers chiffrés côté client en blocs indépendants de 5 MiB, les paramètres du blockstore S3 et signale une limitation MinIO pour les lectures authentifiées et écritures directes. Aucun code repris. | Tester et conserver le trajet Peergos chiffré autorisé par le client; un outil S3 direct ne prouverait ni l’identité/grant, ni le chiffrement côté client. |
+| [jellyfin/jellyfin-web](https://github.com/jellyfin/jellyfin-web) | GPL-2.0. Architecture de client média conventionnelle raccordée à un serveur Jellyfin; aucun code, style ou dépendance repris. | Elle ne fournit pas de motif d’intégration qui respecte mieux les grants Custom Apps et la frontière de chiffrement de Peergos. |
+| [minio/mc](https://github.com/minio/mc) | AGPL-3.0; dépôt GitHub archivé le 14 juillet 2026. Ses commandes `od` et `pipe` mesurent ou acheminent un flux vers un object store, sans valider le client Peergos, ses grants ou son chiffrement. Aucun binaire ni code repris. | Ne pas ajouter cet outil comme preuve d’acceptation Peergos/S3 ou comme dépendance au projet. |
+| WCAG 2.2, technique C15 (référence déjà examinée lors de l’audit frontend) | Recommandation W3C; aucune implémentation externe copiée. | Le focus Podcaster change de couleur et reste identifiable; aucun changement frontend justifié par cet audit. |
+| `ingest-metadata.schema.json`, `QA_PHASE5.md` | Contrat interne; le schéma Draft 2020-12 est analysé en JSON et des propriétés sont vérifiées par la suite maison, sans validateur complet. | Le validateur de schéma constitue une lacune de test secondaire, après la perte possible d’une entrée concurrente. |
+
+### Priorisation
+
+Scores sur 10, effort `E` exprimé en points d’effort comparables; `S=(I×A)/E`.
+
+| Amélioration évaluée | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Sérialiser la transaction multi-processus music sidecar (lecture, validation, copie, remplacement atomique et rollback) et tester le chevauchement avec deux pistes synthétiques | 8 | 9 | 4 | 18 | Priorité suivante : préserver l’intégrité du catalogue multi-piste; aucun code dans le Cycle 37 documentaire |
+| Valider le schéma metadata Draft 2020-12 avec un validateur épinglé uniquement pour les développeurs/tests | 6 | 9 | 4 | 13,5 | Candidate secondaire; évaluer l’installation reproductible de la dépendance sans l’inclure à l’exécution produit |
+| Ajouter `minio/mc` pour téléverser/mesurer les médias ou adopter Jellyfin Web comme front | 7 | 2 | 4 | 3,5 | Rejeté : `A<5`; ne valide pas les permissions Peergos et s’écarte de l’architecture Custom App |
+
+Cycle 38 recommandé : implémenter la sérialisation des mises à jour music
+sidecar et sa régression déterministe multiprocessus. Le changement devra
+conserver le refus d’écrasement, le rollback du fichier copié, la compatibilité
+avec un sidecar à piste unique et les plafonds existants. La validation
+Peergos/S3 et BrowserOS ne sont pas exécutés dans cet audit; le blocage du
+runtime reste séparé. Aucun code, binaire ou dépendance externe n’est repris.
