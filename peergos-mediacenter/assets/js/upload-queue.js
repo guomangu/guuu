@@ -80,6 +80,30 @@
     return Number.isSafeInteger(value) && value > 0 ? Math.min(value, hardMaximum) : fallback;
   }
 
+  function deviceDutyCycleCeiling(memoryGiB, logicalCores, requestedCap = DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT) {
+    const requested = Number(requestedCap);
+    const cap = Number.isFinite(requested) && requested > 0
+      ? Math.min(MAX_UPLOAD_DUTY_CYCLE_PERCENT, requested)
+      : DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT;
+    const hasMemoryHint = typeof memoryGiB === "number" && Number.isFinite(memoryGiB) && memoryGiB > 0;
+    const hasCoreHint = Number.isSafeInteger(logicalCores) && logicalCores > 0;
+
+    if (!hasMemoryHint && !hasCoreHint) return Math.min(cap, 10);
+
+    const limits = [cap];
+    if (hasMemoryHint) {
+      limits.push(memoryGiB <= 1 ? 5 : (memoryGiB <= 2 ? 10 : (memoryGiB <= 4 ? 20 : 30)));
+    } else {
+      limits.push(15);
+    }
+    if (hasCoreHint) {
+      limits.push(logicalCores <= 2 ? 10 : (logicalCores <= 4 ? 20 : 30));
+    } else {
+      limits.push(15);
+    }
+    return Math.min(...limits);
+  }
+
   function safeRelativePath(value) {
     if (typeof value !== "string" || !value || value.length > 4096 || CONTROL_CHARACTERS.test(value)) return null;
     if (value.startsWith("/") || value.startsWith("\\") || /^[a-z]:/i.test(value) || value.includes("\\")) return null;
@@ -265,6 +289,12 @@
     const uploadDutyCyclePercent = Number.isFinite(requestedDutyCycle) && requestedDutyCycle > 0
       ? Math.min(MAX_UPLOAD_DUTY_CYCLE_PERCENT, requestedDutyCycle)
       : DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT;
+    const navigatorHints = root.navigator && typeof root.navigator === "object" ? root.navigator : {};
+    const deviceUploadDutyCycleCeilingPercent = deviceDutyCycleCeiling(
+      navigatorHints.deviceMemory,
+      navigatorHints.hardwareConcurrency,
+      uploadDutyCyclePercent,
+    );
     const now = typeof settings.now === "function"
       ? settings.now
       : () => (root.performance && typeof root.performance.now === "function" ? root.performance.now() : Date.now());
@@ -294,7 +324,7 @@
     let lastProgressEmit = 0;
     let progressEmitTimer = null;
     let orderRevision = 0;
-    let effectiveUploadDutyCyclePercent = uploadDutyCyclePercent;
+    let effectiveUploadDutyCyclePercent = deviceUploadDutyCycleCeilingPercent;
     let lastEventLoopLagMs = 0;
     let lastDutyCycleAdjustmentPercent = 0;
     let responsiveSleepMsSinceRecovery = 0;
@@ -339,6 +369,7 @@
         activeCount: activeItemId ? 1 : 0,
         chunkSize,
         uploadDutyCyclePercent,
+        deviceUploadDutyCycleCeilingPercent,
         effectiveUploadDutyCyclePercent,
         lastEventLoopLagMs,
         lastDutyCycleAdjustmentPercent,
@@ -839,7 +870,7 @@
           responsiveSleepMsSinceRecovery += actualSleepMs;
           if (responsiveSleepMsSinceRecovery >= DUTY_CYCLE_RECOVERY_INTERVAL_MS) {
             effectiveUploadDutyCyclePercent = Math.min(
-              uploadDutyCyclePercent,
+              deviceUploadDutyCycleCeilingPercent,
               effectiveUploadDutyCyclePercent + DUTY_CYCLE_RECOVERY_STEP_PERCENT,
             );
             responsiveSleepMsSinceRecovery -= DUTY_CYCLE_RECOVERY_INTERVAL_MS;
@@ -1430,6 +1461,7 @@
     safeRelativePath,
     relativePathFor,
     validateFile,
+    deviceDutyCycleCeiling,
     createQueue,
   });
 })(window);
