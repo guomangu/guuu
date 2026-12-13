@@ -112,6 +112,13 @@ test('offset recovery metadata accepts only a matching bounded last range', () =
   assert.equal(invalid.ok, false);
   assert.equal(invalid.reason, 'invalid-manifest');
   assert.equal(store.save(manifest([item(2, { offset: 129, lastAttempt: { start: 64, end: 129 } })])).reason, 'invalid-manifest');
+  assert.equal(store.save(manifest([item(3, { status: 'needs-review', offset: 64, lastAttempt: null })])).ok, true,
+    'unfinished rows may derive a bounded verification range from offset after reselecting the source');
+  assert.equal(store.save(manifest([item(4, { status: 'needs-review', offset: 64, lastAttempt: null })], {
+    destinationFingerprint: null,
+  })).reason, 'invalid-manifest', 'progress requires a destination identity before recovery');
+  assert.equal(store.save(manifest([item(5, { status: 'done', offset: 64, lastAttempt: null })])).reason, 'invalid-manifest',
+    'a terminal completed row must retain its final confirmed range');
 });
 
 test('unknown fields, unsafe paths, duplicates and malformed JSON fail closed without clearing', () => {
@@ -129,7 +136,6 @@ test('unknown fields, unsafe paths, duplicates and malformed JSON fail closed wi
     manifest([item(1, { relativePath: 'Films/.hidden.mkv' })]),
     manifest([item(1), item(1)]),
     manifest([item(1, { grantId: 'secret-grant' })]),
-    manifest([item(1, { offset: 10, lastAttempt: null })]),
     manifest([item(1, { status: 'done', offset: 12, lastAttempt: null })]),
     manifest([item(1, { size: 10, offset: 10, status: 'done', lastAttempt: { start: 0, end: 10 } })], { version: 2 }),
   ]) {
