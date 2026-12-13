@@ -1669,9 +1669,17 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
     def completed(returncode=0, stdout="", stderr=""):
         return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
 
-    def cgroup_output(self, memory_high, cpu_quota, memory_current=512 * 1024**2, swap_max=0):
+    def cgroup_output(
+        self,
+        memory_high,
+        cpu_quota,
+        memory_current=512 * 1024**2,
+        swap_max=0,
+        memory_max=None,
+    ):
+        hard_memory = self.HARD_MEMORY if memory_max is None else memory_max
         return (
-            f"{self.HARD_MEMORY}\n{memory_current}\n{memory_high}\n{swap_max}\n"
+            f"{hard_memory}\n{memory_current}\n{memory_high}\n{swap_max}\n"
             f"{int(cpu_quota * 100000)} 100000\n"
         )
 
@@ -1774,7 +1782,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         targets = budget.compute_runtime_targets(
             mem_available_bytes=4 * self.GIB,
             memory_current_bytes=512 * self.MIB,
-            idle_fraction=0.5,
+            idle_fraction=0.555,
             effective_cpus=2,
             memory_hard_limit_bytes=self.HARD_MEMORY,
             cpu_hard_limit_cpus=self.HARD_CPU,
@@ -1788,28 +1796,188 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                 return self.completed()
             if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
                 return self.completed(stdout=self.cgroup_output(
-                    targets.memory_high_bytes, targets.cpu_limit_cpus,
+                    targets.memory_high_bytes // 4096 * 4096, targets.cpu_limit_cpus,
                 ))
             self.fail(f"unexpected mocked command: {args!r}")
 
         sample = controller.apply_runtime_targets(
             self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
-            command_runner=fake_command,
+            command_runner=fake_command, page_size_bytes=4096,
         )
 
         update_args = calls[0][0]
         self.assertEqual("--memory-reservation", update_args[2])
-        self.assertEqual(f"{targets.memory_high_bytes}b", update_args[3])
+        self.assertEqual(f"{targets.memory_high_bytes // 4096 * 4096}b", update_args[3])
         self.assertEqual("--cpus", update_args[4])
+        self.assertEqual(f"{targets.cpu_limit_cpus:.3f}", update_args[5])
         self.assertEqual(self.CONTAINER_ID, update_args[-1])
-        self.assertEqual(targets.memory_high_bytes, sample.memory_high_bytes)
+        self.assertEqual(targets.memory_high_bytes // 4096 * 4096, sample.memory_high_bytes)
         self.assertLessEqual(sample.memory_max_bytes, self.HARD_MEMORY)
         self.assertEqual(0, sample.memory_swap_max_bytes)
         self.assertNotIn("guuu-peergos-test", repr(calls), "legacy container must never be touched")
 
-    def test_controller_rejects_effective_limit_mismatch_without_claiming_success(self):
+    def test_page_alignment_floors_byte_targets_and_never_exceeds_the_request(self):
         controller = load_resource_controller()
-        targets = load_resource_budget().compute_runtime_targets(
+        page_size = 4096
+        for remainder in (0, 1, page_size - 1):
+            with self.subTest(remainder=remainder):
+                requested = 2 * page_size + remainder
+                aligned = controller.align_memory_high_to_page(requested, page_size)
+                self.assertEqual(2 * page_size, aligned)
+                self.assertLessEqual(aligned, requested)
+
+    def test_page_alignment_near_hard_cap_stays_at_or_below_both_limits(self):
+        controller = load_resource_controller()
+        page_size = 4096
+        hard_memory = 3 * page_size
+        requested = hard_memory - 1
+        aligned = controller.align_memory_high_to_page(requested, page_size)
+
+        self.assertEqual(2 * page_size, aligned)
+        self.assertLessEqual(aligned, requested)
+        self.assertLessEqual(aligned, hard_memory)
+
+    def test_page_alignment_that_rounds_to_zero_fails_before_podman(self):
+        controller = load_resource_controller()
+        budget = load_resource_budget()
+        targets = budget.ResourceTargets(
+            memory_high_bytes=4095,
+            cpu_limit_cpus=0.333,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            self.fail("a zero page-aligned memory.high must fail before invoking Podman")
+
+        with self.assertRaises(controller.ResourceBudgetError):
+            controller.apply_runtime_targets(
+                self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                command_runner=fake_command, page_size_bytes=4096,
+            )
+        self.assertEqual([], calls)
+
+    def _apply_synthetic_targets(self, *, memory_target, cpu_target, observed_high, observed_cpu, hard_memory=None):
+        controller = load_resource_controller()
+        budget = load_resource_budget()
+        hard_memory = self.HARD_MEMORY if hard_memory is None else hard_memory
+        targets = budget.ResourceTargets(
+            memory_high_bytes=memory_target,
+            cpu_limit_cpus=cpu_target,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append((list(args), kwargs))
+            if args[:2] == ["podman", "update"]:
+                return self.completed(stderr="RAW_CGROUP_OUTPUT_SENTINEL")
+            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
+                return self.completed(stdout=self.cgroup_output(
+                    observed_high, observed_cpu, memory_current=1, memory_max=hard_memory,
+                ), stderr="SYNTHETIC_SECRET_SENTINEL")
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        with mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}):
+            try:
+                sample = controller.apply_runtime_targets(
+                    self.CONTAINER_ID, targets, hard_memory, self.HARD_CPU,
+                    command_runner=fake_command, page_size_bytes=4096,
+                )
+            except controller.ResourceBudgetError as error:
+                return error, calls, None
+        return None, calls, sample
+
+    def test_effective_limit_mismatch_diagnostic_identifies_memory_high_only(self):
+        error, calls, sample = self._apply_synthetic_targets(
+            memory_target=8193, cpu_target=0.333, observed_high=4096, observed_cpu=0.333,
+        )
+        self.assertIsNone(sample)
+        self.assertEqual(2, len(calls), "update succeeded before cgroup readback")
+        message = str(error)
+        self.assertIn("memory.high", message)
+        self.assertIn("requested=8192 bytes", message)
+        self.assertIn("observed=4096 bytes", message)
+        self.assertNotIn("cpu.max", message)
+        self.assertNotIn(self.CONTAINER_ID, message)
+        self.assertNotIn("RAW_CGROUP_OUTPUT_SENTINEL", message)
+        self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
+
+    def test_effective_limit_mismatch_diagnostic_identifies_cpu_max_only(self):
+        error, calls, sample = self._apply_synthetic_targets(
+            memory_target=8193, cpu_target=0.333, observed_high=8192, observed_cpu=0.343,
+        )
+        self.assertIsNone(sample)
+        self.assertEqual(2, len(calls), "update succeeded before cgroup readback")
+        message = str(error)
+        self.assertNotIn("memory.high", message)
+        self.assertIn("cpu.max", message)
+        self.assertIn("requested=0.333 CPUs", message)
+        self.assertIn("observed=0.343000 CPUs", message)
+        self.assertNotIn(self.CONTAINER_ID, message)
+        self.assertNotIn("RAW_CGROUP_OUTPUT_SENTINEL", message)
+        self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
+
+    def test_effective_limit_mismatch_diagnostic_reports_both_dimensions(self):
+        error, calls, sample = self._apply_synthetic_targets(
+            memory_target=8193, cpu_target=0.333, observed_high=4096, observed_cpu=0.343,
+        )
+        self.assertIsNone(sample)
+        self.assertEqual(2, len(calls), "update succeeded before cgroup readback")
+        message = str(error)
+        self.assertIn("memory.high", message)
+        self.assertIn("requested=8192 bytes", message)
+        self.assertIn("observed=4096 bytes", message)
+        self.assertIn("cpu.max", message)
+        self.assertIn("requested=0.333 CPUs", message)
+        self.assertIn("observed=0.343000 CPUs", message)
+        self.assertNotIn(self.CONTAINER_ID, message)
+        self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
+        self.assertNotIn("RAW_CGROUP_OUTPUT_SENTINEL", message)
+
+    def test_failed_podman_update_does_not_read_cgroup_or_expose_raw_output(self):
+        controller = load_resource_controller()
+        budget = load_resource_budget()
+        targets = budget.ResourceTargets(
+            memory_high_bytes=8193,
+            cpu_limit_cpus=0.333,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            return self.completed(
+                returncode=125,
+                stdout="RAW_UPDATE_OUTPUT_SENTINEL",
+                stderr="SYNTHETIC_SECRET_SENTINEL",
+            )
+
+        with mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}):
+            with self.assertRaises(controller.ResourceBudgetError) as caught:
+                controller.apply_runtime_targets(
+                    self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                    command_runner=fake_command, page_size_bytes=4096,
+                )
+
+        self.assertEqual(1, len(calls), "failed update must stop before cgroup readback")
+        message = str(caught.exception)
+        self.assertIn("failed safely", message)
+        self.assertNotIn("RAW_UPDATE_OUTPUT_SENTINEL", message)
+        self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
+        self.assertNotIn(self.CONTAINER_ID, message)
+
+    def test_control_iteration_does_not_repeat_update_for_page_aligned_readback(self):
+        controller = load_resource_controller()
+        budget = load_resource_budget()
+        requested_targets = budget.compute_runtime_targets(
             mem_available_bytes=4 * self.GIB,
             memory_current_bytes=512 * self.MIB,
             idle_fraction=0.5,
@@ -1818,24 +1986,30 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             cpu_hard_limit_cpus=self.HARD_CPU,
             share_percent=30,
         )
-        calls = []
+        effective_high = requested_targets.memory_high_bytes // 4096 * 4096
+        sample = controller.CgroupSample(
+            memory_max_bytes=self.HARD_MEMORY,
+            memory_current_bytes=512 * self.MIB,
+            memory_high_bytes=effective_high,
+            memory_swap_max_bytes=0,
+            cpu_limit_cpus=requested_targets.cpu_limit_cpus,
+        )
 
-        def fake_command(args, **kwargs):
-            calls.append(list(args))
-            if args[:2] == ["podman", "update"]:
-                return self.completed()
-            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
-                return self.completed(stdout=self.cgroup_output(
-                    targets.memory_high_bytes + self.MIB, targets.cpu_limit_cpus,
-                ))
-            self.fail(f"unexpected mocked command: {args!r}")
+        def no_controller_command(*_args, **_kwargs):
+            self.fail("a page-aligned effective value should not trigger another update")
 
-        with self.assertRaises(controller.ResourceBudgetError):
-            controller.apply_runtime_targets(
-                self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
-                command_runner=fake_command,
-            )
-        self.assertNotIn("guuu-peergos-test", repr(calls))
+        controller.control_iteration(
+            self.CONTAINER_ID,
+            mem_available_bytes=4 * self.GIB,
+            idle_fraction=0.5,
+            effective_cpus=2,
+            sample=sample,
+            memory_hard_limit_bytes=self.HARD_MEMORY,
+            cpu_hard_limit_cpus=self.HARD_CPU,
+            share_percent=30,
+            command_runner=no_controller_command,
+            page_size_bytes=4096,
+        )
 
     def test_zero_memory_target_is_not_applied_as_an_ambiguous_podman_update(self):
         controller = load_resource_controller()
