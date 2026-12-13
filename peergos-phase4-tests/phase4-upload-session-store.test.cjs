@@ -117,8 +117,14 @@ test('offset recovery metadata accepts only a matching bounded last range', () =
   assert.equal(store.save(manifest([item(4, { status: 'needs-review', offset: 64, lastAttempt: null })], {
     destinationFingerprint: null,
   })).reason, 'invalid-manifest', 'progress requires a destination identity before recovery');
+  assert.equal(store.save(manifest([item(6, { status: 'needs-review', offset: 0, lastAttempt: { start: 0, end: 64 } })], {
+    destinationFingerprint: null,
+  })).reason, 'invalid-manifest', 'an uncertain first PUT attempt also requires a destination identity');
   assert.equal(store.save(manifest([item(5, { status: 'done', offset: 64, lastAttempt: null })])).reason, 'invalid-manifest',
     'a terminal completed row must retain its final confirmed range');
+  assert.equal(store.save(manifest([item(7, { status: 'done', offset: 128, lastAttempt: { start: 0, end: 128 } })], {
+    destinationFingerprint: null,
+  })).ok, true, 'terminal completed rows remain displayable without a destination identity');
 });
 
 test('unknown fields, unsafe paths, duplicates and malformed JSON fail closed without clearing', () => {

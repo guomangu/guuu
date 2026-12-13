@@ -119,8 +119,8 @@
       const item = normalizeItem(rawItem);
       if (!item || seen.has(item.relativePath)) return null;
       if (
-        item.offset > 0
-        && item.status !== "done"
+        item.status !== "done"
+        && (item.offset > 0 || item.lastAttempt !== null)
         && (typeof input.destinationFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(input.destinationFingerprint))
       ) return null;
       seen.add(item.relativePath);
