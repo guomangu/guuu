@@ -1491,6 +1491,8 @@ class PeergosResourceGateTests(HermeticRunnerTestCase):
         initial_available_kib=None,
         initial_swap_in=0,
         initial_swap_out=0,
+        minimum_available_bytes=None,
+        share_percent=30,
     ):
         self.write_sample(
             initial_available_kib or self.MEM_AVAILABLE_KIB,
@@ -1504,81 +1506,124 @@ class PeergosResourceGateTests(HermeticRunnerTestCase):
             initial_swap_out=initial_swap_out,
         )
         with mock.patch.object(runner.os, "sysconf", return_value=self.PAGE_SIZE):
-            runner.check_resource_gate(
-                proc_root=self.proc_root,
-                sleeper=sleeper,
-                samples=samples,
-                interval=interval,
+            gate_options = {
+                "proc_root": self.proc_root,
+                "sleeper": sleeper,
+                "samples": samples,
+                "interval": interval,
+                "share_percent": share_percent,
+            }
+            if minimum_available_bytes is not None:
+                gate_options["minimum_available_bytes"] = minimum_available_bytes
+            return runner.check_resource_gate(
+                **gate_options,
             )
 
-    def test_isolated_swap_in_under_rate_and_cumulative_caps_is_accepted_over_ten_seconds(self):
+    def test_swap_peak_rate_selects_bounded_adaptive_share_tiers(self):
+        budget_module = load_resource_budget()
+        expected = (
+            (64, "normal", 30),
+            (65, "moderate", 28),
+            (512, "moderate", 28),
+            (513, "high", 20),
+            (1024, "high", 20),
+            (1025, "severe", 15),
+        )
+        for rate, severity, share in expected:
+            with self.subTest(rate=rate):
+                pressure = budget_module.compute_swap_pressure_share(30, rate)
+                self.assertEqual(severity, pressure.severity)
+                self.assertEqual(rate, pressure.max_rate_kib_per_second)
+                self.assertEqual(share, pressure.share_percent)
+        self.assertEqual(
+            10,
+            budget_module.compute_swap_pressure_share(10, 0).share_percent,
+            "pressure tiers must never raise the configured share",
+        )
+
+    def test_moderate_swap_in_pressure_is_accepted_with_a_viable_adaptive_ram_budget(self):
         runner = load_runner()
-        # 30 pages = 120 KiB over 2 seconds = 60 KiB/s; later activity is
-        # separated by zero-delta intervals and remains far below 1 MiB total.
-        self.run_gate(runner, [(30, 0), (0, 0), (20, 0), (0, 0), (0, 0)])
+        budget_module = load_resource_budget()
+        mem_available_bytes = int(2.86 * 1024**3)
+        mem_available_kib = mem_available_bytes // 1024
+        minimum_available_bytes = (768 * 1024**2 * 100 + 30 - 1) // 30
+
+        # 166 pages × 4 KiB per 2 s = 332 KiB/s for the full 10 s window.
+        pressure = self.run_gate(
+            runner,
+            [(166, 0)] * 5,
+            available_kib=[mem_available_kib] * 5,
+            initial_available_kib=mem_available_kib,
+            minimum_available_bytes=minimum_available_bytes,
+        )
+
         self.assertEqual([2.0] * 5, self.sleep_durations)
+        self.assertEqual("moderate", pressure.severity)
+        self.assertEqual(332, pressure.max_rate_kib_per_second)
+        self.assertEqual(28, pressure.share_percent)
+        self.assertEqual(166 * self.PAGE_SIZE * 5, pressure.total_activity_bytes)
+
+        budget = budget_module.compute_startup_budget(
+            mem_available_bytes=mem_available_bytes,
+            idle_fraction=1.0,
+            available_cpus=4,
+            configured_memory_cap_bytes=1536 * 1024**2,
+            configured_cpu_cap_cpus=2,
+            minimum_memory_bytes=768 * 1024**2,
+            minimum_cpu_cap_cpus=0.01,
+            share_percent=pressure.share_percent,
+        )
+        self.assertGreaterEqual(budget.memory_limit_bytes, 768 * 1024**2)
+        self.assertLessEqual(budget.memory_limit_bytes, mem_available_bytes * 28 // 100)
         self.assertEqual(10.0, sum(self.sleep_durations))
 
-    def test_rate_boundary_is_allowed_but_more_than_64_kib_per_second_is_rejected(self):
+    def test_high_swap_in_pressure_fails_with_calculated_ram_minimum_not_swap_veto(self):
         runner = load_runner()
-        # 32 pages = 128 KiB per two-second interval, exactly 64 KiB/s.
-        self.run_gate(runner, [(32, 0), (0, 0), (0, 0), (0, 0), (0, 0)])
-        self.assertEqual(10.0, sum(self.sleep_durations))
+        budget_module = load_resource_budget()
+        mem_available_bytes = int(2.86 * 1024**3)
+        mem_available_kib = mem_available_bytes // 1024
+        minimum_available_bytes = (768 * 1024**2 * 100 + 30 - 1) // 30
 
-        self.sleep_durations.clear()
-        with self.assertRaisesRegex(runner.RunnerError, "64 KiB/s"):
-            self.run_gate(runner, [(33, 0), (0, 0), (0, 0), (0, 0), (0, 0)])
-        self.assertEqual([2.0], self.sleep_durations)
+        # 300 pages × 4 KiB per 2 s = 600 KiB/s, selecting the 20% tier.
+        pressure = self.run_gate(
+            runner,
+            [(300, 0)] * 5,
+            available_kib=[mem_available_kib] * 5,
+            initial_available_kib=mem_available_kib,
+            minimum_available_bytes=minimum_available_bytes,
+        )
+        self.assertEqual("high", pressure.severity)
+        self.assertEqual(600, pressure.max_rate_kib_per_second)
+        self.assertEqual(20, pressure.share_percent)
+        with self.assertRaises(budget_module.ResourceBudgetError) as raised:
+            budget_module.compute_startup_budget(
+                mem_available_bytes=mem_available_bytes,
+                idle_fraction=1.0,
+                available_cpus=4,
+                configured_memory_cap_bytes=1536 * 1024**2,
+                configured_cpu_cap_cpus=2,
+                minimum_memory_bytes=768 * 1024**2,
+                minimum_cpu_cap_cpus=0.01,
+                share_percent=pressure.share_percent,
+            )
+        error_text = str(raised.exception)
+        self.assertIn("PEERGOS_RESOURCE_MEMORY_MIN", error_text)
+        self.assertIn("768 MiB", error_text)
+        self.assertNotIn("swap activity exceeded", error_text.lower())
 
-    def test_cumulative_swap_in_above_one_mibibyte_is_rejected(self):
+    def test_swap_out_pressure_uses_same_adaptive_rate_tiers(self):
         runner = load_runner()
-        # Custom extended window exercises the independent cumulative guard:
-        # nine exact-rate intervals total 1.125 MiB, with zeros preventing the
-        # sustained-input guard from firing first.
-        deltas = [(32, 0), (32, 0), (0, 0)] * 4 + [(32, 0)]
-        with self.assertRaisesRegex(runner.RunnerError, "Swap-in.*exceeding.*1 MiB"):
-            self.run_gate(runner, deltas, samples=len(deltas), interval=2.0)
-        self.assertEqual(26.0, sum(self.sleep_durations))
+        pressure = self.run_gate(runner, [(0, 166)] * 5)
+        self.assertEqual("moderate", pressure.severity)
+        self.assertEqual(332, pressure.max_rate_kib_per_second)
+        self.assertEqual(28, pressure.share_percent)
 
-    def test_low_swap_in_every_interval_is_accepted_over_ten_seconds(self):
+    def test_low_swap_activity_remains_at_configured_share(self):
         runner = load_runner()
-        # One 4 KiB page per 2-second interval stays below both rate and
-        # cumulative caps, even with non-zero swap-in across all five intervals.
-        self.run_gate(runner, [(1, 0)] * 5)
+        pressure = self.run_gate(runner, [(1, 0)] * 5)
+        self.assertEqual("normal", pressure.severity)
+        self.assertEqual(30, pressure.share_percent)
         self.assertEqual([2.0] * 5, self.sleep_durations)
-        self.assertEqual(10.0, sum(self.sleep_durations))
-
-    def test_swap_out_at_per_interval_and_cumulative_limits_is_accepted(self):
-        runner = load_runner()
-        # 32 pages = 128 KiB over two seconds (exactly 64 KiB/s); eight
-        # intervals total exactly 1 MiB and are allowed at both boundaries.
-        self.run_gate(runner, [(0, 32)] * 8, samples=8)
-        self.assertEqual([2.0] * 8, self.sleep_durations)
-        self.assertEqual(16.0, sum(self.sleep_durations))
-
-    def test_swap_out_rate_above_64_kib_per_second_is_rejected_with_observed_rate(self):
-        runner = load_runner()
-        # 33 pages = 132 KiB in two seconds, or 66 KiB/s.
-        with self.assertRaisesRegex(runner.RunnerError, "66(?:\\.0)? KiB/s") as raised:
-            self.run_gate(runner, [(0, 33), (0, 0), (0, 0), (0, 0), (0, 0)])
-        self.assertIn("swap-out", str(raised.exception).lower())
-        self.assertIn("64 KiB/s", str(raised.exception))
-        self.assertEqual([2.0], self.sleep_durations)
-
-    def test_swap_out_cumulative_total_above_one_mibibyte_is_rejected(self):
-        runner = load_runner()
-        # Each active interval is exactly 64 KiB/s; the ninth interval pushes
-        # the cumulative total above 1 MiB without exceeding the rate cap.
-        deltas = [(0, 32), (0, 32), (0, 0)] * 4 + [(0, 32)]
-        with self.assertRaisesRegex(runner.RunnerError, "(?i)swap-out.*1 MiB"):
-            self.run_gate(runner, deltas, samples=len(deltas), interval=2.0)
-        self.assertEqual(26.0, sum(self.sleep_durations))
-
-    def test_large_swap_out_is_rejected_even_when_swap_in_is_zero(self):
-        runner = load_runner()
-        with self.assertRaisesRegex(runner.RunnerError, "(?i)swap-out"):
-            self.run_gate(runner, [(0, 256), (0, 0), (0, 0), (0, 0), (0, 0)])
-        self.assertEqual([2.0], self.sleep_durations)
 
     def test_memavailable_below_calculated_minimum_is_rejected_at_each_sample(self):
         runner = load_runner()
