@@ -381,6 +381,32 @@ function jsonResponse(payload, status = 200) {
   };
 }
 
+function loadMediaScanner(fetchImpl, testLimits = {}) {
+  const window = loadBrowserScript('assets/js/peergos-client.js', fetchImpl);
+  const context = {
+    window,
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    decodeURIComponent,
+    console,
+  };
+  vm.createContext(context);
+  let scannerSource = fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8');
+  for (const [name, value] of Object.entries(testLimits)) {
+    assert.ok(['MAX_DEPTH', 'MAX_DIRECTORIES', 'MAX_ITEMS'].includes(name), `unsupported test-only scanner limit: ${name}`);
+    assert.ok(Number.isInteger(value) && value >= 0, `invalid test-only scanner limit: ${name}`);
+    const declaration = new RegExp(`const ${name} = \\d+;`, 'g');
+    assert.equal([...scannerSource.matchAll(declaration)].length, 1, `${name} must have exactly one scanner declaration`);
+    // Test smaller ceilings through the same production branches without allocating thousands of records.
+    scannerSource = scannerSource.replace(declaration, `const ${name} = ${value};`);
+  }
+  vm.runInContext(scannerSource, context, {
+    filename: 'assets/js/scanner.js',
+  });
+  return { window, scanner: window.MediaScanner };
+}
+
 function loadMediaUploadQueue(limits = {}) {
   const window = { PEERGOS_MEDIA_LIMITS: limits };
   const context = {
@@ -820,6 +846,136 @@ test('scanner recurses only through approved grants and returns normalized media
   assert.equal(records[0].grantId, 'grant-1');
   assert.equal(records[0].relativePath, 'Films/Example (2020).mp4');
   assert.deepEqual(Array.from(records[0].subtitles, (track) => track.lang), ['fr']);
+});
+
+test('scanner rejects folder failures and every traversal ceiling instead of returning partial catalogs', async (t) => {
+  const apiRoot = '/peergos-api/v0/folder/synthetic-grant';
+  const rootListing = (subFolders = [], files = []) => ({ files, subFolders });
+  const scenarios = [
+    {
+      name: 'nested network failure',
+      fetch: async (url) => {
+        if (String(url) === `${apiRoot}/`) return jsonResponse(rootListing(['Films']));
+        throw new Error('synthetic network failure');
+      },
+    },
+    {
+      name: 'nested HTTP 503',
+      fetch: async (url) => String(url) === `${apiRoot}/`
+        ? jsonResponse(rootListing(['Films']))
+        : jsonResponse({}, 503),
+    },
+    {
+      name: 'maximum depth',
+      limits: { MAX_DEPTH: 2 },
+      fetch: async (url) => {
+        const relative = String(url).slice(`${apiRoot}/`.length);
+        const depth = relative ? relative.split('/').length : 0;
+        return jsonResponse(rootListing(depth <= 2 ? [`D${depth}`] : []));
+      },
+    },
+    {
+      name: 'maximum directories',
+      limits: { MAX_DIRECTORIES: 3 },
+      fetch: async (url) => String(url) === `${apiRoot}/`
+        ? jsonResponse(rootListing(Array.from({ length: 3 }, (_, index) => `D${index}`)))
+        : jsonResponse(rootListing()),
+    },
+    {
+      name: 'maximum media items',
+      limits: { MAX_ITEMS: 4 },
+      fetch: async () => jsonResponse(rootListing([], Array.from({ length: 5 }, (_, index) => `Film-${index}.mp4`))),
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async () => {
+      const { window, scanner } = loadMediaScanner(scenario.fetch, scenario.limits);
+      await assert.rejects(
+        scanner.scan(window.PeergosClient, [{ grantId: 'synthetic-grant', stale: false, path: '/Media' }]),
+        (error) => error?.code === 'MEDIA_SCAN_INCOMPLETE',
+        'an inaccessible or truncated branch must reject with the explicit incomplete-scan code',
+      );
+    });
+  }
+});
+
+test('Media Center preserves the displayed catalog and sends no PUT after an incomplete scan', async (t) => {
+  const apiRoot = '/peergos-api/v0/folder/synthetic-grant';
+  const failures = [
+    ['nested network failure', {}, async (url) => {
+      if (String(url) === `${apiRoot}/`) return jsonResponse({ files: [], subFolders: ['Films'] });
+      throw new Error('synthetic network failure');
+    }],
+    ['nested HTTP 503', {}, async (url) => String(url) === `${apiRoot}/`
+      ? jsonResponse({ files: [], subFolders: ['Films'] })
+      : jsonResponse({}, 503)],
+    ['depth truncation', { MAX_DEPTH: 2 }, async (url) => {
+      const relative = String(url).slice(`${apiRoot}/`.length);
+      const depth = relative ? relative.split('/').length : 0;
+      return jsonResponse({ files: [], subFolders: depth <= 2 ? [`D${depth}`] : [] });
+    }],
+    ['directory truncation', { MAX_DIRECTORIES: 3 }, async (url) => String(url) === `${apiRoot}/`
+      ? jsonResponse({ files: [], subFolders: Array.from({ length: 3 }, (_, index) => `D${index}`) })
+      : jsonResponse({ files: [], subFolders: [] })],
+    ['item truncation', { MAX_ITEMS: 4 }, async () => jsonResponse({
+      files: Array.from({ length: 5 }, (_, index) => `Film-${index}.mp4`),
+      subFolders: [],
+    })],
+  ];
+
+  for (const [label, limits, fetchImpl] of failures) {
+    await t.test(label, async () => {
+      const { window, scanner } = loadMediaScanner(fetchImpl, limits);
+      const harness = loadCatalogSaveHarness({ scanner });
+      const oldCatalog = [{
+        id: 'existing-movie',
+        type: 'movie',
+        title: 'Catalogue existant',
+        grantId: 'synthetic-grant',
+        relativePath: 'Existing/film.mp4',
+        mediaPath: 'Existing/film.mp4',
+        addedAt: 123,
+      }];
+      const writes = [];
+      harness.hooks.state.items = oldCatalog;
+      harness.hooks.renderHome();
+      harness.hooks.renderLibrary();
+      const previousHome = harness.getElement('#recent-row').textContent;
+      const previousLibrary = harness.getElement('#library-grid').textContent;
+      harness.hooks.state.client = Object.assign({}, window.PeergosClient, {
+        async writeData(name, value) { writes.push({ name, value: catalogSnapshot(value) }); },
+      });
+
+      await harness.hooks.scanLibrary();
+
+      assert.equal(harness.getScanCount(), 1, 'one scan attempt was made');
+      assert.strictEqual(harness.hooks.state.items, oldCatalog, 'the previous catalog array remains the active state');
+      assert.equal(harness.getElement('#recent-row').textContent, previousHome, 'home continues to show the previous catalog');
+      assert.equal(harness.getElement('#library-grid').textContent, previousLibrary, 'library continues to show the previous catalog');
+      assert.equal(writes.length, 0, 'an incomplete result never issues a catalog PUT');
+      assert.match(harness.getElement('#status-banner').textContent, /partiel/i, 'status explicitly says the partial scan was not saved');
+      assert.match(harness.getElement('#status-banner').textContent, /réessay/i, 'status suggests retrying the scan');
+    });
+  }
+});
+
+test('Media Center accepts a complete empty library scan and persists an empty catalog', async () => {
+  const { window, scanner } = loadMediaScanner(async () => jsonResponse({ files: [], subFolders: [] }));
+  const harness = loadCatalogSaveHarness({ scanner });
+  const writes = [];
+  harness.hooks.state.client = Object.assign({}, window.PeergosClient, {
+    async writeData(name, value) { writes.push({ name, value: catalogSnapshot(value) }); },
+  });
+
+  await harness.hooks.scanLibrary();
+
+  assert.equal(harness.getScanCount(), 1);
+  assert.deepEqual(harness.hooks.state.items, [], 'a truly empty library replaces any previous state with an empty result');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].name, 'catalog.json');
+  assert.deepEqual(writes[0].value.items, []);
+  assert.match(harness.getElement('#status-banner').textContent, /aucun média compatible/i);
 });
 
 test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', async () => {
@@ -2127,7 +2283,7 @@ function catalogSaveTestElement(tagName = 'div') {
   return element;
 }
 
-function loadCatalogSaveHarness() {
+function loadCatalogSaveHarness(options = {}) {
   const elements = new Map();
   const getElement = (selector) => {
     if (!elements.has(selector)) {
@@ -2159,7 +2315,7 @@ function loadCatalogSaveHarness() {
   const source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
   assert.ok(source.includes(bootstrap), 'application bootstrap marker supports private catalogue-save instrumentation');
   const instrumented = source.replace(bootstrap, [
-    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents };',
+    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary };',
     bootstrap,
   ].join('\n'));
   const context = {
@@ -2189,18 +2345,26 @@ function loadCatalogSaveHarness() {
     mediaPath: 'Films/film-synthetique.mkv',
     addedAt: 123,
   }];
-  window.MediaScanner = {
-    async scan(_client, grants) {
-      scanCount += 1;
-      assert.deepEqual(JSON.parse(JSON.stringify(grants)), [{ grantId: 'synthetic-grant', stale: false }]);
-      return { items: JSON.parse(JSON.stringify(scannedItems)) };
-    },
-  };
+  window.MediaScanner = options.scanner
+    ? {
+      async scan(...args) {
+        scanCount += 1;
+        return options.scanner.scan(...args);
+      },
+    }
+    : {
+      async scan(_client, grants) {
+        scanCount += 1;
+        assert.deepEqual(JSON.parse(JSON.stringify(grants)), [{ grantId: 'synthetic-grant', stale: false }]);
+        return { items: JSON.parse(JSON.stringify(scannedItems)) };
+      },
+    };
   const hooks = window.__catalogSaveTestHooks;
   hooks.state.grants = [{ grantId: 'synthetic-grant', stale: false }];
   hooks.state.progressReady = true;
   return {
     hooks,
+    window,
     elements,
     getElement,
     getScanCount() { return scanCount; },
