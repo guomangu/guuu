@@ -201,6 +201,58 @@ test('source mismatch, ambiguity, and a different destination remain blocked', a
   assert.equal(calls.length, 0, 'correct destination does not bypass source identity failures');
 });
 
+test('checkpoint storage keeps bulk queue snapshots sparse and pre-block checkpoints item-only', async () => {
+  const checkpoints = [];
+  const requests = [];
+  let queue;
+  const created = createQueue({
+    onCheckpoint(reason, manifest, options) {
+      checkpoints.push({ reason, manifest: JSON.parse(JSON.stringify(manifest)), options });
+      return true;
+    },
+    now: () => 0,
+    sleep: async () => {},
+    fetchImpl: async (_url, request = {}) => {
+      requests.push(request.method);
+      if (request.method === 'PATCH') queue.stopAfterCurrentBlock();
+      return response(request.method === 'PATCH' ? 204 : 201);
+    },
+  });
+  queue = created.queue;
+
+  const bulkFiles = [makeFile('A-first.mkv', [1, 2, 3])];
+  for (let index = 1; index < 1000; index += 1) {
+    bulkFiles.push(makeFile(`Z-bulk-${String(index).padStart(4, '0')}.mkv`, [index % 255]));
+  }
+  queue.enqueue(bulkFiles);
+  assert.equal(checkpoints.length, 1);
+  assert.equal(checkpoints[0].reason, 'enqueue');
+  assert.equal(checkpoints[0].manifest.items.length, 1000, 'enqueue persists the complete bounded inventory once');
+  assert.equal(checkpoints[0].options, undefined, 'bulk inventory checkpoint is not marked item-only');
+
+  assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+  assert.equal(checkpoints.length, 2);
+  assert.equal(checkpoints[1].reason, 'destination-selected');
+  assert.equal(checkpoints[1].manifest.items.length, 1000, 'explicit destination selection persists one complete snapshot');
+
+  await queue.start(grantA);
+  assert.deepEqual(requests, ['PUT', 'PATCH'], 'only the first synthetic file is transferred before stop');
+  assert.equal(checkpoints.length, 4, 'there is no full-manifest write on each progress/change event');
+  const attempts = checkpoints.filter((entry) => entry.reason === 'upload-attempt');
+  assert.equal(attempts.length, 2, 'one checkpoint is made immediately before each of the two test blocks');
+  for (const attempt of attempts) {
+    assert.deepEqual(JSON.parse(JSON.stringify(attempt.options)), { itemOnly: true });
+    assert.equal(attempt.manifest.items.length, 1, 'a block checkpoint contains only its active row');
+    assert.equal(attempt.manifest.items[0].relativePath, 'A-first.mkv');
+    assert.equal(attempt.manifest.destinationFingerprint, fingerprintA);
+  }
+  const fullSnapshots = checkpoints.filter((entry) => entry.options?.itemOnly !== true);
+  assert.deepEqual(fullSnapshots.map((entry) => entry.reason), ['enqueue', 'destination-selected']);
+  assert.equal(queue.getItems().length, 1000);
+  assert.equal(queue.getItems()[0].offset, 3);
+  assert.ok(queue.getItems().slice(1).every((item) => item.offset === 0));
+});
+
 test('partial queue state without a destination fingerprint is rejected atomically', () => {
   const { queue } = createQueue();
   const manifest = {
