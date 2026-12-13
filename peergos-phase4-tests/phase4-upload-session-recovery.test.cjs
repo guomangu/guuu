@@ -118,6 +118,33 @@ function checkpointedManifest(queue) {
   return queue.getSessionManifest(fingerprintA);
 }
 
+function makeOffsetZeroAttemptManifest() {
+  return {
+    version: 1,
+    updatedAt: 1_800_000_000_000,
+    destinationFingerprint: fingerprintA,
+    items: [{
+      relativePath: 'Films/first-put.mkv',
+      size: 2,
+      lastModified: 1_800_000_000_000,
+      mimeType: 'video/x-matroska',
+      status: 'needs-review',
+      offset: 0,
+      lastAttempt: { start: 0, end: 2 },
+    }],
+  };
+}
+
+function restoreOffsetZeroAttemptQueue(overrides = {}) {
+  const created = createQueue(overrides);
+  const source = makeFile('Films/first-put.mkv', [41, 42]);
+  restore(created.queue, makeOffsetZeroAttemptManifest());
+  assert.equal(created.queue.confirmDestinationFingerprint(fingerprintA), true);
+  const attached = created.queue.attachReselectedFiles([source]);
+  assert.equal(attached.matched, 1);
+  return { ...created, source, item: created.queue.getItems()[0] };
+}
+
 function restore(queue, manifest) {
   const result = queue.restoreSessionManifest(manifest);
   assert.equal(result?.ok, true, JSON.stringify(result));
@@ -272,6 +299,95 @@ test('partial queue state without a destination fingerprint is rejected atomical
   const result = queue.restoreSessionManifest(manifest);
   assert.equal(result.ok, false);
   assert.equal(queue.getItems().length, 0, 'invalid/unsafe state is not partially restored');
+});
+
+test('an uncertain first PUT stays review-only until verification proves it safe', async (t) => {
+  const scenarios = [
+    {
+      name: 'missing remote target permits PUT after probe and listing',
+      probe: { state: 'missing', remoteSize: 0 },
+      targetExists: false,
+      expectedStatus: 'done',
+      expectedEvents: ['range-probe', 'remote-list', 'remote-list', 'PUT'],
+      expectedPuts: 1,
+    },
+    {
+      name: 'unwritten first block permits PUT only when listing is absent',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      targetExists: false,
+      expectedStatus: 'done',
+      expectedEvents: ['range-probe', 'remote-list', 'remote-list', 'PUT'],
+      expectedPuts: 1,
+    },
+    {
+      name: 'existing target blocks PUT after an unwritten Range result',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      targetExists: true,
+      expectedStatus: 'duplicate',
+      expectedEvents: ['range-probe', 'remote-list'],
+      expectedPuts: 0,
+    },
+    {
+      name: 'committed first block is recognized without another PUT',
+      probe: { state: 'committed', offset: 2, remoteSize: 2 },
+      targetExists: false,
+      expectedStatus: 'done',
+      expectedEvents: ['range-probe'],
+      expectedPuts: 0,
+    },
+    {
+      name: 'ambiguous Range result blocks PUT',
+      probe: { state: 'unknown', message: 'ambiguous remote state' },
+      targetExists: false,
+      expectedStatus: 'needs-review',
+      expectedEvents: ['range-probe'],
+      expectedPuts: 0,
+    },
+    {
+      name: 'a different committed Range blocks PUT',
+      probe: { state: 'committed', offset: 1, remoteSize: 1 },
+      targetExists: false,
+      expectedStatus: 'needs-review',
+      expectedEvents: ['range-probe'],
+      expectedPuts: 0,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async () => {
+      const events = [];
+      const { queue, source, item } = restoreOffsetZeroAttemptQueue({
+        checkRemote: async () => {
+          events.push('remote-list');
+          return scenario.targetExists;
+        },
+        rangeProbe: async (_grant, observedItem, attempt) => {
+          events.push('range-probe');
+          assert.equal(observedItem.relativePath, 'Films/first-put.mkv');
+          assert.deepEqual(JSON.parse(JSON.stringify(attempt)), { start: 0, end: 2 });
+          return scenario.probe;
+        },
+        fetchImpl: async (_url, request = {}) => {
+          const method = request.method ?? 'GET';
+          events.push(method);
+          return response(method === 'PATCH' ? 204 : 201);
+        },
+      });
+
+      assert.equal(item.status, 'needs-review', 'reselection must preserve uncertainty from the first PUT');
+      assert.deepEqual(events, []);
+      await queue.start(grantA);
+      assert.deepEqual(events, [], 'ordinary Start must not retry an uncertain first PUT');
+      assert.equal(queue.getItems()[0].status, 'needs-review');
+
+      await queue.retry(item.id, grantA);
+      assert.deepEqual(events, scenario.expectedEvents, 'remote state is checked before any write');
+      assert.equal(events.filter((method) => method === 'PUT').length, scenario.expectedPuts);
+      assert.equal(events.filter((method) => method === 'PATCH').length, 0);
+      assert.equal(queue.getItems()[0].status, scenario.expectedStatus);
+      assert.deepEqual(Array.from(source.bytes), [41, 42], 'verification and retry leave source bytes intact');
+    });
+  }
 });
 
 test('a matching destination resumes only after remote size and last-range verification', async () => {
@@ -494,4 +610,3 @@ test('checkpoint storage failures do not break an explicitly started in-session 
   assert.equal(requests, 1, 'a failed persistence callback does not change current-session queue behavior');
   assert.equal(queue.getItems()[0].status, 'done');
 });
-
