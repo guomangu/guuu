@@ -42,6 +42,7 @@
 
   const uploadRowNodes = new Map();
   const UPLOAD_ROWS_PER_PAGE = 100;
+  const TERMINAL_UPLOAD_STATUSES = new Set(['done', 'duplicate', 'rejected']);
 
   const fileKinds = {
     audio: new Set(['mp3', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'wav', 'm4b']),
@@ -942,7 +943,7 @@
 
   function uploadSessionHasProgress(manifest) {
     return Boolean(manifest && Array.isArray(manifest.items) && manifest.items.some((item) =>
-      Number(item.offset) > 0 || Boolean(item.lastAttempt)));
+      !TERMINAL_UPLOAD_STATUSES.has(item.status) && (Number(item.offset) > 0 || Boolean(item.lastAttempt))));
   }
 
   function uploadRecoveryMessage() {
@@ -955,13 +956,13 @@
     if (state.uploadSourceFeedback) return state.uploadSourceFeedback;
     if (state.uploadRecoveryLoaded) {
       const items = state.uploadQueue ? state.uploadQueue.getItems() : [];
-      const actionableItems = items.filter((item) => !['done', 'duplicate', 'rejected'].includes(item.status));
+      const actionableItems = items.filter((item) => !TERMINAL_UPLOAD_STATUSES.has(item.status));
       if (!actionableItems.length) return 'L’inventaire restauré ne contient aucun transfert à reprendre. L’état reste dans cet onglet jusqu’à ce que vous l’effaciez explicitement.';
-      const missingSources = items.filter((item) => !['done', 'duplicate', 'rejected'].includes(item.status) && item.sourceAttached === false).length;
+      const missingSources = items.filter((item) => !TERMINAL_UPLOAD_STATUSES.has(item.status) && item.sourceAttached === false).length;
       if (missingSources) {
         return `File restaurée pour cet onglet : ${items.length} entrée(s). Resélectionnez explicitement le même dossier local pour associer les sources (${missingSources} à retrouver). Aucun transfert ne démarre automatiquement.`;
       }
-      const needsRemoteVerification = items.some((item) => item.status !== 'done'
+      const needsRemoteVerification = items.some((item) => !TERMINAL_UPLOAD_STATUSES.has(item.status)
         && (item.requiresRemoteVerification === true || Number(item.offset) > 0));
       if (!state.uploadGrant) {
         if (needsRemoteVerification) {
@@ -970,13 +971,13 @@
         return 'Les sources correspondent à la file restaurée. Choisissez à nouveau le dossier de destination Peergos; aucune reprise ne démarre automatiquement.';
       }
       const uncertainFirstAttempt = items.some((item) =>
-        item.requiresRemoteVerification === true && Number(item.offset) === 0 && item.status !== 'done');
+        item.requiresRemoteVerification === true && Number(item.offset) === 0 && !TERMINAL_UPLOAD_STATUSES.has(item.status));
       if (uncertainFirstAttempt) {
         return 'Une première tentative peut avoir atteint Peergos même si la progression reste à 0. Utilisez « Vérifier et réessayer » pour contrôler l’état distant avant tout nouvel envoi.';
       }
       const pendingVerification = items.some((item) =>
-        (item.requiresRemoteVerification === true && item.status !== 'done')
-        || (Number(item.offset) > 0 && item.status !== 'done'));
+        !TERMINAL_UPLOAD_STATUSES.has(item.status)
+        && (item.requiresRemoteVerification === true || Number(item.offset) > 0));
       if (pendingVerification) {
         return 'La destination et les sources ont été réautorisées. Pour chaque fichier partiel, utilisez « Vérifier et réessayer » : le dernier bloc distant sera comparé avant tout append.';
       }
@@ -1173,13 +1174,13 @@
       const removeDisabled = queueState.running && item.status !== 'queued';
       if (parts.remove.disabled !== removeDisabled) parts.remove.disabled = removeDisabled;
       const retryHidden = !['failed', 'needs-review', 'paused'].includes(item.status)
-        && !(item.requiresRemoteVerification === true && item.status !== 'done');
+        && !(item.requiresRemoteVerification === true && !TERMINAL_UPLOAD_STATUSES.has(item.status));
       if (parts.retry.hidden !== retryHidden) parts.retry.hidden = retryHidden;
       const retryDisabled = queueState.running || sourceMissing || state.uploadRecoveryBlocked || state.uploadDestinationMismatch || !state.uploadGrant || !state.clientReady;
       if (parts.retry.disabled !== retryDisabled) parts.retry.disabled = retryDisabled;
       const retryText = item.status === 'paused' ? 'Reprendre' : 'Vérifier et réessayer';
       if (parts.retry.textContent !== retryText) parts.retry.textContent = retryText;
-      const verificationError = item.requiresRemoteVerification === true && item.status !== 'done'
+      const verificationError = item.requiresRemoteVerification === true && !TERMINAL_UPLOAD_STATUSES.has(item.status)
         ? 'Une première tentative a pu atteindre Peergos même si la progression reste à 0. Vérifiez l’état distant avant tout nouvel envoi.'
         : '';
       const sourceError = sourceMissing
@@ -1266,7 +1267,8 @@
     }
     const hasRunnableSource = items.some((item) => ['queued', 'paused'].includes(item.status)
       && item.sourceAttached !== false && item.requiresRemoteVerification !== true);
-    const hasUnverifiedRemoteState = items.some((item) => item.requiresRemoteVerification === true && item.status !== 'done');
+    const hasUnverifiedRemoteState = items.some((item) =>
+      item.requiresRemoteVerification === true && !TERMINAL_UPLOAD_STATUSES.has(item.status));
     const canStart = Boolean(state.clientReady && state.uploadGrant) && !state.uploadRecoveryBlocked
       && !state.uploadDestinationMismatch && !hasUnverifiedRemoteState && hasRunnableSource;
     $('#upload-start').disabled = queueState.running || state.scanningLibrary || !canStart;
