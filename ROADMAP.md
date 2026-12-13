@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-13T02:08:48+01:00_
+_Dernière mise à jour : 2026-12-13T02:11:21+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -104,5 +104,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Intégré sur main. 20 tests synthétiques passent : annulation pendant l’attente CPU, arrêt confirmé du scope avant libération du verrou, second Ctrl-C pendant is-active et suppression du temporaire sans altérer la source. py_compile et git diff --check PASS. Aucun FFmpeg, cgroup, service, média, réseau, .env ou navigateur réel utilisé. Rapport QA_CYCLE36.md.
 - [x] **Cycle 37 — Audit des lacunes après les garde-fous média** (`DONE` — 2026-12-13T01:53:12+01:00)
   - Audit statique intégré à main : course confirmée dans stage_command music, où deux transactions peuvent toutes deux valider l’ancien metadata.json avant remplacement atomique et perdre une entrée. Aucun verrou musique commun; ajouts séquentiels couverts seulement. Comparaisons/licences consignées dans BENCHMARKS.md; QA_CYCLE37.md documente l’audit. Priorité I8/A9/E4, S=18. Piste secondaire: validation formelle du JSON Schema Draft 2020-12 (I6/A9/E4, S=13,5). Aucun code produit, média, secret, service ou navigateur touché. Diff-check PASS; dépôt et quatre worktrees propres.
-- [x] **Cycle 38 — Sérialisation des transactions du staging musical** (`DONE` — 2026-12-13T02:08:48+01:00)
-  - Intégré sur main : verrou flock POSIX par album couvrant toute la transaction musicale, échec fermé si indisponible; commit backend 000d7a1, test multiprocessus 64cecb4, rapport QA_CYCLE38.md. Validation après fusion : tests/phase5/test_ingest_media.py 49/49, py_compile ingest-media.py et test, git diff --check PASS. Test déterministe avec deux processus confirme contention OS, conservation des deux pistes et sources, refus du doublon sans corruption/temporaires. Revues backend, schéma et frontend effectuées; aucun changement UI requis. Aucun média utilisateur, .env, FFmpeg réel, réseau, Peergos, S3 ou stockage distant utilisé. Limite préexistante hors scope : max schema manquant sur les numéros track/disc à la racine d’un sidecar.
+- [ ] **Cycle 38 — Sérialisation des transactions du staging musical** (`IN_PROGRESS` — 2026-12-13T02:11:21+01:00)
+  - Le verrou et le test multiprocessus sont intégrés et validés sur main (Phase 5 49/49, py_compile, diff-check). QA_CYCLE38.md est commitée; la mise à jour BENCHMARKS.md du worker_db reste à fusionner avant le checkpoint DONE de l’orchestrateur principal.
