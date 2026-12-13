@@ -700,3 +700,38 @@ maximums `trackNumber`/`discNumber` du schéma racine (9999/999) et leur
 validation runtime racine, qui ne vérifie que le minimum, reste hors de ce
 cycle; les valeurs des pistes dans `tracks` sont bornées et les sidecars
 produits par l’ajout restent valides.
+
+## Cycle 39 — Bornes cohérentes des numéros racine du sidecar
+
+### Audit interne
+
+`ingest-metadata.schema.json` fixe `trackNumber` à l’intervalle 1–9999 et
+`discNumber` à 1–999 aussi bien à la racine (propriétés vers les lignes 65–66)
+que dans les objets `tracks` (vers les lignes 37–38). `_validated_metadata`
+refuse déjà booléens, non-entiers et valeurs sous le minimum, et contrôle les
+maxima par piste; la validation générique des champs racine omet les maxima.
+Un sidecar pouvait donc être accepté par le producteur tout en ne respectant
+pas le contrat déclaré.
+
+### Décision
+
+Aligner le contrôle runtime des champs racine sur les bornes du schéma, sans
+les rendre obligatoires et sans modifier la validation des pistes. Garder les
+sidecars legacy valides; les nombres entiers exacts aux bornes sont acceptés,
+tandis que booléens, zéro, négatifs, flottants, mauvaises classes et valeurs
+au-dessus des maxima sont refusés. Cette correction locale n’exige ni
+dépendance ni modification du format JSON.
+
+Le validateur Draft 2020-12 épinglé reste une amélioration distincte pour les
+tests/développeurs. Il apporterait une vérification générale du schéma, mais
+ne remplace pas les contrôles runtime ciblés et n’est pas requis pour corriger
+ce contrat de production. Aucun code externe n’est repris.
+
+### Priorisation
+
+Scores sur 10; `S=(I×A)/E`.
+
+| Amélioration évaluée | I | A | E | S | Décision |
+|---|---:|---:|---:|---:|---|
+| Aligner les maxima racine des numéros de piste/disque avec le schéma et tester bornes/types ainsi que le refus avant publication | 6 | 9 | 2 | 27 | Priorité retenue : contrat runtime incohérent, correction ciblée sans impact sur les sidecars valides |
+| Ajouter un validateur Draft 2020-12 épinglé aux tests et évaluer sa configuration reproductible | 6 | 9 | 4 | 13,5 | Candidat secondaire à évaluer après correction ciblée |
