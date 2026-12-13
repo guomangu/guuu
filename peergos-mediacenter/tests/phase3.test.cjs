@@ -1827,7 +1827,7 @@ test('Media Center retry treats replayed active playback as incomplete after an 
   assert.equal(puts[0].value.items['Film/replayed.mkv'].positionSeconds, 14, 'the replay checkpoint must be retained');
 });
 
-test('Media Center keeps failed PUTs visible and Retry resends the retained snapshot', async () => {
+test('Media Center keeps failed PUTs visible and Retry reloads before resending the retained snapshot', async () => {
   const { hooks, elements } = loadProgressPersistenceHarness();
   const item = { mediaPath: 'Film/write-retry.mkv' };
   const puts = [];
@@ -1849,11 +1849,124 @@ test('Media Center keeps failed PUTs visible and Retry resends the retained snap
   assert.equal(puts[0].value.items['Film/write-retry.mkv'].positionSeconds, 26);
 
   assert.equal(await hooks.retryProgressState(), true);
-  assert.equal(reads, 1, 'a valid already-loaded store does not need another GET to retry a failed PUT');
+  assert.equal(reads, 2, 'Retry must reload the remote document before resending a failed PUT');
   assert.equal(puts.length, 2);
   assert.deepEqual(puts[1].value, puts[0].value, 'Retry resends the retained complete snapshot');
   assert.equal(hooks.state.progressSaveBlocked, false);
   assert.equal(elements.get('#progress-state-warning').hidden, true);
+});
+
+test('Media Center failed PUT retry merges a fresh remote document before writing', async () => {
+  const { hooks } = loadProgressPersistenceHarness();
+  const item = { mediaPath: 'Film/remote-merge.mkv' };
+  const writes = [];
+  let reads = 0;
+  let remote = { items: { 'Film/existing.mkv': { positionSeconds: 20, updatedAt: 4, completed: false } } };
+  hooks.state.client = {
+    async readData() { reads += 1; return remote; },
+    async writeData(name, value) {
+      writes.push({ name, value: progressSnapshot(value) });
+      if (writes.length === 1) throw new Error('ambiguous write response');
+    },
+  };
+
+  assert.equal(await hooks.loadProgress(), true);
+  await hooks.persistProgress(item, { currentTime: 26, duration: 120, ended: false });
+  assert.equal(hooks.state.progressSaveBlocked, true);
+  remote = {
+    items: {
+      'Film/remote-merge.mkv': { positionSeconds: 8, durationSeconds: 120, updatedAt: 1, completed: false },
+      'Film/existing.mkv': { positionSeconds: 20, updatedAt: 4, completed: false },
+      'Film/added-remotely.mkv': { positionSeconds: 41, updatedAt: 5, completed: false },
+    },
+  };
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(reads, 2, 'the retry GET observes changes written after the failed PUT');
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].value.items['Film/remote-merge.mkv'].positionSeconds, 26, 'the more recent local playback checkpoint is merged');
+  assert.equal(writes[1].value.items['Film/existing.mkv'].positionSeconds, 20, 'pre-existing remote data survives');
+  assert.equal(writes[1].value.items['Film/added-remotely.mkv'].positionSeconds, 41, 'new remote data survives');
+});
+
+test('Media Center failed PUT retry leaves the write pending when its reload GET fails', async () => {
+  const { hooks, elements } = loadProgressPersistenceHarness();
+  const item = { mediaPath: 'Film/get-retry.mkv' };
+  const writes = [];
+  let reads = 0;
+  hooks.state.client = {
+    async readData() {
+      reads += 1;
+      if (reads === 2) throw Object.assign(new Error('HTTP 503 during retry'), { status: 503 });
+      return { items: { 'Film/other.mkv': { positionSeconds: reads === 1 ? 12 : 37, updatedAt: reads, completed: false } } };
+    },
+    async writeData(name, value) {
+      writes.push({ name, value: progressSnapshot(value) });
+      if (writes.length === 1) throw new Error('temporary write outage');
+    },
+  };
+
+  assert.equal(await hooks.loadProgress(), true);
+  await hooks.persistProgress(item, { currentTime: 31, duration: 120, ended: false });
+  assert.equal(writes.length, 1);
+
+  assert.equal(await hooks.retryProgressState(), false, 'a failed refresh cannot authorize another PUT');
+  assert.equal(reads, 2);
+  assert.equal(writes.length, 1, 'no second PUT is sent until the reload succeeds');
+  assert.ok(hooks.state.progressPendingSnapshot, 'the complete local snapshot remains pending');
+  assert.equal(elements.get('#progress-state-warning').hidden, false, 'the failed refresh remains visible');
+  assert.equal(elements.get('#retry-progress-state').disabled, false, 'Retry remains available');
+});
+
+test('Media Center completed-state conflicts use timestamps and favor completion on ties or invalid times', async (t) => {
+  const scenarios = [
+    ['newer remote completion wins over a local replay', 'newer', true],
+    ['equal timestamps keep remote completion', 'equal', true],
+    ['invalid remote timestamp keeps completion', 'invalid', true],
+    ['older remote completion yields to newer local playback', 'older', false],
+  ];
+
+  for (const [label, remoteTimestamp, expectedCompleted] of scenarios) {
+    await t.test(label, async () => {
+      const { hooks, getElement } = loadProgressPersistenceHarness();
+      const item = { mediaPath: `Film/conflict-${remoteTimestamp}.mkv` };
+      const player = getElement('#video-player');
+      player.hidden = false;
+      player.currentTime = 14;
+      player.duration = 120;
+      player.ended = false;
+      const key = item.mediaPath;
+      const writes = [];
+      let reads = 0;
+      hooks.state.client = {
+        async readData() {
+          reads += 1;
+          if (reads === 1) throw new Error('initial read unavailable');
+          const localUpdatedAt = hooks.state.progress.items[key].updatedAt;
+          const updatedAt = remoteTimestamp === 'newer' ? localUpdatedAt + 1
+            : remoteTimestamp === 'equal' ? localUpdatedAt
+              : remoteTimestamp === 'older' ? localUpdatedAt - 1 : 'invalid';
+          return { items: {
+            [key]: { positionSeconds: 0, durationSeconds: 120, updatedAt, completed: true },
+          } };
+        },
+        async writeData(name, value) { writes.push({ name, value: progressSnapshot(value) }); },
+      };
+
+      assert.equal(await hooks.loadProgress(), false);
+      hooks.state.activeMedia = item;
+      await hooks.persistProgress(item, player, false);
+      assert.equal(await hooks.retryProgressState(), true);
+      assert.equal(reads, 2);
+      assert.equal(hooks.state.progress.items[key].completed, expectedCompleted);
+      assert.equal(hooks.state.progress.items[key].positionSeconds, expectedCompleted ? 0 : 14);
+      assert.equal(writes.length, expectedCompleted ? 0 : 1, 'only a newer local replay requires a replacement PUT');
+      if (!expectedCompleted) {
+        assert.equal(writes[0].value.items[key].completed, false);
+        assert.equal(writes[0].value.items[key].positionSeconds, 14);
+      }
+    });
+  }
 });
 
 test('Media Center progress PUTs are serialized and coalesce pending snapshots to the latest position', async () => {
