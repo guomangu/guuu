@@ -1266,7 +1266,7 @@ function loadSeasonSelectorHarness() {
   const sourcePath = path.join(appRoot, 'assets/js/app.js');
   let source = fs.readFileSync(sourcePath, 'utf8');
   const playerStart = source.indexOf('  function openPlayer(item) {');
-  const playerEnd = source.indexOf('  async function persistProgress(', playerStart);
+  const playerEnd = source.indexOf('  async function loadCatalogCache(', playerStart);
   assert.ok(playerStart >= 0 && playerEnd > playerStart, 'player function boundaries support a test-only playback spy');
   source = source.slice(0, playerStart)
     + '  function openPlayer(item) { window.__seasonPlayCalls.push(item); }\n\n'
@@ -1581,4 +1581,480 @@ test('scanner indexes only the named synthetic unsupported-codec fixture for pla
   assert.equal(records[0].relativePath, 'synthetic-unsupported-codec.mkv', 'scanner paths are relative to the granted folder');
   assert.equal(records[0].type, 'movie');
   assert.deepEqual(records[0].subtitles, []);
+});
+
+function progressPersistenceElement() {
+  return {
+    textContent: '',
+    hidden: true,
+    disabled: false,
+    dataset: {},
+    style: {},
+    currentTime: 0,
+    duration: 120,
+    ended: false,
+    paused: true,
+    children: [],
+    addEventListener() {},
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    querySelectorAll() { return []; },
+    setAttribute() {},
+    removeAttribute() {},
+    load() {},
+    pause() { this.paused = true; },
+    play() { this.paused = false; return Promise.resolve(); },
+  };
+}
+
+function loadProgressPersistenceHarness() {
+  const elements = new Map();
+  const document = {
+    documentElement: { lang: '', dataset: {}, style: {} },
+    querySelector(selector) {
+      if (!elements.has(selector)) {
+        const element = progressPersistenceElement();
+        if (selector === '#retry-progress-state') element.hidden = false;
+        elements.set(selector, element);
+      }
+      return elements.get(selector);
+    },
+    querySelectorAll() { return []; },
+    createElement() { return progressPersistenceElement(); },
+    addEventListener() {},
+  };
+  const window = {
+    HTMLMediaElement: { MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 },
+    PEERGOS_API_BASE: '/peergos-api/v0',
+    location: { href: 'https://guuu.test/', search: '' },
+    addEventListener() {},
+    clearInterval() {},
+    setInterval() { return 1; },
+  };
+  const bootstrap = "  document.addEventListener('DOMContentLoaded', initialize, { once: true });\n})();";
+  let source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  assert.ok(source.includes(bootstrap), 'application bootstrap marker supports private progress-state instrumentation');
+  source = source.replace(bootstrap, [
+    '  window.__progressPersistenceTestHooks = { state, loadProgress, persistProgress, retryProgressState };',
+    bootstrap,
+  ].join('\n'));
+  const context = {
+    window,
+    document,
+    navigator: { language: 'fr' },
+    URL,
+    URLSearchParams,
+    console: { info() {}, warn() {}, error() {} },
+    setInterval() { return 1; },
+    clearInterval() {},
+    setTimeout,
+    clearTimeout,
+    Date,
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context, { filename: 'assets/js/app.js (progress persistence harness)' });
+  return {
+    hooks: window.__progressPersistenceTestHooks,
+    elements,
+    getElement(selector) { return document.querySelector(selector); },
+  };
+}
+
+function progressSnapshot(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+test('Media Center progress remains fail-closed after network, HTTP, JSON, or shape read errors', async (t) => {
+  const failures = [
+    ['network failure', async () => { throw new Error('network unavailable'); }],
+    ['HTTP 503', async () => { throw Object.assign(new Error('HTTP 503'), { status: 503 }); }],
+    ['invalid JSON', async () => { throw new SyntaxError('Unexpected token in JSON'); }],
+    ['missing items object', async () => ({})],
+    ['invalid JSON shape', async () => ({ items: [] })],
+    ['null items value', async () => ({ items: null })],
+  ];
+
+  for (const [label, createResult] of failures) {
+    await t.test(label, async () => {
+      const { hooks, elements } = loadProgressPersistenceHarness();
+      const puts = [];
+      hooks.state.client = {
+        readData: createResult,
+        async writeData(name, value) { puts.push({ name, value: progressSnapshot(value) }); },
+      };
+      const loaded = await hooks.loadProgress();
+      assert.equal(loaded, false, `${label} must keep the store unavailable`);
+      assert.equal(hooks.state.progressReady, false);
+      assert.equal(elements.get('#progress-state-warning').hidden, false, 'the persistence warning remains visible');
+      assert.equal(elements.get('#retry-progress-state').hidden, false, 'Retry stays visible with the warning');
+      assert.equal(elements.get('#retry-progress-state').disabled, false, 'Retry is available after a read failure');
+
+      hooks.state.activeMedia = { mediaPath: 'Film/test.mkv' };
+      await hooks.persistProgress(hooks.state.activeMedia, { currentTime: 23, duration: 120, ended: false });
+      assert.equal(puts.length, 0, 'a failed read must never trigger a replacement PUT');
+    });
+  }
+});
+
+test('Media Center accepts a 404 as a new empty progress store and saves its first checkpoint', async () => {
+  const { hooks, elements } = loadProgressPersistenceHarness();
+  const puts = [];
+  hooks.state.client = {
+    async readData() { return null; },
+    async writeData(name, value) { puts.push({ name, value: progressSnapshot(value) }); },
+  };
+
+  assert.equal(await hooks.loadProgress(), true);
+  assert.equal(hooks.state.progressReady, true);
+  assert.equal(elements.get('#progress-state-warning').hidden, true);
+  hooks.state.activeMedia = { mediaPath: 'Film/new.mkv' };
+  await hooks.persistProgress(hooks.state.activeMedia, { currentTime: 19, duration: 120, ended: false });
+
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].name, 'watch-progress.json');
+  assert.equal(puts[0].value.items['Film/new.mkv'].positionSeconds, 19);
+});
+
+test('Media Center retry loads remote data before writing and preserves a later checkpoint and other titles', async () => {
+  const { hooks, elements, getElement } = loadProgressPersistenceHarness();
+  const currentItem = { mediaPath: 'Film/current.mkv' };
+  const player = getElement('#video-player');
+  player.hidden = false;
+  player.currentTime = 23;
+  player.duration = 120;
+  player.ended = false;
+  const remote = {
+    items: {
+      'Film/current.mkv': { positionSeconds: 45, durationSeconds: 120, updatedAt: 12, completed: false },
+      'Film/other.mkv': { positionSeconds: 71, durationSeconds: 100, updatedAt: 11, completed: false },
+    },
+  };
+  let reads = 0;
+  const puts = [];
+  hooks.state.client = {
+    async readData() {
+      reads += 1;
+      if (reads === 1) throw new Error('temporary outage');
+      return remote;
+    },
+    async writeData(name, value) { puts.push({ name, value: progressSnapshot(value) }); },
+  };
+
+  assert.equal(await hooks.loadProgress(), false);
+  hooks.state.activeMedia = currentItem;
+  await hooks.persistProgress(currentItem, player);
+  assert.equal(puts.length, 0, 'local playback during an outage cannot overwrite the saved document');
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(reads, 2, 'Retry must read the remote document before enabling persistence');
+  assert.equal(elements.get('#progress-state-warning').hidden, true);
+  assert.equal(puts.length, 0, 'a remote checkpoint that is already further ahead needs no replacement PUT');
+  assert.equal(hooks.state.progress.items['Film/current.mkv'].positionSeconds, 45, 'the more advanced remote checkpoint wins');
+  assert.equal(hooks.state.progress.items['Film/other.mkv'].positionSeconds, 71, 'unrelated remote checkpoints are preserved');
+  assert.equal(player.currentTime, 45, 'the active player resumes from the more advanced remote checkpoint');
+});
+
+test('Media Center retry preserves local completion recorded during a read outage', async () => {
+  const { hooks, getElement } = loadProgressPersistenceHarness();
+  const currentItem = { mediaPath: 'Film/completed.mkv' };
+  const player = getElement('#video-player');
+  player.hidden = false;
+  player.currentTime = 119;
+  player.duration = 120;
+  player.ended = true;
+  const remote = {
+    items: {
+      'Film/completed.mkv': { positionSeconds: 115, durationSeconds: 120, updatedAt: 12, completed: false },
+      'Film/other.mkv': { positionSeconds: 54, durationSeconds: 100, updatedAt: 11, completed: false },
+    },
+  };
+  let reads = 0;
+  const puts = [];
+  hooks.state.client = {
+    async readData() {
+      reads += 1;
+      if (reads === 1) throw new Error('temporary outage');
+      return remote;
+    },
+    async writeData(name, value) { puts.push({ name, value: progressSnapshot(value) }); },
+  };
+
+  assert.equal(await hooks.loadProgress(), false);
+  hooks.state.activeMedia = currentItem;
+  await hooks.persistProgress(currentItem, player, true);
+  assert.equal(puts.length, 0, 'completion during an outage remains local until a safe read succeeds');
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].value.items['Film/completed.mkv'].completed, true, 'local completion must take precedence over an incomplete remote checkpoint');
+  assert.equal(puts[0].value.items['Film/completed.mkv'].positionSeconds, 0);
+  assert.equal(puts[0].value.items['Film/other.mkv'].positionSeconds, 54, 'unrelated remote progress remains intact');
+});
+
+test('Media Center retry treats replayed active playback as incomplete after an offline completion', async () => {
+  const { hooks, getElement } = loadProgressPersistenceHarness();
+  const currentItem = { mediaPath: 'Film/replayed.mkv' };
+  const player = getElement('#video-player');
+  player.hidden = false;
+  player.currentTime = 120;
+  player.duration = 120;
+  player.ended = true;
+  const remote = {
+    items: {
+      'Film/replayed.mkv': { positionSeconds: 5, durationSeconds: 120, updatedAt: 12, completed: false },
+    },
+  };
+  let reads = 0;
+  const puts = [];
+  hooks.state.client = {
+    async readData() {
+      reads += 1;
+      if (reads === 1) throw new Error('temporary outage');
+      return remote;
+    },
+    async writeData(name, value) { puts.push({ name, value: progressSnapshot(value) }); },
+  };
+
+  assert.equal(await hooks.loadProgress(), false);
+  hooks.state.activeMedia = currentItem;
+  await hooks.persistProgress(currentItem, player, true);
+  player.currentTime = 14;
+  player.ended = false;
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].value.items['Film/replayed.mkv'].completed, false, 'active replay must replace the stale completion marker');
+  assert.equal(puts[0].value.items['Film/replayed.mkv'].positionSeconds, 14, 'the replay checkpoint must be retained');
+});
+
+test('Media Center keeps failed PUTs visible and Retry reloads before resending the retained snapshot', async () => {
+  const { hooks, elements } = loadProgressPersistenceHarness();
+  const item = { mediaPath: 'Film/write-retry.mkv' };
+  const puts = [];
+  let reads = 0;
+  hooks.state.client = {
+    async readData() { reads += 1; return { items: {} }; },
+    async writeData(name, value) {
+      puts.push({ name, value: progressSnapshot(value) });
+      if (puts.length === 1) throw new Error('temporary write outage');
+    },
+  };
+
+  assert.equal(await hooks.loadProgress(), true);
+  await hooks.persistProgress(item, { currentTime: 26, duration: 120, ended: false });
+  assert.equal(hooks.state.progressSaveBlocked, true);
+  assert.equal(elements.get('#progress-state-warning').hidden, false, 'a failed PUT stays visible to the user');
+  assert.match(elements.get('#progress-state-message').textContent, /sauvegard/i);
+  assert.equal(elements.get('#retry-progress-state').disabled, false, 'Retry remains available after a failed PUT');
+  assert.equal(puts[0].value.items['Film/write-retry.mkv'].positionSeconds, 26);
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(reads, 2, 'Retry must reload the remote document before resending a failed PUT');
+  assert.equal(puts.length, 2);
+  assert.deepEqual(puts[1].value, puts[0].value, 'Retry resends the retained complete snapshot');
+  assert.equal(hooks.state.progressSaveBlocked, false);
+  assert.equal(elements.get('#progress-state-warning').hidden, true);
+});
+
+test('Media Center failed PUT retry merges a fresh remote document before writing', async () => {
+  const { hooks } = loadProgressPersistenceHarness();
+  const item = { mediaPath: 'Film/remote-merge.mkv' };
+  const writes = [];
+  let reads = 0;
+  let remote = { items: { 'Film/existing.mkv': { positionSeconds: 20, updatedAt: 4, completed: false } } };
+  hooks.state.client = {
+    async readData() { reads += 1; return remote; },
+    async writeData(name, value) {
+      writes.push({ name, value: progressSnapshot(value) });
+      if (writes.length === 1) throw new Error('ambiguous write response');
+    },
+  };
+
+  assert.equal(await hooks.loadProgress(), true);
+  await hooks.persistProgress(item, { currentTime: 26, duration: 120, ended: false });
+  assert.equal(hooks.state.progressSaveBlocked, true);
+  remote = {
+    items: {
+      'Film/remote-merge.mkv': { positionSeconds: 8, durationSeconds: 120, updatedAt: 1, completed: false },
+      'Film/existing.mkv': { positionSeconds: 20, updatedAt: 4, completed: false },
+      'Film/added-remotely.mkv': { positionSeconds: 41, updatedAt: 5, completed: false },
+    },
+  };
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(reads, 2, 'the retry GET observes changes written after the failed PUT');
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].value.items['Film/remote-merge.mkv'].positionSeconds, 26, 'the more recent local playback checkpoint is merged');
+  assert.equal(writes[1].value.items['Film/existing.mkv'].positionSeconds, 20, 'pre-existing remote data survives');
+  assert.equal(writes[1].value.items['Film/added-remotely.mkv'].positionSeconds, 41, 'new remote data survives');
+});
+
+test('Media Center failed PUT retry leaves the write pending when its reload GET fails', async () => {
+  const { hooks, elements } = loadProgressPersistenceHarness();
+  const item = { mediaPath: 'Film/get-retry.mkv' };
+  const writes = [];
+  let reads = 0;
+  hooks.state.client = {
+    async readData() {
+      reads += 1;
+      if (reads === 2) throw Object.assign(new Error('HTTP 503 during retry'), { status: 503 });
+      return { items: { 'Film/other.mkv': { positionSeconds: reads === 1 ? 12 : 37, updatedAt: reads, completed: false } } };
+    },
+    async writeData(name, value) {
+      writes.push({ name, value: progressSnapshot(value) });
+      if (writes.length === 1) throw new Error('temporary write outage');
+    },
+  };
+
+  assert.equal(await hooks.loadProgress(), true);
+  await hooks.persistProgress(item, { currentTime: 31, duration: 120, ended: false });
+  assert.equal(writes.length, 1);
+
+  assert.equal(await hooks.retryProgressState(), false, 'a failed refresh cannot authorize another PUT');
+  assert.equal(reads, 2);
+  assert.equal(writes.length, 1, 'no second PUT is sent until the reload succeeds');
+  assert.ok(hooks.state.progressPendingSnapshot, 'the complete local snapshot remains pending');
+  assert.equal(elements.get('#progress-state-warning').hidden, false, 'the failed refresh remains visible');
+  assert.equal(elements.get('#retry-progress-state').disabled, false, 'Retry remains available');
+});
+
+test('Media Center completed-state conflicts use timestamps and favor completion on ties or invalid times', async (t) => {
+  const scenarios = [
+    ['newer remote completion wins over a local replay', 'newer', true],
+    ['equal timestamps keep remote completion', 'equal', true],
+    ['invalid remote timestamp keeps completion', 'invalid', true],
+    ['older remote completion yields to newer local playback', 'older', false],
+  ];
+
+  for (const [label, remoteTimestamp, expectedCompleted] of scenarios) {
+    await t.test(label, async () => {
+      const { hooks, getElement } = loadProgressPersistenceHarness();
+      const item = { mediaPath: `Film/conflict-${remoteTimestamp}.mkv` };
+      const player = getElement('#video-player');
+      player.hidden = false;
+      player.currentTime = 14;
+      player.duration = 120;
+      player.ended = false;
+      const key = item.mediaPath;
+      const writes = [];
+      let reads = 0;
+      hooks.state.client = {
+        async readData() {
+          reads += 1;
+          if (reads === 1) throw new Error('initial read unavailable');
+          const localUpdatedAt = hooks.state.progress.items[key].updatedAt;
+          const updatedAt = remoteTimestamp === 'newer' ? localUpdatedAt + 1
+            : remoteTimestamp === 'equal' ? localUpdatedAt
+              : remoteTimestamp === 'older' ? localUpdatedAt - 1 : 'invalid';
+          return { items: {
+            [key]: { positionSeconds: 0, durationSeconds: 120, updatedAt, completed: true },
+          } };
+        },
+        async writeData(name, value) { writes.push({ name, value: progressSnapshot(value) }); },
+      };
+
+      assert.equal(await hooks.loadProgress(), false);
+      hooks.state.activeMedia = item;
+      await hooks.persistProgress(item, player, false);
+      assert.equal(await hooks.retryProgressState(), true);
+      assert.equal(reads, 2);
+      assert.equal(hooks.state.progress.items[key].completed, expectedCompleted);
+      assert.equal(hooks.state.progress.items[key].positionSeconds, expectedCompleted ? 0 : 14);
+      assert.equal(writes.length, expectedCompleted ? 0 : 1, 'only a newer local replay requires a replacement PUT');
+      if (!expectedCompleted) {
+        assert.equal(writes[0].value.items[key].completed, false);
+        assert.equal(writes[0].value.items[key].positionSeconds, 14);
+      }
+    });
+  }
+});
+
+test('Media Center local completion conflicts use timestamps and favor completion on ties or invalid times', async (t) => {
+  const scenarios = [
+    ['newer remote incomplete state wins over local completion', 'newer', false],
+    ['equal timestamps keep local completion', 'equal', true],
+    ['invalid remote timestamp keeps local completion', 'invalid', true],
+    ['older remote incomplete state yields to local completion', 'older', true],
+  ];
+
+  for (const [label, remoteTimestamp, expectedCompleted] of scenarios) {
+    await t.test(label, async () => {
+      const { hooks, getElement } = loadProgressPersistenceHarness();
+      const item = { mediaPath: `Film/local-complete-${remoteTimestamp}.mkv` };
+      const player = getElement('#video-player');
+      player.hidden = false;
+      player.currentTime = 120;
+      player.duration = 120;
+      player.ended = true;
+      const key = item.mediaPath;
+      const writes = [];
+      let reads = 0;
+      hooks.state.client = {
+        async readData() {
+          reads += 1;
+          if (reads === 1) throw new Error('initial read unavailable');
+          const localUpdatedAt = hooks.state.progress.items[key].updatedAt;
+          const updatedAt = remoteTimestamp === 'newer' ? localUpdatedAt + 1
+            : remoteTimestamp === 'equal' ? localUpdatedAt
+              : remoteTimestamp === 'older' ? localUpdatedAt - 1 : 'invalid';
+          return { items: {
+            [key]: { positionSeconds: 35, durationSeconds: 120, updatedAt, completed: false },
+          } };
+        },
+        async writeData(name, value) { writes.push({ name, value: progressSnapshot(value) }); },
+      };
+
+      assert.equal(await hooks.loadProgress(), false);
+      hooks.state.activeMedia = item;
+      await hooks.persistProgress(item, player, true);
+      assert.equal(await hooks.retryProgressState(), true);
+      assert.equal(reads, 2);
+      assert.equal(hooks.state.progress.items[key].completed, expectedCompleted);
+      assert.equal(hooks.state.progress.items[key].positionSeconds, expectedCompleted ? 0 : 35);
+      assert.equal(writes.length, expectedCompleted ? 1 : 0);
+      if (expectedCompleted) {
+        assert.equal(writes[0].value.items[key].completed, true);
+        assert.equal(writes[0].value.items[key].positionSeconds, 0);
+      }
+    });
+  }
+});
+
+test('Media Center progress PUTs are serialized and coalesce pending snapshots to the latest position', async () => {
+  const { hooks } = loadProgressPersistenceHarness();
+  const writes = [];
+  let activeWrites = 0;
+  let maximumActiveWrites = 0;
+  let persisted = null;
+  hooks.state.client = {
+    async readData() { return { items: {} }; },
+    writeData(name, value) {
+      const snapshot = progressSnapshot(value);
+      activeWrites += 1;
+      maximumActiveWrites = Math.max(maximumActiveWrites, activeWrites);
+      return new Promise((resolve) => writes.push({ name, snapshot, complete() { activeWrites -= 1; persisted = snapshot; resolve(200); } }));
+    },
+  };
+  await hooks.loadProgress();
+  const item = { mediaPath: 'Film/queue.mkv' };
+  hooks.state.activeMedia = item;
+  const player = { currentTime: 11, duration: 120, ended: false };
+  const first = hooks.persistProgress(item, player);
+  player.currentTime = 22;
+  const second = hooks.persistProgress(item, player);
+  player.currentTime = 33;
+  const third = hooks.persistProgress(item, player);
+
+  assert.equal(writes.length, 1, 'only one PUT may be active before its deferred response');
+  assert.equal(writes[0].snapshot.items['Film/queue.mkv'].positionSeconds, 11);
+  writes[0].complete();
+  for (let turn = 0; turn < 10 && writes.length < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(writes.length, 2, 'pending updates are coalesced into one follow-up PUT');
+  assert.equal(writes[1].snapshot.items['Film/queue.mkv'].positionSeconds, 33);
+  writes[1].complete();
+  await Promise.all([first, second, third]);
+
+  assert.equal(maximumActiveWrites, 1, 'there must never be overlapping progress PUTs');
+  assert.equal(activeWrites, 0);
+  assert.equal(persisted.items['Film/queue.mkv'].positionSeconds, 33, 'the latest checkpoint must win');
 });
