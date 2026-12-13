@@ -1245,7 +1245,10 @@ def main(
         cpu_before = _translate_resource_error(
             translate, controller.read_cpu_snapshot, proc_root, allowed_cpus,
         )
-        initial_host_memory = _read_meminfo(proc_root / "meminfo")
+        try:
+            initial_host_memory = _read_meminfo(proc_root / "meminfo")
+        except (OSError, ValueError, IndexError, RunnerError):
+            raise RunnerError("Could not read the initial host RAM measurement safely.") from None
         initial_memory, initial_cpus = _translate_resource_error(
             translate,
             controller.effective_resource_envelope,
