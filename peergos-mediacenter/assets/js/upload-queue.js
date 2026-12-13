@@ -498,18 +498,36 @@
       };
     }
 
+    function sessionDestinationFingerprint(candidate) {
+      if (restoredSession && !destinationFingerprintConfirmed) {
+        // Keep only the original hash bound to the restored manifest until
+        // the user reauthorizes and the selected grant matches it.
+        return typeof expectedDestinationFingerprint === "string" && expectedDestinationFingerprint
+          ? expectedDestinationFingerprint
+          : null;
+      }
+      if (typeof candidate === "string" && candidate) return candidate;
+      if (typeof activeDestinationFingerprint === "string" && activeDestinationFingerprint) {
+        return activeDestinationFingerprint;
+      }
+      // This is retained only as hash metadata while a restored destination
+      // grant is unverified. It never flips destinationFingerprintConfirmed.
+      if (typeof expectedDestinationFingerprint === "string" && expectedDestinationFingerprint) {
+        return expectedDestinationFingerprint;
+      }
+      return null;
+    }
+
     function getSessionItemManifest(itemOrId) {
       const item = typeof itemOrId === "string"
         ? entries.find((entry) => entry.id === itemOrId)
         : entries.find((entry) => entry === itemOrId || (itemOrId && entry.id === itemOrId.id));
       if (!item) return null;
-      return sessionManifest(activeDestinationFingerprint, [serializeSessionItem(item)]);
+      return sessionManifest(sessionDestinationFingerprint(), [serializeSessionItem(item)]);
     }
 
     function getSessionManifest(destinationFingerprint) {
-      const fingerprint = destinationFingerprint === undefined
-        ? activeDestinationFingerprint
-        : destinationFingerprint;
+      const fingerprint = sessionDestinationFingerprint(destinationFingerprint);
       return sessionManifest(fingerprint, entries.map(serializeSessionItem));
     }
 
