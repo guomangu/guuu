@@ -848,6 +848,132 @@ test('scanner recurses only through approved grants and returns normalized media
   assert.deepEqual(Array.from(records[0].subtitles, (track) => track.lang), ['fr']);
 });
 
+test('scanner traverses folder files a constant number of times and preserves film and music output order', async () => {
+  const traversalMethods = new Set([
+    'every', 'filter', 'find', 'findIndex', 'flat', 'flatMap', 'forEach', 'includes',
+    'indexOf', 'lastIndexOf', 'map', 'reduce', 'reduceRight', 'slice', 'some',
+  ]);
+  function countFolderTraversals(sourceFiles) {
+    const stats = { passes: 0, indexReads: 0 };
+    const files = new Proxy(sourceFiles, {
+      get(target, property, receiver) {
+        if (property === Symbol.iterator) {
+          const iterator = Reflect.get(target, property, target);
+          return function countedIterator() {
+            stats.passes += 1;
+            return iterator.call(target);
+          };
+        }
+        if (traversalMethods.has(property)) {
+          const method = Array.prototype[property];
+          return function countedMethod(...args) {
+            stats.passes += 1;
+            return Reflect.apply(method, target, args);
+          };
+        }
+        if (typeof property === 'string' && /^(?:0|[1-9]\d*)$/.test(property)) stats.indexReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    return {
+      files,
+      traversalCount() {
+        return stats.passes + Math.floor(stats.indexReads / sourceFiles.length);
+      },
+    };
+  }
+  const { scanner } = loadMediaScanner(async () => jsonResponse({}));
+
+  async function scanFilms(count) {
+    const names = Array.from({ length: count }, (_unused, index) => `Film_${String(index + 1).padStart(2, '0')}.mkv`);
+    const { files, traversalCount } = countFolderTraversals([
+      ...names,
+      'Poster.PNG',
+      'BackDrop.JpG',
+      'Sub_FR.vtt',
+      'loose_en.vtt',
+      'metadata.json',
+    ]);
+    const client = {
+      async listFolder(_grantId, folderPath) {
+        return folderPath === '' ? { files: [], subFolders: ['Films'] } : { files, subFolders: [] };
+      },
+      async readFile(_grantId, relativePath) {
+        assert.equal(relativePath, 'Films/metadata.json');
+        return JSON.stringify({
+          subtitles: [{ lang: 'fr', file: 'Captions/Sub_FR.vtt', label: 'Sous-titres français' }],
+        });
+      },
+    };
+    const records = await scanner.scan(client, [{ grantId: `film-${count}`, stale: false }]);
+    const output = Array.from(records, (record) => ({
+      title: record.title,
+      type: record.type,
+      mediaPath: record.mediaPath,
+      posterPath: record.posterPath,
+      backdropPath: record.backdropPath,
+      subtitles: Array.from(record.subtitles, (subtitle) => ({
+        lang: subtitle.lang,
+        label: subtitle.label,
+        path: subtitle.path,
+      })),
+    }));
+    return { output, passes: traversalCount() };
+  }
+
+  const oneFilm = await scanFilms(1);
+  const manyFilms = await scanFilms(12);
+  const expectedFilm = (number) => ({
+    title: `Film ${String(number).padStart(2, '0')}`,
+    type: 'movie',
+    mediaPath: `Films/Film_${String(number).padStart(2, '0')}.mkv`,
+    posterPath: 'Films/Poster.PNG',
+    backdropPath: 'Films/BackDrop.JpG',
+    subtitles: [{ lang: 'fr', label: 'Sous-titres français', path: 'Films/Sub_FR.vtt' }],
+  });
+  assert.deepEqual(oneFilm.output, [expectedFilm(1)]);
+  assert.deepEqual(manyFilms.output, Array.from({ length: 12 }, (_unused, index) => expectedFilm(index + 1)));
+  assert.equal(manyFilms.passes, oneFilm.passes, 'the number of full folder-file passes must not grow with media count');
+  assert.equal(oneFilm.passes, 1, 'folder files are indexed in one pass');
+
+  const { files: musicFiles, traversalCount: musicTraversalCount } = countFolderTraversals([
+    '01 - Opening.mp3', '02 - Theme.mp3', '03 - Bonus.mp3', 'metadata.json',
+  ]);
+  const musicClient = {
+    async listFolder(_grantId, folderPath) {
+      return folderPath === '' ? { files: [], subFolders: ['Album'] } : { files: musicFiles, subFolders: [] };
+    },
+    async readFile(_grantId, relativePath) {
+      assert.equal(relativePath, 'Album/metadata.json');
+      return JSON.stringify({
+        type: 'music',
+        title: 'The Album',
+        artist: 'Example Artist',
+        album: 'The Album',
+        tracks: [
+          { audioFile: '01 - Opening.mp3', title: 'Opening Theme', trackNumber: 1, discNumber: 1 },
+          { audioFile: '02 - Theme.mp3', title: 'Second Track', trackNumber: 2, discNumber: 1 },
+          { audioFile: '03 - Bonus.mp3', title: 'Bonus Track', trackNumber: 3, discNumber: 2 },
+        ],
+      });
+    },
+  };
+  const musicRecords = await scanner.scan(musicClient, [{ grantId: 'music', stale: false }]);
+  assert.deepEqual(Array.from(musicRecords, (record) => ({
+    title: record.title,
+    mediaPath: record.mediaPath,
+    artist: record.artist,
+    album: record.album,
+    trackNumber: record.trackNumber,
+    discNumber: record.discNumber,
+  })), [
+    { title: 'Opening Theme', mediaPath: 'Album/01 - Opening.mp3', artist: 'Example Artist', album: 'The Album', trackNumber: 1, discNumber: 1 },
+    { title: 'Second Track', mediaPath: 'Album/02 - Theme.mp3', artist: 'Example Artist', album: 'The Album', trackNumber: 2, discNumber: 1 },
+    { title: 'Bonus Track', mediaPath: 'Album/03 - Bonus.mp3', artist: 'Example Artist', album: 'The Album', trackNumber: 3, discNumber: 2 },
+  ]);
+  assert.equal(musicTraversalCount(), 1, 'music folder files are indexed in one pass');
+});
+
 test('scanner rejects folder failures and every traversal ceiling instead of returning partial catalogs', async (t) => {
   const apiRoot = '/peergos-api/v0/folder/synthetic-grant';
   const rootListing = (subFolders = [], files = []) => ({ files, subFolders });
@@ -1736,7 +1862,7 @@ test('scanner indexes only the named synthetic unsupported-codec fixture for pla
   assert.equal(records[0].title, 'synthetic-unsupported-codec');
   assert.equal(records[0].relativePath, 'synthetic-unsupported-codec.mkv', 'scanner paths are relative to the granted folder');
   assert.equal(records[0].type, 'movie');
-  assert.deepEqual(records[0].subtitles, []);
+  assert.deepEqual(Array.from(records[0].subtitles), []);
 });
 
 function progressPersistenceElement() {
