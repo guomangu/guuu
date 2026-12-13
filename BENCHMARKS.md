@@ -807,7 +807,7 @@ publié et que les sorties valides restent acceptées.
 
 ### Suivi distinct — fiabilité du test de surveillance mémoire
 
-L'échec du test auxiliaire
+Avant le Cycle 41, l'échec du test auxiliaire
 `HostMemoryGateTests.test_runtime_headroom_drop_kills_and_confirms_scope_inactive`
 dans `tests/phase5/test_media_resource_caps.py` est un problème de séquencement
 du harnais, séparé du rapprochement de schéma. Le test ne fournit que deux
@@ -818,15 +818,14 @@ l'attente du budget CPU initial, avant la création du processus. Sa valeur,
 runtime que l'assertion de message attend. Ce test ne prouve alors ni l'arrêt
 d'un processus déjà lancé ni la confirmation d'inactivité du scope.
 
-Le suivi prévu est de fournir un échantillon suffisant aussi pour l'attente
-initiale, puis de faire chuter la mémoire disponible à l'échantillon runtime,
-et de garder les assertions sur l'arrêt et l'inactivité du scope. Le test
-doit également couvrir explicitement le refus pré-lancement dans un cas
-distinct.
+Le Cycle 41 a fourni un échantillon suffisant pour le précontrôle et
+l'attente CPU initiale avant la baisse runtime, puis a isolé le refus
+pré-lancement dans un test distinct. Les processus, la scope et le verrou
+sont simulés; `ingest-media.py` n'a pas été modifié.
 
 | Amélioration évaluée | I | A | E | S = (I×A)/E | Décision |
 |---|---:|---:|---:|---:|---|
-| Rendre déterministe le test de chute mémoire pour couvrir séparément le refus initial et l'arrêt runtime | 8 | 9 | 2 | 36 | À traiter comme correction de fiabilité du harnais, hors du résultat de conformité du schéma |
+| Rendre déterministe le test de chute mémoire pour couvrir séparément le refus initial et l'arrêt runtime | 8 | 9 | 2 | 36 | Réalisé en test-only au Cycle 41; validation et limites dans [QA_CYCLE41.md](QA_CYCLE41.md) |
 
 ### Candidat restant — couverture différentielle complète
 
@@ -841,3 +840,41 @@ différences subsistent dans des chemins peu exercés.
 | Amélioration évaluée | I | A | E | S = (I×A)/E | Décision |
 |---|---:|---:|---:|---:|---|
 | Comparer chaque champ facultatif et règle conditionnelle du producteur au schéma, puis couvrir les divergences restantes | 6 | 9 | 5 | 10,8 | Backlog de fiabilité après les corrections bornées du Cycle 40 |
+
+## Cycle 41 — Test déterministe du garde mémoire runtime
+
+Le test de chute mémoire utilisait deux échantillons seulement. Le second
+était lu pendant l'attente du budget CPU initial, avant tout spawn, et
+déclenchait donc le refus pré-lancement au lieu de tester l'arrêt runtime.
+Le backend a confirmé que le garde de production respecte ce chemin de refus;
+le défaut concernait le séquencement et le message attendu par le test.
+
+Le changement intégré (`a1510ae`) est limité à
+`tests/phase5/test_media_resource_caps.py`. Le test utilise trois valeurs
+`[805306368, 805306368, 536870911]`, un faux processus et des mocks de la
+commande de scope, du verrou et du processus. Il vérifie qu'après le timeout
+simulé, le runtime arrête la scope, la confirme inactive, récolte le lanceur
+et ne libère le verrou qu'ensuite. Un test distinct prouve que le précontrôle
+refuse le travail sans acquérir de verrou ni démarrer de processus.
+
+Validations intégrées : les deux tests ciblés **2/2**; le module de limites
+mémoire filtré **38/38**, sans échec, erreur ni skip; toute la découverte
+Phase 5 avec `CgroupIntegrationTests` explicitement exclue : **147 tests,
+0 échec, 0 erreur, 2 ignorés**. `py_compile` et `git diff --check` passent.
+Les détails et les commandes exécutées figurent dans [QA_CYCLE41.md](QA_CYCLE41.md).
+Le jalon reste `IN_PROGRESS` jusqu'au checkpoint de l'orchestrateur.
+
+### Candidat séparé — fermeture du descripteur de verrou média
+
+L'audit du helper `_media_process_lock` a relevé un chemin rare : après
+`os.open`, une erreur `OSError` générique de `os.fstat`, `os.fchmod` ou
+`fcntl.flock` remonte sans fermer le descripteur. Les branches
+`BlockingIOError` et métadonnées invalides le ferment explicitement. Dans un
+CLI à durée courte, la sortie du processus ferme le descripteur; des appels
+répétés dans un interpréteur long-vivant pourraient les accumuler. Aucun
+changement runtime n'a été fait au Cycle 41; le cas mérite une régression
+synthétique qui injecte ces erreurs et vérifie la fermeture.
+
+| Amélioration évaluée | I | A | E | S = (I×A)/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Fermer le descripteur acquis dans chaque échec post-`open` du verrou média, avec régressions pour `fstat`, `fchmod` et `flock` | 3 | 8 | 1 | 24 | Candidat de fiabilité à faible fréquence; priorité moindre que les garanties du garde runtime |
