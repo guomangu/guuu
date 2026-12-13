@@ -1730,5 +1730,4 @@ utiliser le réseau. Les tests mock du lanceur couvrent commande, ordre,
 `shell=False`, échec, opt-in et interruption.
 
 Voir [`QA_VALIDATION_RUNNER.md`](QA_VALIDATION_RUNNER.md) pour les commandes,
-les modules inclus/exclus et la limite de validation; le passage final sur
-`main` est consigné par l’orchestrateur après fusion.
+les modules inclus/exclus, les limites et les résultats exécutés sur `main`.

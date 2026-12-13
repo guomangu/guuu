@@ -85,19 +85,29 @@ l’ajout uniquement après `--include-ingestion`, la racine dérivée de
 propagation visible des codes et le comportement Ctrl-C. Aucun vrai processus
 de validation n’est lancé par ces régressions.
 
-## Résultats avant intégration finale
-
-Depuis le worktree isolé `worker_tests` :
+## Résultats intégrés sur `main`
 
 - `python3 -B -m unittest -v tests.phase5.test_project_validation_runner` :
   **7/7 réussis**.
 - `python3 -B tools/run_validation.py` : **6/6 suites PASS**, code global 0.
-  P3 **131/131**, calendrier **23/23**, Phase 4 sur 9 fichiers, Preview
-  **61/61**, subset Phase 5 **23/23**, audit **8/8 manifestes**.
+  P3 **131/131**, calendrier **23/23**, Phase 4 **157/157 sur 9 fichiers**,
+  Preview **61/61**, sous-ensemble Phase 5 **23/23**, audit **8/8 manifestes**.
+- P3, calendrier et Phase 4 ont aussi été relancés séparément sur `main` :
+  **131/131**, **23/23**, **157/157**, sans échec ni skip.
 - `python3 -B tools/run_validation.py --help` : PASS; l’aide mentionne
-  explicitement l’opt-in ingestion et le risque réseau de pip.
+  explicitement l’opt-in ingestion et le risque réseau de pip, et précise
+  l’usage de listeners synthétiques loopback pour Preview.
 
-L’orchestrateur doit refaire le passage complet depuis le dépôt principal
-après intégration des branches. Ces validations hermétiques n’établissent pas
-la disponibilité de `guuu.fr`, l’authentification, les grants, le stockage
-Peergos/S3, les codecs ou un fonctionnement en production.
+L’option `--include-ingestion` n’a pas été utilisée; pip et l’index de paquets
+n’ont donc pas été sollicités par ce passage. Les tests Preview utilisent
+uniquement des handlers HTTP synthétiques sur loopback/ports éphémères; aucune
+requête vers un réseau public, la production, Peergos ou S3 n’a été faite, et
+aucun service externe ou long-running n’a été contacté. L’utilisateur a
+autorisé pour un futur inventaire une découverte passive en lecture seule de
+ses deux téléviseurs UHD; l’association, l’ouverture de session, les commandes
+et le cast restent interdits. Ce cycle n’a effectué aucun scan LAN ni aucune
+découverte. Aucune décision d’architecture Cast n’est prise par ce cycle.
+
+Ces validations hermétiques n’établissent pas la disponibilité de `guuu.fr`,
+l’authentification, les grants, le stockage Peergos/S3, les codecs ou un
+fonctionnement en production.
