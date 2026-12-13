@@ -117,7 +117,7 @@
           <div class="hero-shade"></div>
           <div class="hero-content">
             <p class="eyebrow"><span class="eyebrow-dot"></span> À DÉCOUVRIR</p>
-            <h2 id="hero-title">Votre prochaine histoire commence ici.</h2>
+            <h2 id="hero-title" class="view-focus-target" tabindex="-1">Votre prochaine histoire commence ici.</h2>
             <p id="hero-meta" class="hero-meta">Ajoutez un dossier pour parcourir vos médias.</p>
             <p id="hero-overview" class="hero-overview">Votre bibliothèque reste privée dans Peergos. Choisissez un dossier pour commencer.</p>
             <div class="hero-actions">
@@ -161,7 +161,7 @@
       </section>
 
       <section id="library-view" class="view" aria-labelledby="library-title" hidden>
-        <div class="library-heading"><div><p id="library-eyebrow" class="eyebrow">BIBLIOTHÈQUE</p><h1 id="library-title">Films</h1><p id="library-description" class="muted-copy">Parcourez les médias de vos dossiers accordés.</p></div><div class="filter-pills" role="group" aria-label="Trier les médias"><button class="filter-pill is-active" data-sort="recent" type="button">Récents</button><button class="filter-pill" data-sort="title" type="button">Titre</button></div></div>
+        <div class="library-heading"><div><p id="library-eyebrow" class="eyebrow">BIBLIOTHÈQUE</p><h1 id="library-title" class="view-focus-target" tabindex="-1">Films</h1><p id="library-description" class="muted-copy">Parcourez les médias de vos dossiers accordés.</p></div><div class="filter-pills" role="group" aria-label="Trier les médias"><button class="filter-pill is-active" data-sort="recent" type="button">Récents</button><button class="filter-pill" data-sort="title" type="button">Titre</button></div></div>
         <div id="library-grid" class="media-grid"></div>
         <nav id="library-pagination" class="media-pagination" aria-label="Pagination de la bibliothèque" hidden>
           <button id="library-page-prev" class="button button-quiet" type="button" aria-label="Page précédente de la bibliothèque" aria-controls="library-grid">Précédente</button>
@@ -177,7 +177,7 @@
         <div class="detail-layout">
           <div class="detail-poster-wrap"><img id="detail-poster" class="detail-poster" alt="" hidden><div id="detail-poster-fallback" class="poster-fallback large" aria-hidden="true">✦</div></div>
           <div class="detail-copy">
-            <p id="detail-type" class="eyebrow">FILM</p><h1 id="detail-title">Titre</h1><p id="detail-meta" class="detail-meta"></p>
+            <p id="detail-type" class="eyebrow">FILM</p><h1 id="detail-title" class="view-focus-target" tabindex="-1">Titre</h1><p id="detail-meta" class="detail-meta"></p>
             <div id="detail-tags" class="tag-list"></div><p id="detail-overview" class="detail-overview"></p>
             <p id="detail-cast" class="detail-cast"></p>
             <div class="detail-actions"><button id="detail-play" class="button button-primary" type="button">▶ Lire</button><button id="detail-close" class="button button-glass" type="button">Fermer</button></div>
@@ -196,7 +196,7 @@
 
       <section id="player-view" class="view player-view" aria-labelledby="player-title" hidden>
         <button id="player-back" class="back-button" type="button"><span aria-hidden="true">←</span> Retour</button>
-        <div class="player-heading"><div><p id="player-type" class="eyebrow">LECTURE EN COURS</p><h1 id="player-title">Titre</h1><p id="player-subtitle" class="muted-copy"></p></div><span class="privacy-label"><span class="privacy-dot"></span> Lecture depuis Peergos</span></div>
+        <div class="player-heading"><div><p id="player-type" class="eyebrow">LECTURE EN COURS</p><h1 id="player-title" class="view-focus-target" tabindex="-1">Titre</h1><p id="player-subtitle" class="muted-copy"></p></div><span class="privacy-label"><span class="privacy-dot"></span> Lecture depuis Peergos</span></div>
         <div id="player-stage" class="player-stage">
           <video id="video-player" controls playsinline preload="metadata" hidden></video>
           <audio id="audio-player" controls preload="metadata" hidden></audio>
