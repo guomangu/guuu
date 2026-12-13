@@ -97,6 +97,14 @@ def _required(values: Mapping[str, str], key: str, default: str | None = None) -
     return value
 
 
+def _translate_resource_error(error_type, operation, *args, **kwargs):
+    """Convert only a known safe resource-module error into a runner error."""
+    try:
+        return operation(*args, **kwargs)
+    except error_type as error:
+        raise RunnerError(str(error)) from None
+
+
 def _container_name(values: Mapping[str, str]) -> str:
     name = _required(values, "PEERGOS_CONTAINER_NAME", CONTAINER_NAME)
     if not CONTAINER_NAME_RE.fullmatch(name):
@@ -193,7 +201,7 @@ def _resource_settings(values: Mapping[str, str], memory_cap_bytes: int, cpu_cap
     if not raw_share.isdecimal() or not 1 <= int(raw_share) <= 30:
         raise RunnerError("PEERGOS_RESOURCE_SHARE_PERCENT must be an integer from 1 to 30.")
     share = int(raw_share)
-    minimum_memory = parse_size(_required(values, "PEERGOS_RESOURCE_MEMORY_MIN", "768m"))
+    minimum_memory = parse_size(_required(values, "PEERGOS_RESOURCE_MEMORY_MIN", "512m"))
     raw_cpu_min = _required(values, "PEERGOS_RESOURCE_CPU_MIN", "0.01")
     try:
         minimum_cpu = float(raw_cpu_min)
@@ -235,7 +243,8 @@ def _java_options_for_budget(configured: str, budget) -> str:
     if heap_mib < 64:
         raise RunnerError("Adaptive RAM budget cannot provide at least 64 MiB of JVM heap.")
     configured_xms = min(xms_values) if xms_values else 128 * 1024**2
-    xms_mib = min(heap_mib, max(64, configured_xms // (1024**2)))
+    conservative_xms_mib = max(64, heap_mib // 4)
+    xms_mib = min(heap_mib, max(64, min(configured_xms // (1024**2), conservative_xms_mib)))
     active_processors = min(processors) if processors else budget.java_active_processors
     active_processors = max(1, min(active_processors, budget.java_active_processors))
     return f"-Xms{xms_mib}m -Xmx{heap_mib}m -XX:ActiveProcessorCount={active_processors}"
@@ -915,17 +924,26 @@ def main(
         _assert_ports_free(values)
         budget_module = _load_local_module("peergos_resource_budget")
         controller = _load_local_module("peergos_resource_controller")
-        allowed_cpus = controller.allowed_cpu_ids()
-        cpu_before = controller.read_cpu_snapshot(proc_root, allowed_cpus)
+        translate = budget_module.ResourceBudgetError
+        allowed_cpus = _translate_resource_error(translate, controller.allowed_cpu_ids)
+        cpu_before = _translate_resource_error(
+            translate, controller.read_cpu_snapshot, proc_root, allowed_cpus,
+        )
         initial_host_memory = _read_meminfo(proc_root / "meminfo")
-        initial_memory, initial_cpus = controller.effective_resource_envelope(
-            initial_host_memory, allowed_cpus, proc_root=proc_root,
+        initial_memory, initial_cpus = _translate_resource_error(
+            translate,
+            controller.effective_resource_envelope,
+            initial_host_memory,
+            allowed_cpus,
+            proc_root=proc_root,
         )
         if initial_memory < minimum_available:
             raise RunnerError("Effective host/cgroup memory is below the calculated minimum for Peergos startup.")
         if initial_cpus < minimum_cpu:
             raise RunnerError("Parent cgroup CPU capacity is below PEERGOS_RESOURCE_CPU_MIN; refusing to exceed it.")
-        pressure = check_resource_gate(
+        pressure = _translate_resource_error(
+            translate,
+            check_resource_gate,
             proc_root=proc_root,
             sleeper=sleeper,
             samples=5,
@@ -938,13 +956,23 @@ def main(
                 f"Host swap pressure is {pressure.severity}; the startup RAM share is {pressure.share_percent}%.",
                 file=sys.stderr,
             )
-        cpu_after = controller.read_cpu_snapshot(proc_root, allowed_cpus)
-        idle_fraction = controller.idle_fraction_between(cpu_before, cpu_after)
-        host_memory_available = _read_meminfo(proc_root / "meminfo")
-        mem_available, effective_cpus = controller.effective_resource_envelope(
-            host_memory_available, allowed_cpus, proc_root=proc_root,
+        cpu_after = _translate_resource_error(
+            translate, controller.read_cpu_snapshot, proc_root, allowed_cpus,
         )
-        budget = budget_module.compute_startup_budget(
+        idle_fraction = _translate_resource_error(
+            translate, controller.idle_fraction_between, cpu_before, cpu_after,
+        )
+        host_memory_available = _read_meminfo(proc_root / "meminfo")
+        mem_available, effective_cpus = _translate_resource_error(
+            translate,
+            controller.effective_resource_envelope,
+            host_memory_available,
+            allowed_cpus,
+            proc_root=proc_root,
+        )
+        budget = _translate_resource_error(
+            translate,
+            budget_module.compute_startup_budget,
             mem_available_bytes=mem_available,
             idle_fraction=idle_fraction,
             available_cpus=effective_cpus,
