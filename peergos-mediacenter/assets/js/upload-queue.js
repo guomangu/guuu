@@ -4,6 +4,10 @@
   const MAX_CHUNK_BYTES = 1 * 1024 * 1024;
   const MAX_RANGE_COMPARE_PART_BYTES = 1024 * 1024;
   const DEFAULT_CHUNK_BYTES = 1 * 1024 * 1024;
+  const CONSERVATIVE_CHUNK_BYTES = 256 * 1024;
+  const MODERATE_CHUNK_BYTES = 512 * 1024;
+  const MIN_ADAPTIVE_CHUNK_BYTES = 64 * 1024;
+  const CHUNK_RECOVERY_STEP_BYTES = 64 * 1024;
   const MAX_UPLOAD_DUTY_CYCLE_PERCENT = 30;
   const DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT = 30;
   const PACING_SLICE_MS = 25;
@@ -78,6 +82,23 @@
 
   function configuredLimit(value, fallback, hardMaximum) {
     return Number.isSafeInteger(value) && value > 0 ? Math.min(value, hardMaximum) : fallback;
+  }
+
+  function deviceUploadChunkSize(memoryGiB, logicalCores, requestedCap = MAX_CHUNK_BYTES) {
+    const requested = Number(requestedCap);
+    const cap = Number.isSafeInteger(requested) && requested > 0
+      ? Math.min(MAX_CHUNK_BYTES, requested)
+      : MAX_CHUNK_BYTES;
+    const hasMemoryHint = typeof memoryGiB === "number" && Number.isFinite(memoryGiB) && memoryGiB > 0;
+    const hasCoreHint = Number.isSafeInteger(logicalCores) && logicalCores > 0;
+
+    // These are coarse, privacy-preserving hints, not available-memory or
+    // device-class measurements. Unknown browsers (including many TVs) stay
+    // conservative instead of guessing that a full-sized request is safe.
+    if (!hasMemoryHint || !hasCoreHint) return Math.min(cap, CONSERVATIVE_CHUNK_BYTES);
+    if (memoryGiB <= 2 || logicalCores <= 2) return Math.min(cap, CONSERVATIVE_CHUNK_BYTES);
+    if (memoryGiB <= 4 || logicalCores <= 4) return Math.min(cap, MODERATE_CHUNK_BYTES);
+    return cap;
   }
 
   function deviceDutyCycleCeiling(memoryGiB, logicalCores, requestedCap = DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT) {
@@ -277,10 +298,22 @@
     const lockManager = Object.prototype.hasOwnProperty.call(settings, "locks")
       ? settings.locks
       : (root.navigator && root.navigator.locks);
+    const navigatorHints = root.navigator && typeof root.navigator === "object" ? root.navigator : {};
+    const hasExplicitChunkSize = Object.prototype.hasOwnProperty.call(settings, "chunkSize")
+      && settings.chunkSize !== undefined
+      && settings.chunkSize !== null;
     const requestedChunkSize = Number(settings.chunkSize ?? PUBLIC_LIMITS.uploadChunkBytes ?? DEFAULT_CHUNK_BYTES);
-    const chunkSize = Number.isSafeInteger(requestedChunkSize) && requestedChunkSize > 0
+    const configuredChunkSize = Number.isSafeInteger(requestedChunkSize) && requestedChunkSize > 0
       ? Math.min(MAX_CHUNK_BYTES, requestedChunkSize)
       : DEFAULT_CHUNK_BYTES;
+    const chunkSizeCeiling = hasExplicitChunkSize
+      ? configuredChunkSize
+      : deviceUploadChunkSize(
+        navigatorHints.deviceMemory,
+        navigatorHints.hardwareConcurrency,
+        configuredChunkSize,
+      );
+    let chunkSize = chunkSizeCeiling;
     const requestedDutyCycle = Number(
       settings.uploadDutyCyclePercent
       ?? PUBLIC_LIMITS.uploadDutyCyclePercent
@@ -289,7 +322,6 @@
     const uploadDutyCyclePercent = Number.isFinite(requestedDutyCycle) && requestedDutyCycle > 0
       ? Math.min(MAX_UPLOAD_DUTY_CYCLE_PERCENT, requestedDutyCycle)
       : DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT;
-    const navigatorHints = root.navigator && typeof root.navigator === "object" ? root.navigator : {};
     const deviceUploadDutyCycleCeilingPercent = deviceDutyCycleCeiling(
       navigatorHints.deviceMemory,
       navigatorHints.hardwareConcurrency,
@@ -328,6 +360,7 @@
     let lastEventLoopLagMs = 0;
     let lastDutyCycleAdjustmentPercent = 0;
     let responsiveSleepMsSinceRecovery = 0;
+    let responsiveSleepMsSinceChunkRecovery = 0;
     let restoredSession = false;
     let expectedDestinationFingerprint = null;
     let activeDestinationFingerprint = null;
@@ -368,6 +401,7 @@
         crossTabLockAvailable: mediaLockIsSupported(lockManager),
         activeCount: activeItemId ? 1 : 0,
         chunkSize,
+        chunkSizeCeiling,
         uploadDutyCyclePercent,
         deviceUploadDutyCycleCeilingPercent,
         effectiveUploadDutyCyclePercent,
@@ -863,11 +897,18 @@
         const actualSleepMs = Math.max(0, now() - sleepStartedAt);
         lastEventLoopLagMs = Math.max(0, actualSleepMs - sliceMs);
         const previousDutyCyclePercent = effectiveUploadDutyCyclePercent;
+        const previousChunkSize = chunkSize;
         if (lastEventLoopLagMs > EVENT_LOOP_LAG_REDUCTION_THRESHOLD_MS) {
           effectiveUploadDutyCyclePercent = Math.max(1, effectiveUploadDutyCyclePercent / 2);
+          const minimumChunkSize = Math.min(MIN_ADAPTIVE_CHUNK_BYTES, chunkSizeCeiling);
+          const reducedChunkSize = Math.floor(chunkSize / 2 / MIN_ADAPTIVE_CHUNK_BYTES)
+            * MIN_ADAPTIVE_CHUNK_BYTES;
+          chunkSize = Math.max(minimumChunkSize, reducedChunkSize);
           responsiveSleepMsSinceRecovery = 0;
+          responsiveSleepMsSinceChunkRecovery = 0;
         } else if (lastEventLoopLagMs <= EVENT_LOOP_LAG_RECOVERY_THRESHOLD_MS) {
           responsiveSleepMsSinceRecovery += actualSleepMs;
+          responsiveSleepMsSinceChunkRecovery += actualSleepMs;
           if (responsiveSleepMsSinceRecovery >= DUTY_CYCLE_RECOVERY_INTERVAL_MS) {
             effectiveUploadDutyCyclePercent = Math.min(
               deviceUploadDutyCycleCeilingPercent,
@@ -875,11 +916,21 @@
             );
             responsiveSleepMsSinceRecovery -= DUTY_CYCLE_RECOVERY_INTERVAL_MS;
           }
+          if (responsiveSleepMsSinceChunkRecovery >= DUTY_CYCLE_RECOVERY_INTERVAL_MS) {
+            chunkSize = Math.min(chunkSizeCeiling, chunkSize + CHUNK_RECOVERY_STEP_BYTES);
+            responsiveSleepMsSinceChunkRecovery -= DUTY_CYCLE_RECOVERY_INTERVAL_MS;
+          }
         } else {
           responsiveSleepMsSinceRecovery = 0;
+          responsiveSleepMsSinceChunkRecovery = 0;
         }
         if (effectiveUploadDutyCyclePercent !== previousDutyCyclePercent) {
           lastDutyCycleAdjustmentPercent = effectiveUploadDutyCyclePercent - previousDutyCyclePercent;
+        }
+        if (
+          effectiveUploadDutyCyclePercent !== previousDutyCyclePercent
+          || chunkSize !== previousChunkSize
+        ) {
           emit();
         } else {
           emitProgress();
@@ -1462,6 +1513,7 @@
     relativePathFor,
     validateFile,
     deviceDutyCycleCeiling,
+    deviceUploadChunkSize,
     createQueue,
   });
 })(window);
