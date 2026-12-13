@@ -1526,6 +1526,67 @@ test('Podcaster retry reloads remote state before enabling progress writes', asy
   assert.equal(finalState.items['podcaster-test:Other.m4b'].bookmarks[0].note, 'keep other book');
 });
 
+test('Podcaster retry preserves a later remote position when local playback is behind', async () => {
+  const serverState = {
+    items: {
+      'podcaster-test:Book.m4b': {
+        positionSeconds: 45,
+        updatedAt: 123,
+        bookmarks: [{ positionSeconds: 42, note: 'remote bookmark' }],
+      },
+      'podcaster-test:Other.m4b': {
+        positionSeconds: 41,
+        updatedAt: 456,
+        bookmarks: [{ positionSeconds: 37, note: 'other book' }],
+      },
+    },
+  };
+  let stateReads = 0;
+  const app = podcasterHarness({
+    onStateLoad: ({ response }) => ++stateReads === 1 ? response(503) : response(200, serverState),
+  });
+  await app.initialize();
+  await app.playTrack();
+  app.audio.currentTime = 23;
+  await app.elements.get('#retry-state').dispatch('click');
+
+  assert.equal(app.audio.currentTime, 45,
+    'retry restores the later valid remote position instead of leaving a stale local position active');
+  await app.audio.dispatch('pause');
+  const writes = app.fetchCalls.filter((call) => call.options.method === 'PUT');
+  assert.ok(writes.length >= 1);
+  const finalState = JSON.parse(writes.at(-1).options.body);
+  assert.equal(finalState.items['podcaster-test:Book.m4b'].positionSeconds, 45,
+    'a lower local position must not replace the remote checkpoint');
+  assert.equal(finalState.items['podcaster-test:Book.m4b'].bookmarks[0].note, 'remote bookmark');
+  assert.equal(finalState.items['podcaster-test:Other.m4b'].positionSeconds, 41);
+});
+
+test('Podcaster retry ignores an out-of-duration remote position', async () => {
+  const serverState = {
+    items: {
+      'podcaster-test:Book.m4b': { positionSeconds: 120, updatedAt: 123, bookmarks: [] },
+    },
+  };
+  let stateReads = 0;
+  const app = podcasterHarness({
+    duration: 60,
+    onStateLoad: ({ response }) => ++stateReads === 1 ? response(503) : response(200, serverState),
+  });
+  await app.initialize();
+  await app.playTrack();
+  app.audio.currentTime = 23;
+  await app.elements.get('#retry-state').dispatch('click');
+
+  assert.equal(app.audio.currentTime, 23, 'a checkpoint beyond the media duration is not restored');
+  await app.audio.dispatch('pause');
+  const writes = app.fetchCalls.filter((call) => call.options.method === 'PUT');
+  assert.ok(writes.length >= 1);
+  const finalState = JSON.parse(writes.at(-1).options.body);
+  assert.equal(finalState.items['podcaster-test:Book.m4b'].positionSeconds, 23,
+    'the valid local position replaces only the unusable out-of-range value');
+});
+
 test('Wiki renders Markdown as text nodes and uses only documented file/grant/save APIs', () => {
   const source = read('peergos-wiki/assets/js/app.js');
   assert.match(source, /window\.WikiMarkdownPreview\s*=\s*Object\.freeze\(/);
