@@ -201,7 +201,7 @@ def _resource_settings(values: Mapping[str, str], memory_cap_bytes: int, cpu_cap
     if not raw_share.isdecimal() or not 1 <= int(raw_share) <= 30:
         raise RunnerError("PEERGOS_RESOURCE_SHARE_PERCENT must be an integer from 1 to 30.")
     share = int(raw_share)
-    minimum_memory = parse_size(_required(values, "PEERGOS_RESOURCE_MEMORY_MIN", "512m"))
+    minimum_memory = parse_size(_required(values, "PEERGOS_RESOURCE_MEMORY_MIN", "256m"))
     raw_cpu_min = _required(values, "PEERGOS_RESOURCE_CPU_MIN", "0.01")
     try:
         minimum_cpu = float(raw_cpu_min)
