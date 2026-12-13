@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 57 — Media Center : ciblé cache 1/1; Phase 3 90/90; Phase 4 agrégée 155/155**, tous sans échec ni skip. Les trois comptes sont rapportés séparément et ne sont pas additionnés. `node --check` sur `scanner.js`, `app.js` et `phase3.test.cjs`, ainsi que `git diff --check 6b25690..HEAD`, passent. Voir [`QA_CYCLE57.md`](QA_CYCLE57.md) pour les tests d’invalidation et la revue BrowserOS.
 - **Cycle 56 — Media Center Phase 3 : 89/89 résultats**; **Phase 4 : 155/155 sur 9 fichiers**. Les deux périmètres sont rapportés séparément et ne sont pas additionnés. Les vérifications ciblées pagination/CSS passent 2/2 (incluses dans P3); `node --check` sur `scanner.js`, `app.js` et `phase3.test.cjs`, ainsi que `git diff --check 7fa639a..HEAD`, passent. Voir [`QA_CYCLE56.md`](QA_CYCLE56.md) pour le rapport BrowserOS et les limites.
 - **Cycle 55 — Media Center Phase 3 : 87/87 résultats**; **Phase 4 : 155/155 sur 9 fichiers**. Les commandes ont été relancées sur `main` intégré. Les comptes P3 ciblé et P4 agrégé restent séparés et ne sont pas additionnés. `node --check` sur `scanner.js`, `app.js` et `phase3.test.cjs`, ainsi que `git diff --check cfa6859..HEAD`, passent. Un tableau `files` instrumenté par Proxy compte une seule passe pour un dossier de 1 et de 12 films, et pour un album de 3 pistes. Les sorties de films avec poster/backdrop/VTT déclaré et les métadonnées/ordre musique restent identiques. Voir [`QA_CYCLE55.md`](QA_CYCLE55.md).
 - **Cycle 53 — Media Center Phase 3 : 73/73 résultats** (53 tests de premier niveau et 20 sous-tests); **Phase 4 : 155/155 sur 9 fichiers**. Les commandes ont été exécutées sur `main` après intégration. Le compte Phase 4 est agrégé, suites imbriquées incluses; aucun compte Phase 3 ne s’y ajoute. `node --check` sur `app.js` et `phase3.test.cjs`, ainsi que `git diff --check`, passent. Voir [`QA_CYCLE53.md`](QA_CYCLE53.md).
@@ -57,22 +58,21 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-Le contrôle BrowserOS applicatif le plus récent est le Cycle 56 Media Center,
-sur un seul onglet de preview local `http://127.0.0.1:18892/` avec API mock.
-Le cache synthétique contient 130 films et 80 positions de reprise; scan renvoie
-un 503 synthétique afin de préserver le catalogue, sans aucun PUT. Films et
-Recherche affichent au plus 48 cartes par page; les statuts sont notamment
-`1–48 sur 130 · Page 1 sur 3`, `49–96 sur 130 · Page 2 sur 3` et, pour une
-recherche à 10 résultats, `1–10 sur 10 · Page 1 sur 1`. « Voir toutes les
-reprises » donne accès aux 80 éléments en 2 pages; Accueil reste limité aux 12
-positions les plus récentes. Sur plusieurs pages, le bouton désactivé à la
-première ou dernière page reste visible; quand une seule page suffit, les deux
-boutons sont masqués, calculés `display:none` et absents de l’arbre
-d’accessibilité après correction CSS. Le viewport mobile CDP 390×844 active la media query, garde la
-navigation visible et montre 2 colonnes. Console/window error et warning : zéro.
-Détails dans [`QA_CYCLE56.md`](QA_CYCLE56.md). La preuve Cycle55 du refus de scan
-partiel est conservée dans [`QA_CYCLE55.md`](QA_CYCLE55.md); le parcours Cycle53
-de Retry est documenté dans [`QA_CYCLE53.md`](QA_CYCLE53.md).
+Le contrôle BrowserOS applicatif le plus récent est le Cycle 57 Media Center,
+sur un onglet local réutilisé `http://127.0.0.1:18892/` avec données/API mock
+(130 films et 80 reprises). Les deux premières pages de films ont chacune
+48 cartes; la recherche a été parcourue jusqu’à sa seconde page. Le tri Titre
+commence par « Synthetic Media 001 » et le tri Récents par « 130 ». Accueil
+montre 12 reprises; la vue paginée donne accès aux 80, sur 48 puis 32 éléments.
+Le viewport CDP 390×844 garde `documentWidth=390`. Console error/warning et
+exceptions : zéro. Les statistiques mock sont `writes: 0`,
+`grants/catalog/progress: 2/1/1`; le scan a renvoyé un 503 synthétique pour
+préserver le cache. Aucun Peergos réel, grant, média, secret ou bucket S3 n’a
+été utilisé. Voir [`QA_CYCLE57.md`](QA_CYCLE57.md). Les preuves Cycle56 de la
+pagination, du texte des contrôles et des limites sont conservées dans
+[`QA_CYCLE56.md`](QA_CYCLE56.md). La preuve Cycle55 du refus de scan partiel
+reste dans [`QA_CYCLE55.md`](QA_CYCLE55.md); Retry Cycle53 reste documenté dans
+[`QA_CYCLE53.md`](QA_CYCLE53.md).
 
 La revue précédente du Media Center, Cycle 48, utilisait le preview local
 `http://127.0.0.1:18890/assets/index.html`. Avec un fichier synthétique de type
