@@ -541,6 +541,68 @@ test('device hints set a conservative advisory upload-duty ceiling', () => {
   assert.equal(ceiling(NaN, Infinity), 10, 'invalid device hints are treated as unknown');
 });
 
+test('upload chunk ceilings adapt to advisory device hints and configured caps without user-agent sniffing', () => {
+  const mediaQueue = loadMediaUploadQueue();
+  const chunkSize = mediaQueue.deviceUploadChunkSize;
+  const KiB = 1024;
+  const MiB = 1024 * KiB;
+
+  assert.equal(chunkSize(1, 2), 256 * KiB, 'a weak phone hint uses a 256 KiB chunk');
+  assert.equal(chunkSize(2, 2), 256 * KiB, 'a two-GiB/two-core hint remains conservative');
+  assert.equal(chunkSize(4, 4), 512 * KiB, 'a moderate device hint uses a 512 KiB chunk');
+  assert.equal(chunkSize(8, 8), MiB, 'a capable desktop hint stays within the 1 MiB absolute cap');
+  assert.equal(chunkSize(8, 8, 384 * KiB), 384 * KiB, 'a lower configured cap wins');
+  assert.equal(chunkSize(8, 8, 4 * MiB), MiB, 'a configured cap cannot exceed the absolute maximum');
+  assert.equal(chunkSize(undefined, undefined), 256 * KiB, 'unknown devices use the conservative fallback');
+
+  const unknownTvA = makeSyntheticUploadQueue({ navigator: { userAgent: 'TV model A' } });
+  const unknownTvB = makeSyntheticUploadQueue({ navigator: { userAgent: 'TV model B' } });
+  assert.equal(unknownTvA.queue.getState().chunkSizeCeiling, 256 * KiB);
+  assert.equal(unknownTvB.queue.getState().chunkSizeCeiling, 256 * KiB,
+    'user-agent text is not used to infer a more capable device class');
+
+  const configuredCap = makeSyntheticUploadQueue({
+    limits: { uploadChunkBytes: 384 * KiB },
+    navigator: { deviceMemory: 8, hardwareConcurrency: 8 },
+  });
+  assert.equal(configuredCap.queue.getState().chunkSizeCeiling, 384 * KiB,
+    'the queue respects the configured cap even with strong device hints');
+});
+
+test('event-loop lag halves only subsequent upload chunks down to 64 KiB', async () => {
+  let monotonicNow = 0;
+  let queue;
+  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
+    limits: { uploadChunkBytes: 1024 * 1024, uploadDutyCyclePercent: 30 },
+    options: {
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        monotonicNow += requestedMs + 60;
+        if (queue.getItems()[0].offset > 0) void queue.pause();
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 100;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(2 * 1024 * 1024)]);
+
+  for (let block = 0; block < 5; block += 1) await queue.start(syntheticWritableGrant);
+
+  assert.deepEqual(uploadCalls.map((call) => call.body.size), [
+    1024 * 1024,
+    512 * 1024,
+    256 * 1024,
+    128 * 1024,
+    64 * 1024,
+  ], 'the already-sent block is unchanged and later blocks adapt after each slow wake');
+  assert.equal(queue.getState().lastEventLoopLagMs, 60);
+  assert.equal(queue.getState().chunkSize, 64 * 1024, 'repeated lag cannot reduce below 64 KiB');
+  assert.equal(queue.getState().chunkSizeCeiling, 1024 * 1024);
+});
+
 test('unknown device hints start conservatively and never recover above their ceiling', async () => {
   let monotonicNow = 0;
   let queue;
@@ -674,16 +736,16 @@ test('severe event-loop lag quickly reduces upload duty to one percent across si
   assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
 });
 
-test('upload duty recovers by one point only after 30000 ms of responsive timer sleep', async () => {
+test('upload duty and chunk size recover only after 30000 ms of responsive timer sleep', async () => {
   let monotonicNow = 0;
   let queue;
   let injectSlowWake = true;
   let responsiveWakes = 0;
   let responsiveSleepMs = 0;
-  const { queue: createdQueue } = makeSyntheticUploadQueue({
-    limits: { uploadDutyCyclePercent: 30 },
+  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
+    limits: { uploadChunkBytes: 256 * 1024, uploadDutyCyclePercent: 30 },
+    navigator: { deviceMemory: 2, hardwareConcurrency: 2 },
     options: {
-      chunkSize: 1,
       now: () => monotonicNow,
       sleep: async (requestedMs) => {
         const eventLoopLag = injectSlowWake ? 100 : 0;
@@ -704,31 +766,40 @@ test('upload duty recovers by one point only after 30000 ms of responsive timer 
     },
   });
   queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(3)]);
+  queue.enqueue([syntheticVideoFile(1024 * 1024)]);
 
   await queue.start(syntheticWritableGrant);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 5);
+  assert.equal(queue.getState().chunkSize, 128 * 1024);
 
   await queue.start(syntheticWritableGrant);
   const beforeRecovery = queue.getState();
   assert.equal(responsiveWakes, 1199);
   assert.equal(responsiveSleepMs, 29_975);
-  assert.equal(beforeRecovery.effectiveUploadDutyCyclePercent, 15);
-  assert.equal(beforeRecovery.lastDutyCycleAdjustmentPercent, -15);
+  assert.equal(beforeRecovery.effectiveUploadDutyCyclePercent, 5);
+  assert.equal(beforeRecovery.chunkSize, 128 * 1024, 'chunk recovery must wait for the full responsive interval');
+  assert.equal(beforeRecovery.lastDutyCycleAdjustmentPercent, -5);
   assert.ok(monotonicNow >= 30_000, 'recovery must require a long synthetic pacing window');
 
   await queue.start(syntheticWritableGrant);
   const recovered = queue.getState();
   assert.equal(responsiveWakes, 1200);
   assert.equal(responsiveSleepMs, 30_000);
-  assert.equal(recovered.effectiveUploadDutyCyclePercent, 16);
+  assert.equal(recovered.effectiveUploadDutyCyclePercent, 6);
+  assert.equal(recovered.chunkSize, 192 * 1024, 'a responsive interval restores one 64 KiB step');
+  assert.equal(recovered.chunkSizeCeiling, 256 * 1024, 'recovery never exceeds the initial advisory ceiling');
   assert.equal(recovered.lastDutyCycleAdjustmentPercent, 1);
+  assert.deepEqual(uploadCalls.map((call) => call.body.size), [256 * 1024, 128 * 1024, 128 * 1024]);
   assert.equal(queue.getItems()[0].status, 'paused');
   assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
 });
 
 test('upload status describes timer lag as an indirect signal and disclaims global CPU measurement', () => {
   const source = fs.readFileSync(path.join(appRoot, 'assets', 'js', 'app.js'), 'utf8');
+  assert.match(source, /bloc courant/);
+  assert.match(source, /plafond indicatif selon l’appareil\/configuration/);
+  assert.match(source, /cap technique absolu : 1 Mio/);
+  assert.match(source, /n’imposent aucune limite système de CPU ou de mémoire/);
   assert.match(source, /retard de r[eé]veil des timers/i);
   assert.match(source, /ne mesure pas l’usage CPU global/i);
   assert.match(source, /ne garantit aucun plafond/i);
@@ -751,14 +822,16 @@ test('upload chunks stay sequential and clamp configured chunk size to one MiB',
     },
   });
 
-  queue.enqueue([syntheticVideoFile(1024 * 1024 + 1)]);
+  queue.enqueue([syntheticVideoFile(3 * 1024 * 1024 + 1)]);
   assert.equal(queue.getState().chunkSize, 1024 * 1024);
   await queue.start(syntheticWritableGrant);
 
   assert.equal(maximumActiveRequests, 1, 'only one network request may be active');
   assert.deepEqual(uploadCalls.map((call) => [call.method, call.body.start, call.body.end, call.body.size]), [
     ['PUT', 0, 1024 * 1024, 1024 * 1024],
-    ['PATCH', 1024 * 1024, 1024 * 1024 + 1, 1],
+    ['PATCH', 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024],
+    ['PATCH', 2 * 1024 * 1024, 3 * 1024 * 1024, 1024 * 1024],
+    ['PATCH', 3 * 1024 * 1024, 3 * 1024 * 1024 + 1, 1],
   ]);
   assert.equal(queue.getItems()[0].status, 'done');
   assert.equal(queue.getItems()[0].progress, 1);
