@@ -693,23 +693,42 @@ def _media_process_lock() -> int:
         flags |= os.O_CLOEXEC
     try:
         lock_fd = os.open(lock_path, flags, 0o600)
+    except OSError:
+        raise IngestError("Impossible de créer le fichier de verrouillage des tâches FFmpeg.") from None
+
+    def close_unacquired_lock(primary_error: BaseException) -> None:
+        nonlocal lock_fd
+        if lock_fd is None:
+            return
+        fd, lock_fd = lock_fd, None
+        try:
+            os.close(fd)
+        except OSError as close_error:
+            add_note = getattr(primary_error, "add_note", None)
+            if callable(add_note):
+                add_note(f"La fermeture du descripteur de verrou a aussi échoué ({type(close_error).__name__}).")
+
+    try:
         details = os.fstat(lock_fd)
         if not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid():
-            os.close(lock_fd)
             raise IngestError("Le fichier de verrouillage FFmpeg est invalide; FFmpeg n’a pas été lancé.")
         os.fchmod(lock_fd, 0o600)
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return lock_fd
-    except BlockingIOError:
-        try:
-            os.close(lock_fd)
-        except (OSError, UnboundLocalError):
-            pass
-        raise IngestError("Une autre tâche FFmpeg est déjà active pour cet utilisateur; réessayez après sa fin.") from None
-    except IngestError:
+    except IngestError as error:
+        close_unacquired_lock(error)
         raise
-    except OSError:
-        raise IngestError("Impossible de créer ou verrouiller le fichier de tâches FFmpeg.") from None
+    except OSError as error:
+        close_unacquired_lock(error)
+        raise IngestError("Impossible de vérifier ou sécuriser le fichier de verrouillage des tâches FFmpeg.") from error
+
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        close_unacquired_lock(error)
+        raise IngestError("Une autre tâche FFmpeg est déjà active pour cet utilisateur; réessayez après sa fin.") from error
+    except OSError as error:
+        close_unacquired_lock(error)
+        raise IngestError("Impossible de verrouiller le fichier des tâches FFmpeg.") from error
+    return lock_fd
 
 
 def _run_user_systemctl(arguments: list[str], *, timeout: int = 10) -> subprocess.CompletedProcess[str]:
