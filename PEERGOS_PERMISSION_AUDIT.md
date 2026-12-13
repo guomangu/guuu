@@ -38,7 +38,11 @@ Par conséquent, un `PUT` seul ne prouve pas qu’une application a besoin de
 `PUT /folder/:grantId/...` relève du droit d’écriture du grant runtime, et un
 `PUT /save/...` remet une sortie au dialogue de destination.
 
-## Matrice code et manifeste
+## Matrice code et manifeste — état initial avant correction
+
+Cette première matrice décrit les permissions avant le changement du manifeste
+PDF Studio. Elle sert à montrer le constat qui justifie la correction; elle ne
+représente pas l’état final.
 
 | Application | Permissions déclarées | Routes/opérations observées | Évaluation |
 |---|---|---|---|
@@ -51,9 +55,13 @@ Par conséquent, un `PUT` seul ne prouve pas qu’une application a besoin de
 | Podcaster (`peergos-podcaster`) | `READ_CHOSEN_FOLDER`, `STORE_APP_DATA` | Liste/choix de grants (`/grants/`, `/folders?persist=true`), lecture média via `/folder/:grantId/...`, progression sous `/data/audiobooks-state.json`. | Cohérent : grants en lecture distincts et état privé d’application. |
 | Wiki (`peergos-wiki`) | `READ_CHOSEN_FOLDER`, `EDIT_CHOSEN_FILE` | Scan/lecture de grants et dossiers; sauvegarde d’un fichier directement choisi par `PUT` sur son chemin; écriture d’un grant uniquement lorsque `grant.write === true`; export alternatif via `/save/<nom>`. | Cohérent : `READ` couvre l’exploration; `EDIT` couvre le fichier choisi directement. L’écriture d’un grant reste soumise à son consentement runtime. |
 
-### Permissions après correction proposée
+### Permissions appliquées après intégration
 
-| Application | Permissions attendues |
+Le manifeste PDF Studio a ensuite été corrigé : il déclare maintenant seulement
+`READ_CHOSEN_FOLDER`. Les sept autres manifestes gardent exactement leurs
+permissions initiales de la matrice ci-dessus.
+
+| Application | Permissions appliquées après intégration |
 |---|---|
 | Agenda | `STORE_APP_DATA`, `READ_CHOSEN_FOLDER` |
 | Clip Studio | `READ_CHOSEN_FOLDER` |
