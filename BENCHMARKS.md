@@ -1417,11 +1417,13 @@ causé par le rendu.
 
 ## Cycle 60 — Restaurer la vue source après le lecteur
 
-| Source interne | Principe comparé | Apport visé |
+| Source interne | Principe comparé | Apport observé |
 |---|---|---|
 | Cycle 11 — navigation globale | Le menu global donne accès aux autres interfaces depuis les pages du produit. | Compléter cette navigation par un retour du lecteur vers la vue et le contexte d’où le média a été lancé. |
 | Vues du lecteur Media Center | Les détails, l’accueil, la bibliothèque et la recherche forment les contextes d’entrée de lecture. | Restaurer la vue source exacte, en gardant catégorie, page et requête, et éviter d’utiliser une sélection de détails périmée. |
 
-Le candidat est évalué à **I=7, A=10, E=2, S=(I×A)/E=35**. Il s’agit d’une
-comparaison interne; aucun code ni dépendance externe n’est retenu. Tests et
-revue navigateur restent en attente des preuves intégrées.
+Le Cycle 60 restaure Accueil après lecture lancée depuis Accueil/Reprendre,
+conserve catégorie et page de bibliothèque/recherche et revient aux détails de
+la série après lecture d’un épisode. Le contrôle Retour est nommé de manière
+générique et accessible. Le score est **I=7, A=10, E=2, S=(I×A)/E=35**. La
+comparaison reste interne; aucun code ni dépendance externe n’est retenu.
