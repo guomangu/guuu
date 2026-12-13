@@ -137,6 +137,28 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _send_health(self, status: int = 200, *, method_not_allowed: bool = False) -> None:
+        """Return a constant probe response without BaseHTTPRequestHandler's version headers."""
+        body = b"method not allowed\n" if method_not_allowed else b"ok\n"
+        self.send_response_only(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if method_not_allowed:
+            self.send_header("Allow", "GET, HEAD")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        # BaseHTTPRequestHandler returns 501 for unimplemented methods. The
+        # health route deliberately exposes only its constant 405 contract.
+        if code == 501 and getattr(self, "path", None) == "/__health":
+            self._send_health(405, method_not_allowed=True)
+            return
+        super().send_error(code, message, explain)
+
     def _static_target(self) -> tuple[Path | None, int]:
         raw_path = urlsplit(self.path).path
         if len(raw_path) > 8192:
@@ -209,6 +231,9 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
         return html.encode("utf-8")
 
     def _serve(self) -> None:
+        if self.path == "/__health":
+            self._send_health()
+            return
         target, status = self._static_target()
         if status == 308:
             path = urlsplit(self.path).path + "/"
@@ -265,6 +290,9 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
         self._serve()
 
     def _method_not_allowed(self) -> None:
+        if self.path == "/__health":
+            self._send_health(405, method_not_allowed=True)
+            return
         self._send_text(405, "method not allowed", extra={"Allow": "GET, HEAD"})
 
     def do_POST(self) -> None:  # noqa: N802
