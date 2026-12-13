@@ -511,8 +511,9 @@ def check_resource_gate(
     computed 30% startup budget can meet the configured service minimum.
     Host swap activity is returned as an adaptive pressure tier; it does not
     veto startup by itself. Missing, malformed, or decreasing counters still
-    fail closed. The caller applies the returned share before computing the
-    RAM budget and enforcing its configured minimum.
+    fail closed. The tier applies only to initial ``memory.high``; the caller
+    computes hard ``memory.max`` and enforces its configured minimum using the
+    configured hard share.
     ``pswpin``/``pswpout`` are page counts, converted using the host page size.
     Swap-in and swap-out rates are both considered when selecting the tier.
     """
@@ -963,7 +964,8 @@ def main(
         )
         if pressure.severity != "normal" or pressure.share_percent < share:
             print(
-                f"Host swap pressure is {pressure.severity}; the startup RAM share is {pressure.share_percent}%.",
+                f"Host swap pressure is {pressure.severity}; initial memory.high share is "
+                f"{pressure.share_percent}%; hard memory.max remains based on configured {share}% share.",
                 file=sys.stderr,
             )
         cpu_after = _translate_resource_error(
