@@ -973,3 +973,52 @@ Cycle 39 devenues obsolètes pour la canonicalisation des nombres entiers. Le
 rapport [QA_CYCLE43.md](QA_CYCLE43.md) donne les commandes exactes et les
 limites de portée. Les autres modules Phase 5 n'ont pas été exécutés dans ce
 cycle. Le checkpoint Cycle 43 est `DONE` (commit `c24aebd`).
+
+## Cycle 44 — Horodatages de provenance conformes au profil RFC 3339
+
+### Audit et choix
+
+Le validateur utilisait `datetime.fromisoformat` après remplacement de `Z`,
+sans vérifier `tzinfo`. La valeur locale naïve
+`2026-12-13T04:00:00` était donc acceptée et ressemblait à une provenance
+horodatée sans désigner un instant non ambigu. Le producteur TMDb utilise
+`datetime.now(timezone.utc).isoformat()`, qui sérialise un offset explicite
+`+00:00`.
+
+Le contrat adopté est le **profil RFC 3339 du projet** : date complète, `T` ou
+`t`, heure jusqu'aux secondes, fraction optionnelle, puis `Z`/`z` ou un offset
+numérique `±HH:MM`. Les heures sont bornées à 00–23 et les minutes/secondes à
+00–59; les offsets sont bornés à 00–23:00–59. Le runtime vérifie ensuite la
+date calendrier réelle avec la bibliothèque standard. `-00:00` reste accepté
+et conservé tel quel : RFC 9557 §2.2 lui donne, comme à `Z`, le sens d'une
+heure UTC connue avec un offset local inconnu, tandis que `+00:00` préfère UTC
+comme référence. Les producteurs continuent à émettre la forme canonique
+`+00:00`.
+
+La fixture `1990-12-31T23:59:60Z` représente une leap-second valide dans RFC
+3339 §5.8, mais `datetime.fromisoformat` lève `ValueError`; une seconde fixture
+`2016-12-31T23:59:60Z` confirme la même limite. Le profil du projet exclut
+donc intentionnellement les secondes `60`. Le producteur Python utilisé ici
+ne génère pas de leap-second. L'année `0000` est également rejetée : la
+bibliothèque standard ne représente que les années civiles 1 à 9999, ce qui
+est vérifié par fixture et encodé dans le pattern. Les `T/t` et `Z/z`
+minuscules restent admis, conformément à la note de RFC 3339 §5.6. La table
+NIST confirme que la fixture 2016 correspond à une seconde réellement insérée.
+
+### Benchmark du validateur
+
+| Option | Licence, poids et maintenance | Arbitrage |
+|---|---|---|
+| `rfc3339-validator` 0.1.4, checker optionnel de jsonschema | MIT; wheel pure Python de 3,5 kB et dépendance transitive `six`; publiée le 12 mai 2021, état PyPI « Pre-Alpha », un mainteneur et fichiers sans provenance/Trusted Publishing. Son validateur restreint `T`/`Z` aux majuscules et rejette lui aussi les leap-seconds. | Non retenu : ajoute deux entrées au lock test-only pour un périmètre que le validateur stdlib peut couvrir sans dépendance, tout en étant plus strict que le profil RFC sur la casse. |
+| Pattern borné au schéma + `datetime.fromisoformat` après contrôle de grammaire | Aucune dépendance ou mise à jour de lock; le parser standard vérifie les dates/calendriers et offsets impossibles après le contrôle lexical. Le modèle `datetime` exclut les leap-seconds; cette limite est testée et documentée. | Retenu; le runtime garde son seul recours à la bibliothèque standard et le schéma exige un offset même quand `format` reste annotationnel. Les tests appellent le validateur runtime et vérifient séparément le pattern sans prétendre qu'un checker Draft standard valide le calendrier. |
+
+Les sources primaires sont [RFC 3339 §§5.6–5.8](https://datatracker.ietf.org/doc/html/rfc3339), [RFC 9557 §2.2](https://www.rfc-editor.org/rfc/rfc9557.html#section-2.2), [la table NIST des leap-seconds](https://www.nist.gov/pml/time-and-frequency-division/time-services/leap-second-and-ut1-utc-information), [la documentation jsonschema 4.26.0 sur les formats](https://python-jsonschema.readthedocs.io/en/stable/validate/#validating-formats), [la fiche PyPI du paquet 0.1.4](https://pypi.org/project/rfc3339-validator/0.1.4/), son [metadata PyPI](https://pypi.org/pypi/rfc3339-validator/0.1.4/json), son [implémentation](https://github.com/naimetti/rfc3339-validator/blob/master/rfc3339_validator.py) et son [setup.py](https://github.com/naimetti/rfc3339-validator/blob/master/setup.py). jsonschema précise que `format` est annotationnel par défaut et que son checker `date-time` nécessite `rfc3339-validator`; en l'absence de dépendance, un `FormatChecker` ne valide pas ce format, tandis que le constructeur avec la liste explicite `['date-time']` échoue dans le lock actuel. Les métadonnées PyPI confirment MIT, `six`, un seul propriétaire, l'état pré-alpha, la date de version, la taille et l'absence de provenance. Aucune dépendance de validation runtime ou test-only n'est ajoutée.
+
+Le score du jalon est **I=5, A=9, E=3, S=(I×A)/E=15**. L'ambiguïté horaire affecte la provenance et le lecteur peut traiter ces horodatages comme des instants; l'alignement renforce le contrat metadata sans alourdir le CLI.
+
+### Validation
+
+Les tests synthétiques couvriront les cas valides et refusés ainsi qu'un
+horodatage produit par TMDb mocké. Les résultats exacts sont consignés dans
+[QA_CYCLE44.md](QA_CYCLE44.md) après intégration. Le cycle reste
+`IN_PROGRESS` jusqu'au checkpoint de l'orchestrateur.
