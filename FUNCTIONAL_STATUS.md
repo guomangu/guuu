@@ -309,7 +309,7 @@ inchangés.
 ### Cycle 75 — contrôle adaptatif des ressources
 
 Le runner Peergos démarre avec `memory.max` calculé à au plus 30 % de la
-mémoire disponible; sous 768 MiB, il refuse le lancement. La pression host
+mémoire disponible; sous le plancher configuré, il refuse le lancement. La pression host
 swap baisse uniquement ce budget mémoire selon les paliers 30/28/20/15 %; elle
 ne bloque pas seule et ne contrôle pas le swap du host. Après la vérification
 initiale des cgroups, un contrôleur utilisateur ajuste `memory.high` et le
@@ -329,6 +329,27 @@ mesure ni le CPU global ni la RAM réellement libre et ne fournit aucun quota
 OS. Les suites main passent, mais BrowserOS reste non exécuté faute de MCP; le
 runtime Peergos, les terminaux réels et une opération utile sous forte pression
 ne sont pas validés. Voir [`QA_CYCLE75.md`](QA_CYCLE75.md).
+
+### Cycle 74 — seuil d’essai mémoire réduit
+
+`PEERGOS_RESOURCE_MEMORY_MIN=512m` est un plancher configurable pour autoriser
+une tentative de démarrage gardée après vérification du budget calculé et de la
+marge cgroup parente. Ce chiffre n’est ni une mémoire minimale garantie par
+Peergos ni une garantie de fonctionnement normal; la recommandation produit
+reste 2 GiB. À un budget synthétique de 517 MiB, le calcul vise `memory.max` =
+`memory.high` = 517 MiB, `Xmx=258 MiB`, `Xms=64 MiB`, `memory.swap.max=0`.
+Environ 259 MiB restent hors du heap, mais Oracle distingue le heap de
+Metaspace et des allocations natives : cette marge n’est pas une preuve de RSS
+suffisante. Le contrôleur peut réduire `memory.high` sous 512 MiB et provoquer
+reclaim/throttling; si les besoins JVM/natifs atteignent le hard cap, l’OOM
+peut arrêter Peergos dans son cgroup. Les limites cgroup ne garantissent ni la
+stabilité générale du host ni un débit utile. Aucun service réel, média,
+compte, grant, ou S3 n’a été utilisé pour ce changement. L’orchestrateur a
+vérifié uniquement la présence de `PEERGOS_RESOURCE_MEMORY_MIN` dans le `.env`
+local, sans afficher son contenu : la clé est absente et le fichier n’a pas
+été modifié.
+Validations ciblées et agrégées : en attente du rerun final après intégration;
+voir [`QA_CYCLE74.md`](QA_CYCLE74.md).
 
 | App | Contrôles et actions présents | API / stockage | État, écarts et preuves |
 |---|---|---|---|
