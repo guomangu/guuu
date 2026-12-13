@@ -1,0 +1,445 @@
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const { ReadableStream } = require('node:stream/web');
+
+const repoRoot = path.resolve(__dirname, '..');
+const queuePath = path.join(repoRoot, 'peergos-mediacenter/assets/js/upload-queue.js');
+const storePath = path.join(repoRoot, 'peergos-mediacenter/assets/js/upload-session-store.js');
+const grantA = { grantId: 'synthetic-grant-a', write: true, persist: false, granted: 1, stale: false };
+const fingerprintA = 'a'.repeat(64);
+const fingerprintB = 'b'.repeat(64);
+
+function read(relativePath) {
+  return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
+}
+
+function loadQueueWindow() {
+  const window = { navigator: {} };
+  vm.runInNewContext(fs.readFileSync(queuePath, 'utf8'), {
+    window,
+    Blob,
+    Promise,
+    Set,
+    Map,
+    Error,
+    TypeError,
+    Number,
+    String,
+    Math,
+    Date,
+    Array,
+    Uint8Array,
+    ArrayBuffer,
+    encodeURIComponent,
+    decodeURIComponent,
+    setTimeout,
+    clearTimeout,
+  }, { filename: 'peergos-mediacenter/assets/js/upload-queue.js' });
+  return window;
+}
+
+function makeFile(relativePath, bytes = [11, 22, 33, 44], overrides = {}) {
+  const data = Uint8Array.from(bytes);
+  const name = relativePath.split('/').pop();
+  return {
+    name,
+    size: data.byteLength,
+    type: 'video/x-matroska',
+    lastModified: 1_800_000_000_000,
+    webkitRelativePath: `Selected folder/${relativePath}`,
+    slice(start, end) {
+      return new Blob([data.slice(start, end)]);
+    },
+    bytes: data,
+    ...overrides,
+  };
+}
+
+function makeLockManager() {
+  return {
+    request(_name, _options, callback) {
+      return Promise.resolve().then(() => callback({ name: 'synthetic-media-lock' }));
+    },
+  };
+}
+
+function response(status, headers = {}, bodyBytes = null) {
+  const normalized = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), String(value)]));
+  let body = null;
+  if (bodyBytes) {
+    const bytes = Uint8Array.from(bodyBytes);
+    body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+  }
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: (name) => normalized.get(name.toLowerCase()) ?? null },
+    body,
+    async json() { return {}; },
+    async text() { return ''; },
+  };
+}
+
+function createQueue(overrides = {}) {
+  const window = loadQueueWindow();
+  const factory = window.MediaUploadQueue.createQueue;
+  const calls = [];
+  const client = {
+    uploadFileUrl(grant, relativePath) {
+      return `/mock/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
+    },
+    async listUploadFolder() { return { files: [], subFolders: [] }; },
+  };
+  const queue = factory({
+    client,
+    locks: makeLockManager(),
+    chunkSize: 2,
+    uploadDutyCyclePercent: 30,
+    checkRemote: async () => false,
+    fetchImpl: async (url, request = {}) => {
+      calls.push({ url, method: request.method ?? 'GET', headers: request.headers ?? {} });
+      return response(request.method === 'PATCH' ? 204 : 201);
+    },
+    ...overrides,
+  });
+  return { queue, calls, window };
+}
+
+function checkpointedManifest(queue) {
+  return queue.getSessionManifest(fingerprintA);
+}
+
+function restore(queue, manifest) {
+  const result = queue.restoreSessionManifest(manifest);
+  assert.equal(result?.ok, true, JSON.stringify(result));
+  return result;
+}
+
+test('a same-tab manifest restores 128 metadata-only rows without bootstrap writes or requests', () => {
+  const sourceFiles = Array.from({ length: 128 }, (_unused, index) => {
+    const extension = index % 2 ? 'mp4' : 'mkv';
+    const mimeType = extension === 'mp4' ? 'video/mp4' : 'video/x-matroska';
+    return makeFile(`Films/Episode-${String(index).padStart(3, '0')}.${extension}`, [index % 255], { type: mimeType });
+  });
+  const first = createQueue();
+  assert.equal(first.queue.confirmDestinationFingerprint(fingerprintA), true);
+  first.queue.enqueue(sourceFiles);
+  const manifest = checkpointedManifest(first.queue);
+  assert.equal(manifest.items.length, 128);
+  assert.equal(manifest.version, 1);
+  assert.equal(manifest.destinationFingerprint, fingerprintA);
+  assert.doesNotMatch(JSON.stringify(manifest), /synthetic-grant-a|"bytes"|"file"|handle/i);
+
+  let checkpointsAtRestore = 0;
+  let networkCalls = 0;
+  const recovered = createQueue({
+    onCheckpoint: () => { checkpointsAtRestore += 1; return true; },
+    fetchImpl: async () => { networkCalls += 1; throw new Error('bootstrap network is forbidden'); },
+  });
+  const result = restore(recovered.queue, manifest);
+  assert.equal(result.restored, 128);
+  assert.equal(checkpointsAtRestore, 0, 'restoring in-memory rows does not rewrite sessionStorage during boot');
+  assert.equal(networkCalls, 0, 'loading a manifest does not probe or upload');
+  assert.equal(recovered.queue.getItems().length, 128);
+  assert.ok(recovered.queue.getItems().every((item) => item.sourceReady === false));
+
+  const reselected = sourceFiles.map((file) => makeFile(file.webkitRelativePath.slice('Selected folder/'.length), Array.from(file.bytes), {
+    type: file.type,
+    lastModified: file.lastModified,
+  }));
+  const attached = recovered.queue.attachReselectedFiles(reselected);
+  assert.deepEqual(JSON.parse(JSON.stringify(attached)), { matched: 128, missing: 0, mismatched: 0, ambiguous: 0, extras: 0 });
+  assert.ok(recovered.queue.getItems().every((item) => item.sourceReady === true));
+  assert.equal(networkCalls, 0, 'explicit source re-selection still does not start a transfer');
+});
+
+test('source mismatch, ambiguity, and a different destination remain blocked', async () => {
+  const original = [
+    makeFile('Films/size.mkv', [1, 2]),
+    makeFile('Films/time.mkv', [3, 4]),
+    makeFile('Films/duplicate.mkv', [5, 6]),
+  ];
+  const seeded = createQueue();
+  seeded.queue.enqueue(original);
+  const manifest = checkpointedManifest(seeded.queue);
+  const calls = [];
+  const recovered = createQueue({
+    fetchImpl: async (...args) => { calls.push(args); return response(201); },
+  });
+  restore(recovered.queue, manifest);
+  assert.equal(recovered.queue.confirmDestinationFingerprint(fingerprintB), false);
+
+  const wrongSize = makeFile('Films/size.mkv', [1, 2, 3], { lastModified: original[0].lastModified });
+  const wrongTime = makeFile('Films/time.mkv', [3, 4], { lastModified: original[1].lastModified + 1 });
+  const duplicateOne = makeFile('Films/duplicate.mkv', [5, 6], { lastModified: original[2].lastModified });
+  const duplicateTwo = makeFile('Films/duplicate.mkv', [5, 6], {
+    lastModified: original[2].lastModified,
+    webkitRelativePath: 'Other root/Films/duplicate.mkv',
+  });
+  const extra = makeFile('Films/not-in-manifest.mkv', [7]);
+  const attached = recovered.queue.attachReselectedFiles([wrongSize, wrongTime, duplicateOne, duplicateTwo, extra]);
+  assert.equal(attached.matched, 0);
+  assert.equal(attached.mismatched, 2);
+  assert.equal(attached.ambiguous, 1);
+  assert.equal(attached.extras, 1);
+  assert.ok(recovered.queue.getItems().every((item) => item.sourceReady === false));
+  assert.ok(recovered.queue.getItems().every((item) => item.status === 'needs-review'));
+  assert.equal(recovered.queue.confirmDestinationFingerprint(fingerprintB), false);
+  await assert.rejects(recovered.queue.start({ ...grantA }), /destination|grant|destination|reprise/i);
+  assert.equal(calls.length, 0, 'mismatched sources/destination cannot make a request');
+  assert.equal(recovered.queue.confirmDestinationFingerprint(fingerprintA), true);
+  await recovered.queue.start(grantA);
+  assert.equal(calls.length, 0, 'correct destination does not bypass source identity failures');
+});
+
+test('partial queue state without a destination fingerprint is rejected atomically', () => {
+  const { queue } = createQueue();
+  const manifest = {
+    version: 1,
+    updatedAt: 1_800_000_000_000,
+    destinationFingerprint: null,
+    items: [{
+      relativePath: 'Films/partial.mkv',
+      size: 8,
+      lastModified: 1_800_000_000_000,
+      mimeType: 'video/x-matroska',
+      status: 'needs-review',
+      offset: 4,
+      lastAttempt: null,
+    }],
+  };
+  const result = queue.restoreSessionManifest(manifest);
+  assert.equal(result.ok, false);
+  assert.equal(queue.getItems().length, 0, 'invalid/unsafe state is not partially restored');
+});
+
+test('a matching destination resumes only after remote size and last-range verification', async () => {
+  const source = makeFile('Films/partial.mkv', [10, 20, 30, 40]);
+  const manifest = {
+    version: 1,
+    updatedAt: 1_800_000_000_000,
+    destinationFingerprint: fingerprintA,
+    items: [{
+      relativePath: 'Films/partial.mkv',
+      size: 4,
+      lastModified: source.lastModified,
+      mimeType: 'video/x-matroska',
+      status: 'needs-review',
+      offset: 2,
+      lastAttempt: { start: 0, end: 2 },
+    }],
+  };
+  const serverBytes = [10, 20];
+  const order = [];
+  const { queue } = createQueue({
+    fetchImpl: async (_url, request = {}) => {
+      order.push(request.method === 'GET' ? `GET ${request.headers.Range}` : request.method);
+      if (request.method === 'GET') {
+        if (request.headers.Range === 'bytes=0-0') {
+          return response(206, { 'Content-Range': `bytes 0-0/${serverBytes.length}`, 'Content-Length': 1 }, [serverBytes[0]]);
+        }
+        const match = String(request.headers.Range).match(/^bytes=(\d+)-(\d+)$/);
+        if (match) {
+          const start = Number(match[1]);
+          const end = Number(match[2]);
+          return response(206, {
+            'Content-Range': `bytes ${start}-${end}/${serverBytes.length}`,
+            'Content-Length': end - start + 1,
+          }, serverBytes.slice(start, end + 1));
+        }
+        return response(404);
+      }
+      assert.equal(request.method, 'PATCH');
+      const addition = new Uint8Array(await request.body.arrayBuffer());
+      serverBytes.push(...addition);
+      return response(204);
+    },
+  });
+  restore(queue, manifest);
+  assert.equal(queue.confirmDestinationFingerprint(fingerprintB), false);
+  assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+  assert.equal(queue.attachReselectedFiles([source]).matched, 1);
+  await queue.start(grantA);
+  const item = queue.getItems()[0];
+  assert.equal(await queue.retry(item.id), true);
+  assert.deepEqual(order.slice(0, 2), ['GET bytes=0-0', 'GET bytes=0-1']);
+  assert.ok(order.indexOf('PATCH') > 0, 'PATCH happens only after a remote size probe');
+  assert.deepEqual(Array.from(serverBytes), Array.from(source.bytes));
+});
+
+for (const crashPoint of ['before remote commit', 'after remote commit before response']) {
+  test(`ambiguous PATCH recovery after crash ${crashPoint} checks the range before any append`, async () => {
+    const bytes = [10, 20, 30, 40];
+    const original = makeFile('Films/crash.mkv', bytes);
+    const server = [];
+    let captured;
+    let firstPatch = true;
+    const first = createQueue({
+      onCheckpoint(reason, manifest) {
+        const row = manifest.items.find((entry) => entry.relativePath === 'Films/crash.mkv');
+        if (row && row.lastAttempt?.start === 2) captured = structuredClone(manifest);
+        return true;
+      },
+      fetchImpl: async (_url, request = {}) => {
+        if (request.method === 'GET') return response(404);
+        const chunk = new Uint8Array(await request.body.arrayBuffer());
+        if (request.method === 'PUT') {
+          server.splice(0, server.length, ...chunk);
+          return response(201);
+        }
+        if (request.method === 'PATCH' && firstPatch) {
+          firstPatch = false;
+          if (crashPoint === 'after remote commit before response') server.push(...chunk);
+          throw new Error('synthetic tab loss before response observation');
+        }
+        server.push(...chunk);
+        return response(204);
+      },
+    });
+    assert.equal(first.queue.confirmDestinationFingerprint(fingerprintA), true);
+    first.queue.enqueue([original]);
+    await first.queue.start(grantA);
+    assert.ok(captured, 'the checkpoint is saved before the uncertain PATCH request');
+    assert.deepEqual(server, crashPoint === 'after remote commit before response' ? [10, 20, 30, 40] : [10, 20]);
+    assert.deepEqual(Array.from(original.bytes), bytes, 'upload attempts do not mutate the source bytes');
+
+    const recoveredFile = makeFile('Films/crash.mkv', bytes, { lastModified: original.lastModified });
+    const requestOrder = [];
+    const resumed = createQueue({
+      fetchImpl: async (_url, request = {}) => {
+        requestOrder.push(request.method === 'GET' ? request.headers.Range : request.method);
+        if (request.method === 'GET' && request.headers.Range === 'bytes=0-0') {
+          if (server.length === 0) return response(404);
+          return response(206, { 'Content-Range': `bytes 0-0/${server.length}`, 'Content-Length': 1 }, [server[0]]);
+        }
+        if (request.method === 'GET') {
+          const match = String(request.headers.Range).match(/^bytes=(\d+)-(\d+)$/);
+          if (!match) return response(416);
+          const start = Number(match[1]);
+          const end = Number(match[2]);
+          return response(206, {
+            'Content-Range': `bytes ${start}-${end}/${server.length}`,
+            'Content-Length': end - start + 1,
+          }, server.slice(start, end + 1));
+        }
+        if (request.method === 'PATCH') {
+          server.push(...new Uint8Array(await request.body.arrayBuffer()));
+          return response(204);
+        }
+        throw new Error(`unexpected ${request.method}`);
+      },
+    });
+    restore(resumed.queue, captured);
+    assert.equal(resumed.queue.confirmDestinationFingerprint(fingerprintA), true);
+    assert.equal(resumed.queue.attachReselectedFiles([recoveredFile]).matched, 1);
+    await resumed.queue.start(grantA);
+    const row = resumed.queue.getItems()[0];
+    const retryPromise = resumed.queue.retry(row.id);
+    await retryPromise;
+    assert.ok(requestOrder[0] === 'bytes=0-0', 'remote total-size probe happens first');
+    if (crashPoint === 'after remote commit before response') {
+      assert.deepEqual(requestOrder, ['bytes=0-0', 'bytes=2-3']);
+      assert.equal(server.length, 4, 'committed last block is recognized without a duplicate PATCH');
+    } else {
+      assert.deepEqual(requestOrder, ['bytes=0-0', 'bytes=0-0', 'bytes=0-1', 'PATCH']);
+      assert.equal(server.length, 4, 'unwritten last block is appended only after remote size confirmation');
+    }
+    assert.deepEqual(Array.from(recoveredFile.bytes), bytes, 'recovery never alters the reselected source');
+  });
+}
+
+test('partial manifests without a lastAttempt verify the prior suffix; mismatch or short remote target blocks PATCH', async (t) => {
+  const localBytes = [10, 20, 30, 40, 50, 60];
+  const manifest = {
+    version: 1,
+    updatedAt: 1_800_000_000_000,
+    destinationFingerprint: fingerprintA,
+    items: [{
+      relativePath: 'Films/legacy-partial.mkv',
+      size: localBytes.length,
+      lastModified: 1_800_000_000_000,
+      mimeType: 'video/x-matroska',
+      status: 'needs-review',
+      offset: 4,
+      lastAttempt: null,
+    }],
+  };
+
+  for (const scenario of [
+    { name: 'matching prior suffix', remote: [10, 20, 30, 40], shouldAppend: true },
+    { name: 'different prior suffix', remote: [10, 20, 30, 99], shouldAppend: false },
+    { name: 'remote target is shorter than offset', remote: [10, 20, 30], shouldAppend: false },
+  ]) {
+    await t.test(scenario.name, async () => {
+      const source = makeFile('Films/legacy-partial.mkv', localBytes, { lastModified: manifest.items[0].lastModified });
+      const remote = [...scenario.remote];
+      const order = [];
+      const { queue } = createQueue({
+        fetchImpl: async (_url, request = {}) => {
+          if (request.method === 'GET' && request.headers.Range === 'bytes=0-0') {
+            order.push('GET bytes=0-0');
+            if (!remote.length) return response(416, { 'Content-Range': 'bytes */0' });
+            return response(206, { 'Content-Range': `bytes 0-0/${remote.length}`, 'Content-Length': 1 }, [remote[0]]);
+          }
+          if (request.method === 'GET') {
+            const match = String(request.headers.Range).match(/^bytes=(\d+)-(\d+)$/);
+            assert.ok(match, `expected bounded Range request, got ${request.headers.Range}`);
+            const start = Number(match[1]);
+            const end = Number(match[2]);
+            order.push(`GET bytes=${start}-${end}`);
+            return response(206, {
+              'Content-Range': `bytes ${start}-${end}/${remote.length}`,
+              'Content-Length': end - start + 1,
+            }, remote.slice(start, end + 1));
+          }
+          order.push(request.method);
+          if (request.method === 'PATCH') {
+            remote.push(...new Uint8Array(await request.body.arrayBuffer()));
+            return response(204);
+          }
+          throw new Error(`unexpected ${request.method}`);
+        },
+      });
+      restore(queue, manifest);
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      assert.equal(queue.attachReselectedFiles([source]).matched, 1);
+      await queue.start(grantA);
+      const row = queue.getItems()[0];
+      await queue.retry(row.id);
+      assert.ok(order[0] === 'GET bytes=0-0', 'remote total size is checked before resuming');
+      assert.equal(order.includes('PATCH'), scenario.shouldAppend, 'no PATCH occurs before the previous source suffix is verified');
+      if (scenario.shouldAppend) {
+        assert.deepEqual(order.slice(0, 2), ['GET bytes=0-0', 'GET bytes=0-3']);
+        assert.deepEqual(remote, localBytes);
+      } else {
+        assert.ok(!order.includes('PATCH'));
+      }
+    });
+  }
+});
+
+test('checkpoint storage failures do not break an explicitly started in-session upload', async () => {
+  let requests = 0;
+  const { queue } = createQueue({
+    onCheckpoint: () => false,
+    fetchImpl: async (_url, request = {}) => {
+      requests += 1;
+      return response(request.method === 'PATCH' ? 204 : 201);
+    },
+  });
+  assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+  queue.enqueue([makeFile('Films/volatile.mkv', [1, 2])]);
+  await queue.start(grantA);
+  assert.equal(requests, 1, 'a failed persistence callback does not change current-session queue behavior');
+  assert.equal(queue.getItems()[0].status, 'done');
+});
+
