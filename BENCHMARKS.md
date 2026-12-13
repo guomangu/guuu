@@ -658,9 +658,45 @@ Scores sur 10, effort `E` exprimé en points d’effort comparables; `S=(I×A)/E
 | Valider le schéma metadata Draft 2020-12 avec un validateur épinglé uniquement pour les développeurs/tests | 6 | 9 | 4 | 13,5 | Candidate secondaire; évaluer l’installation reproductible de la dépendance sans l’inclure à l’exécution produit |
 | Ajouter `minio/mc` pour téléverser/mesurer les médias ou adopter Jellyfin Web comme front | 7 | 2 | 4 | 3,5 | Rejeté : `A<5`; ne valide pas les permissions Peergos et s’écarte de l’architecture Custom App |
 
-Cycle 38 recommandé : implémenter la sérialisation des mises à jour music
-sidecar et sa régression déterministe multiprocessus. Le changement devra
-conserver le refus d’écrasement, le rollback du fichier copié, la compatibilité
-avec un sidecar à piste unique et les plafonds existants. La validation
-Peergos/S3 et BrowserOS ne sont pas exécutés dans cet audit; le blocage du
-runtime reste séparé. Aucun code, binaire ou dépendance externe n’est repris.
+Le Cycle 38 a intégré cette priorité : sérialisation interprocessus de la
+transaction complète d’ajout musical et test déterministe à deux processus.
+Le refus d’écrasement, le rollback du fichier copié, la compatibilité avec un
+sidecar legacy à piste unique et les plafonds existants sont conservés. La
+validation Peergos/S3 et BrowserOS ne sont pas exécutés dans ce jalon; le
+blocage du runtime reste séparé. Aucun code, binaire ou dépendance externe
+n’est repris.
+
+## Cycle 38 — Sérialisation des transactions du staging musical
+
+L’architecture priorisée au Cycle 37 est intégrée. `stage_command` acquiert
+un verrou POSIX par répertoire d’album canonique avant de lire ou valider le
+sidecar, et le conserve pendant la déduplication, la copie sans écrasement,
+la publication atomique de `metadata.json` et le rollback en cas d’erreur.
+L’identité du verrou est dérivée du chemin canonique; son fichier temporaire
+est ouvert sans suivre les symlinks lorsque la plateforme le permet, puis
+vérifié comme fichier régulier appartenant à l’utilisateur avec un seul lien.
+Les systèmes sans `fcntl` échouent sans staging. Les sidecars legacy à piste
+unique conservent leur entrée et leur `audioFile` racine pour les lecteurs
+historiques.
+
+Le test de concurrence utilise deux processus et de petits fichiers
+synthétiques avec synchronisation explicite. Il vérifie que deux pistes
+ajoutées au même album restent toutes deux dans le sidecar, que les sources
+restent intactes et qu’une destination déjà présente est refusée sans
+corrompre le sidecar. Un audit backend n’a pas requis de changement
+supplémentaire; l’audit frontend n’a trouvé aucun changement d’interface
+nécessaire, le scanner gérant déjà `tracks` et les sidecars legacy.
+
+Validation exécutée sur `main` :
+
+- `python3 -m unittest tests.phase5.test_ingest_media -v` — 49/49 réussis.
+- `python3 -m py_compile ingest-media.py tests/phase5/test_ingest_media.py` —
+  réussi.
+- `git diff --check` — réussi.
+
+Aucune conversion FFmpeg réelle, aucun média utilisateur, `.env`, Peergos,
+S3, réseau ou service n’a été utilisé. L’incohérence préexistante entre les
+maximums `trackNumber`/`discNumber` du schéma racine (9999/999) et leur
+validation runtime racine, qui ne vérifie que le minimum, reste hors de ce
+cycle; les valeurs des pistes dans `tracks` sont bornées et les sidecars
+produits par l’ajout restent valides.
