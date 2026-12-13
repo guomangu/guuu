@@ -493,6 +493,11 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function returnFromDetails() {
+    const returnView = ['home', 'library'].includes(state.detailReturnView) ? state.detailReturnView : 'home';
+    setView(returnView);
+  }
+
   function openLibrary(category) {
     if (state.activeCategory !== category || state.activeView !== 'library') state.libraryPage = 1;
     state.activeCategory = category;
@@ -2101,10 +2106,7 @@
       renderSelectedSeasonEpisodes(item, selectedKey);
     });
     $('#detail-close').addEventListener('click', () => setView('home'));
-    $('#detail-back').addEventListener('click', () => {
-      const returnView = ['home', 'library'].includes(state.detailReturnView) ? state.detailReturnView : 'home';
-      setView(returnView);
-    });
+    $('#detail-back').addEventListener('click', returnFromDetails);
     $('#player-back').addEventListener('click', () => setView(state.playerReturnView || 'home'));
     $('#fuse-mount-form').addEventListener('submit', saveFuseMountRoot);
     $('#fuse-mount-root').addEventListener('input', handleFuseMountInput);
@@ -2123,7 +2125,7 @@
       if (event.key === '/' && document.activeElement !== $('#search-input') && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
         event.preventDefault(); $('#search-input').focus();
       }
-      if (event.key === 'Escape' && state.activeView === 'details') setView('home');
+      if (event.key === 'Escape' && state.activeView === 'details') returnFromDetails();
     });
     window.addEventListener('pagehide', () => {
       if (state.activeMedia) persistProgress(state.activeMedia, $('#video-player').hidden ? $('#audio-player') : $('#video-player'));
