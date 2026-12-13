@@ -445,14 +445,15 @@
   function makeCard(card) {
     const article=document.createElement('article');article.className='task-card';article.draggable=!state.loadFailed;article.dataset.card=card.id;
     article.addEventListener('dragstart',(event)=>{event.dataTransfer.setData('text/plain',card.id);event.dataTransfer.effectAllowed='move';});
-    const title=document.createElement('h3');title.textContent=card.title;article.append(title);
+    const title=document.createElement('h3');
+    const edit=document.createElement('button');edit.className='task-card-edit';edit.type='button';edit.textContent=card.title;edit.setAttribute('aria-label',`Modifier ${card.title}`);edit.disabled=state.loadFailed;
+    edit.addEventListener('click',()=>{if(!state.loadFailed)openCardDialog(article.closest('.column').dataset.column,card.id);});
+    title.append(edit);article.append(title);
     if(card.description){const description=document.createElement('div');description.className='task-description';description.append(renderMarkdown(card.description));article.append(description);}
     const meta=document.createElement('div');meta.className='card-meta';
     if(card.label){const label=document.createElement('span');label.className='label-chip';label.style.setProperty('--label',card.color);label.textContent=card.label;meta.append(label);}
     if(card.due){const due=document.createElement('time');due.dateTime=card.due;due.textContent=`Échéance ${card.due}`;meta.append(due);}
     if(meta.childElementCount)article.append(meta);
-    article.tabIndex=state.loadFailed?-1:0;article.setAttribute('role','button');article.setAttribute('aria-label',`Modifier ${card.title}`);article.setAttribute('aria-disabled',String(state.loadFailed));article.addEventListener('click',()=>{if(!state.loadFailed)openCardDialog(article.closest('.column').dataset.column,card.id);});
-    article.addEventListener('keydown',(event)=>{if(!state.loadFailed&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openCardDialog(article.closest('.column').dataset.column,card.id);}});
     return article;
   }
   function moveCard(cardId,columnId) {

@@ -102,6 +102,10 @@
   .global-current { grid-area: current; overflow: visible; font-size: .87rem; text-overflow: clip; white-space: normal; }
 }
 
+.task-card-edit { display: block; width: 100%; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.task-card-edit:hover:not(:disabled) { color: var(--accent); text-decoration: underline; text-underline-offset: .15em; }
+.task-card-edit:focus-visible { outline: 3px solid #7283ff80; outline-offset: 2px; }
+.task-card-edit:disabled { cursor: default; opacity: .7; }
 .task-description { min-width: 0; }
 .task-description p { margin: 7px 0; }
 .task-description p:first-child { margin-top: 0; }
