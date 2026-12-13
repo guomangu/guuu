@@ -201,7 +201,7 @@ def compute_runtime_targets(
     """Return runtime ``memory.high`` and CPU targets from current pressure.
 
     ``memory.high`` is at most 30% of MemAvailable (and the fixed hard cap),
-    even when that is below the 768 MiB startup minimum or current usage. The
+    even when that is below the configured startup minimum or current usage. The
     former is reported for operators; the latter triggers reclaim/throttling
     without changing ``memory.max``. CPU uses an explicit 0.01-core survival
     floor; when that exceeds the 30% idle target, the caller must report that
