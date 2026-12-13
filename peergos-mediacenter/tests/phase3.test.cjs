@@ -1121,6 +1121,13 @@ test('Media Center renders home once per scan/progress state transition', async 
     harness.hooks.state.progressReady = progressReady;
     const reads = [];
     const writes = [];
+    const continueRow = harness.getElement('#continue-row');
+    let continueRowReplacements = 0;
+    const replaceContinueChildren = continueRow.replaceChildren.bind(continueRow);
+    continueRow.replaceChildren = (...children) => {
+      continueRowReplacements += 1;
+      return replaceContinueChildren(...children);
+    };
     harness.hooks.state.client = {
       async readData(name) {
         reads.push(name);
@@ -1131,21 +1138,22 @@ test('Media Center renders home once per scan/progress state transition', async 
         return 200;
       },
     };
-    return { harness, reads, writes };
+    return { harness, reads, writes, getContinueRowReplacementCount() { return continueRowReplacements; } };
   };
 
-  await t.test('progress already ready: one home render', async () => {
-    const { harness, reads, writes } = createHarness({ progressReady: true, readData: async () => { throw new Error('must not reload'); } });
+  await t.test('progress already ready: one home render and one resume-row render', async () => {
+    const { harness, reads, writes, getContinueRowReplacementCount } = createHarness({ progressReady: true, readData: async () => { throw new Error('must not reload'); } });
     await harness.hooks.scanLibrary();
     assert.equal(harness.getRenderHomeCount(), 1);
+    assert.equal(getContinueRowReplacementCount(), 1);
     assert.deepEqual(reads, [], 'a ready progress store is not loaded again during scan');
     assert.equal(writes.length, 1, 'the completed scan still saves its catalog');
     assert.match(harness.getElement('#recent-row').textContent, /Film synthétique de test/);
   });
 
-  await t.test('successful progress reload: one initial render and one loaded-state render', async () => {
+  await t.test('successful progress reload: one full home render plus one targeted resume-row refresh', async () => {
     const mediaPath = 'Films/film-synthetique.mkv';
-    const { harness, reads, writes } = createHarness({
+    const { harness, reads, writes, getContinueRowReplacementCount } = createHarness({
       progressReady: false,
       readData: async (name) => {
         assert.equal(name, 'watch-progress.json');
@@ -1157,7 +1165,8 @@ test('Media Center renders home once per scan/progress state transition', async 
       },
     });
     await harness.hooks.scanLibrary();
-    assert.equal(harness.getRenderHomeCount(), 2, 'loadProgress renders the newly scanned catalog with the loaded resume state exactly once');
+    assert.equal(harness.getRenderHomeCount(), 1, 'scan renders the full home once before loading progress');
+    assert.equal(getContinueRowReplacementCount(), 2, 'loadProgress refreshes only the resume row after loading progress');
     assert.deepEqual(reads, ['watch-progress.json']);
     assert.equal(writes.length, 1);
     assert.equal(harness.hooks.state.progressReady, true);
@@ -1165,23 +1174,25 @@ test('Media Center renders home once per scan/progress state transition', async 
     assert.equal(paginationCardTitle(harness.getElement('#continue-row').children[0]), 'Film synthétique de test');
   });
 
-  await t.test('progress reload failure: keep the one initial home render and scanned catalog', async () => {
-    const { harness, reads, writes } = createHarness({
+  await t.test('progress reload failure: keep the one initial home and resume-row render', async () => {
+    const { harness, reads, writes, getContinueRowReplacementCount } = createHarness({
       progressReady: false,
       readData: async () => { throw new Error('synthetic progress GET failure'); },
     });
     await harness.hooks.scanLibrary();
     assert.equal(harness.getRenderHomeCount(), 1, 'failed loadProgress must not trigger another home render');
+    assert.equal(getContinueRowReplacementCount(), 1, 'failed loadProgress leaves the initial resume row intact');
     assert.deepEqual(reads, ['watch-progress.json']);
     assert.equal(writes.length, 1, 'the catalog scan remains saveable despite the progress GET failure');
     assert.equal(harness.hooks.state.progressReady, false);
     assert.match(harness.getElement('#recent-row').textContent, /Film synthétique de test/);
   });
 
-  await t.test('valid 404 progress response is accepted and rendered once after scan', async () => {
-    const { harness, reads, writes } = createHarness({ progressReady: false, readData: async () => null });
+  await t.test('valid 404 progress response is accepted and gets one targeted resume-row refresh', async () => {
+    const { harness, reads, writes, getContinueRowReplacementCount } = createHarness({ progressReady: false, readData: async () => null });
     await harness.hooks.scanLibrary();
-    assert.equal(harness.getRenderHomeCount(), 2, 'valid absence of a progress document still completes the state transition');
+    assert.equal(harness.getRenderHomeCount(), 1, 'the valid 404 does not trigger a second full home render');
+    assert.equal(getContinueRowReplacementCount(), 2, 'a valid empty progress store refreshes the resume row once');
     assert.deepEqual(reads, ['watch-progress.json']);
     assert.equal(writes.length, 1);
     assert.equal(harness.hooks.state.progressReady, true);
@@ -1192,9 +1203,10 @@ test('Media Center renders home once per scan/progress state transition', async 
 
   await t.test('empty catalog with a valid empty progress store has no extra home render', async () => {
     const scanner = { async scan() { return { items: [] }; } };
-    const { harness, reads, writes } = createHarness({ progressReady: false, readData: async () => null, scanner });
+    const { harness, reads, writes, getContinueRowReplacementCount } = createHarness({ progressReady: false, readData: async () => null, scanner });
     await harness.hooks.scanLibrary();
     assert.equal(harness.getRenderHomeCount(), 1, 'an empty catalog avoids a redundant loaded-state home render');
+    assert.equal(getContinueRowReplacementCount(), 2, 'the empty catalog refreshes only the resume row for the valid progress response');
     assert.deepEqual(reads, ['watch-progress.json']);
     assert.equal(writes.length, 1);
     assert.deepEqual(Array.from(harness.hooks.state.items), []);
