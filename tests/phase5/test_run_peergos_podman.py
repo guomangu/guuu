@@ -101,6 +101,17 @@ def mock_adaptive_host_metrics(runner, mem_available_bytes=8 * 1024**3, idle_fra
         yield budget_module, controller_module
 
 
+def mocked_resource_gate(result, observed_ram_bytes=8 * 1024**3):
+    """Return a synthetic pressure result and fill the runner's RAM sample list."""
+    def gate(*_args, **kwargs):
+        observations = kwargs.get("observed_available_bytes")
+        if observations is not None:
+            observations.append(observed_ram_bytes)
+        return result
+
+    return gate
+
+
 class HermeticRunnerTestCase(unittest.TestCase):
     """Prevent synthetic tests from reaching real processes or sockets."""
 
@@ -684,7 +695,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             mock.patch.object(
                 runner,
                 "check_resource_gate",
-                return_value=load_resource_budget().compute_swap_pressure_share(30, 0),
+                side_effect=mocked_resource_gate(load_resource_budget().compute_swap_pressure_share(30, 0)),
             ) as resource_gate,
             mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit") as start_controller,
             contextlib.redirect_stdout(stdout),
@@ -925,7 +936,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             mock.patch.object(
                 runner,
                 "check_resource_gate",
-                return_value=load_resource_budget().compute_swap_pressure_share(30, 0),
+                side_effect=mocked_resource_gate(load_resource_budget().compute_swap_pressure_share(30, 0)),
             ),
             mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit") as start_controller,
             contextlib.redirect_stdout(stdout),
@@ -998,7 +1009,10 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         with (
             mock_adaptive_host_metrics(runner) as (_budget, controller),
             mock.patch.object(controller, "effective_resource_envelope", return_value=(8 * 1024**3, 2.0)),
-            mock.patch.object(runner, "check_resource_gate", return_value=load_resource_budget().compute_swap_pressure_share(30, 0)),
+            mock.patch.object(
+                runner, "check_resource_gate",
+                side_effect=mocked_resource_gate(load_resource_budget().compute_swap_pressure_share(30, 0)),
+            ),
             mock.patch.object(runner, "_assert_ports_free"),
             mock.patch.object(runner, "ensure_config", return_value=config_path),
             mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit"),
@@ -1086,7 +1100,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             mock.patch.object(
                 controller, "effective_resource_envelope", return_value=(available_memory, 2.0),
             ),
-            mock.patch.object(runner, "check_resource_gate", return_value=pressure),
+            mock.patch.object(runner, "check_resource_gate", side_effect=mocked_resource_gate(pressure, available_memory)),
             mock.patch.object(runner, "_assert_ports_free"),
             mock.patch.object(runner, "ensure_config", return_value=config_path),
             mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit"),
@@ -1251,7 +1265,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 "effective_resource_envelope",
                 side_effect=((initial_memory, 2.0), (available_memory, 2.0)),
             ),
-            mock.patch.object(runner, "check_resource_gate", return_value=pressure),
+            mock.patch.object(runner, "check_resource_gate", side_effect=mocked_resource_gate(pressure, initial_memory)),
             mock.patch.object(runner, "_assert_ports_free"),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
@@ -1260,8 +1274,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
 
         output = stdout.getvalue() + stderr.getvalue()
         self.assertEqual(2, result)
-        self.assertIn("Computed Peergos hard memory.max at 30% is 255 MiB", stderr.getvalue())
-        self.assertIn("PEERGOS_RESOURCE_MEMORY_MIN (256 MiB)", stderr.getvalue())
+        self.assertIn(
+            "Peergos startup blocked by RAM: effective host/cgroup RAM is 850.0 MiB, "
+            "required 853.3 MiB, shortfall 3.3 MiB",
+            stderr.getvalue(),
+        )
         self.assertNotIn("Traceback", output)
         self.assertNotIn(self.access_sentinel, output)
         self.assertNotIn(self.secret_sentinel, output)
@@ -1286,11 +1303,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             if error_source == "budget":
                 message = "synthetic adaptive budget failure"
                 failure = budget_module.ResourceBudgetError(message)
-                error_patch = mock.patch.object(budget_module, "compute_startup_budget", side_effect=failure)
+                error_patch = mock.patch.object(budget_module, "compute_startup_assessment", side_effect=failure)
                 pressure_patch = mock.patch.object(
                     runner,
                     "check_resource_gate",
-                    return_value=budget_module.compute_swap_pressure_share(30, 0),
+                    side_effect=mocked_resource_gate(budget_module.compute_swap_pressure_share(30, 0)),
                 )
                 effective_memory = mock.patch.object(
                     controller, "effective_resource_envelope", return_value=(8 * 1024**3, 2.0),
@@ -1302,7 +1319,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 pressure_patch = mock.patch.object(
                     runner,
                     "check_resource_gate",
-                    return_value=budget_module.compute_swap_pressure_share(30, 0),
+                    side_effect=mocked_resource_gate(budget_module.compute_swap_pressure_share(30, 0)),
                 )
                 effective_memory = mock.patch.object(
                     controller, "effective_resource_envelope", side_effect=failure,
@@ -1343,6 +1360,57 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
     def test_swap_pressure_resource_error_returns_exit_two_without_traceback_or_secret(self):
         self._assert_resource_error_returns_concise_failure("pressure")
 
+    def test_malformed_initial_meminfo_returns_safe_error_before_image_probe(self):
+        runner = load_runner()
+        controller = load_resource_controller()
+        proc_root = self.root / "proc-malformed"
+        proc_root.mkdir()
+        (proc_root / "meminfo").write_text(
+            "MemTotal: 8388608 kB\nMemAvailable: not-a-number kB\n",
+            encoding="ascii",
+        )
+        (proc_root / "stat").write_text(
+            "cpu0 100 0 0 100 0 0 0 0\n"
+            "cpu1 100 0 0 100 0 0 0 0\n",
+            encoding="ascii",
+        )
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            self.fail(f"malformed initial RAM must fail before image/runtime probes: {args!r}")
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(runner, "resolve_transport_profile", return_value="dual-stack"),
+            mock.patch.object(runner, "_assert_ports_free"),
+            mock.patch.object(controller, "allowed_cpu_ids", return_value=frozenset({0, 1})),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(
+                ["--env-file", str(self.env_file)],
+                command_runner=fake_command,
+                proc_root=proc_root,
+                cgroup_root=self.root / "cgroup",
+            )
+
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertEqual(2, result)
+        self.assertEqual("", stdout.getvalue())
+        self.assertEqual("Could not read the initial host RAM measurement safely.\n", stderr.getvalue())
+        self.assertNotIn("not-a-number", output)
+        self.assertNotIn("Traceback", output)
+        self.assertNotIn(self.access_sentinel, output)
+        self.assertNotIn(self.secret_sentinel, output)
+        self.assertFalse(any(call[:3] == ["podman", "run", "--rm"] for call in calls))
+        self.assertFalse(any(call[:3] == ["podman", "run", "--detach"] for call in calls))
+        self.assertFalse((self.data_dir / "config").exists())
+
     def test_budget_below_512_mib_minimum_fails_before_image_probe(self):
         runner = load_runner()
         self.write_env({
@@ -1366,7 +1434,10 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
 
         output = stdout.getvalue() + stderr.getvalue()
         self.assertEqual(2, result)
-        self.assertIn("PEERGOS_MEMORY_LIMIT is below PEERGOS_RESOURCE_MEMORY_MIN", stderr.getvalue())
+        self.assertIn(
+            "PEERGOS_MEMORY_LIMIT cannot provide the configured RAM minimum and safe JVM heap",
+            stderr.getvalue(),
+        )
         self.assertNotIn("Traceback", output)
         self.assertNotIn(self.access_sentinel, output)
         self.assertNotIn(self.secret_sentinel, output)
@@ -1394,7 +1465,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             mock.patch.object(
                 runner,
                 "check_resource_gate",
-                return_value=load_resource_budget().compute_swap_pressure_share(30, 0),
+                side_effect=mocked_resource_gate(load_resource_budget().compute_swap_pressure_share(30, 0)),
             ),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
@@ -1411,6 +1482,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
 
     def test_parent_cgroup_headroom_below_startup_minimum_refuses_before_image_probe(self):
         runner = load_runner()
+        budget_module = load_resource_budget()
         calls = []
 
         def fake_command(args, **kwargs):
@@ -1427,18 +1499,28 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             mock_adaptive_host_metrics(runner) as (_budget, controller),
             mock.patch.object(controller, "effective_resource_envelope", return_value=(800 * 1024**2, 2.0)),
             mock.patch.object(runner, "_assert_ports_free"),
-            mock.patch.object(runner, "check_resource_gate") as resource_gate,
+            mock.patch.object(
+                runner,
+                "check_resource_gate",
+                side_effect=mocked_resource_gate(
+                    budget_module.compute_swap_pressure_share(30, 0), 800 * 1024**2,
+                ),
+            ) as resource_gate,
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
             result = runner.main(["--env-file", str(self.env_file)], command_runner=fake_command)
 
         self.assertEqual(2, result)
-        self.assertIn("Effective host/cgroup memory is below the calculated minimum", stderr.getvalue())
+        self.assertIn(
+            "Peergos startup blocked by RAM: effective host/cgroup RAM is 800.0 MiB, "
+            "required 853.3 MiB, shortfall 53.3 MiB",
+            stderr.getvalue(),
+        )
         self.assertFalse(any(call[:3] == ["podman", "run", "--rm"] for call in calls))
         self.assertFalse(any(call[:3] == ["podman", "run", "--detach"] for call in calls))
         self.assertFalse((self.data_dir / "config").exists())
-        resource_gate.assert_not_called()
+        resource_gate.assert_called_once()
 
     def test_preview_port_collision_refuses_runtime_before_config_or_server(self):
         runner = load_runner()
@@ -1506,7 +1588,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             mock.patch.object(
                 runner,
                 "check_resource_gate",
-                return_value=load_resource_budget().compute_swap_pressure_share(30, 0),
+                side_effect=mocked_resource_gate(load_resource_budget().compute_swap_pressure_share(30, 0)),
             ),
             mock.patch.object(runner, "_assert_ports_free"),
             contextlib.redirect_stdout(stdout),
@@ -1583,7 +1665,8 @@ class PeergosAdaptiveResourceBudgetTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(
             budget_module.ResourceBudgetError,
-            r"hard memory\.max at .* is .* MiB, below PEERGOS_RESOURCE_MEMORY_MIN",
+            r"Peergos RAM startup blocked: effective available RAM is 1024\.0 MiB, "
+            r"required 2560\.0 MiB, shortfall 1536\.0 MiB",
         ):
             budget_module.compute_startup_budget(**case)
 
@@ -2429,7 +2512,7 @@ class PeergosResourceGateTests(HermeticRunnerTestCase):
         self.assertLessEqual(budget.memory_limit_bytes, mem_available_bytes * 28 // 100)
         self.assertEqual(10.0, sum(self.sleep_durations))
 
-    def test_high_swap_in_pressure_fails_with_calculated_ram_minimum_not_swap_veto(self):
+    def test_high_swap_pressure_only_reduces_soft_limit_and_does_not_veto_hard_budget(self):
         runner = load_runner()
         budget_module = load_resource_budget()
         mem_available_bytes = int(2.86 * 1024**3)
@@ -2447,21 +2530,24 @@ class PeergosResourceGateTests(HermeticRunnerTestCase):
         self.assertEqual("high", pressure.severity)
         self.assertEqual(600, pressure.max_rate_kib_per_second)
         self.assertEqual(20, pressure.share_percent)
-        with self.assertRaises(budget_module.ResourceBudgetError) as raised:
-            budget_module.compute_startup_budget(
-                mem_available_bytes=mem_available_bytes,
-                idle_fraction=1.0,
-                available_cpus=4,
-                configured_memory_cap_bytes=1536 * 1024**2,
-                configured_cpu_cap_cpus=2,
-                minimum_memory_bytes=768 * 1024**2,
-                minimum_cpu_cap_cpus=0.01,
-                share_percent=pressure.share_percent,
-            )
-        error_text = str(raised.exception)
-        self.assertIn("PEERGOS_RESOURCE_MEMORY_MIN", error_text)
-        self.assertIn("768 MiB", error_text)
-        self.assertNotIn("swap activity exceeded", error_text.lower())
+        assessment = budget_module.compute_startup_assessment(
+            mem_available_bytes=mem_available_bytes,
+            idle_fraction=1.0,
+            available_cpus=4,
+            configured_memory_cap_bytes=1536 * 1024**2,
+            configured_cpu_cap_cpus=2,
+            minimum_memory_bytes=768 * 1024**2,
+            minimum_cpu_cap_cpus=0.01,
+            share_percent=30,
+            memory_high_share_percent=pressure.share_percent,
+        )
+        self.assertTrue(assessment.ready)
+        self.assertGreaterEqual(assessment.budget.memory_limit_bytes, 768 * 1024**2)
+        self.assertLessEqual(
+            assessment.budget.memory_high_bytes,
+            mem_available_bytes * pressure.share_percent // 100,
+        )
+        self.assertLess(assessment.budget.memory_high_bytes, assessment.budget.memory_limit_bytes)
 
     def test_swap_out_pressure_uses_same_adaptive_rate_tiers(self):
         runner = load_runner()
