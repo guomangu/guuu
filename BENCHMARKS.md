@@ -1440,3 +1440,14 @@ et sa catégorie lors du retour des détails; la navigation série/épisode rest
 la bibliothèque Séries. Le score est **I=7, A=10, E=2, S=(I×A)/E=35**. Aucun
 code, style ou dépendance Jellyfin n’est repris. La comparaison reste
 conceptuelle et la correction utilise le modèle de navigation propre à GUUU.
+
+## Cycle 62 — Retour clavier des détails
+
+| Source | Licence / portée de la comparaison | Apport candidat |
+|---|---|---|
+| Cycle 61 — retour Détails vers la vue source | Travail interne : restaurer la vue et la page avec le bouton `detail-back`. | Faire passer le bouton et Escape par le même retour; ignorer Escape hors Détails. |
+| [Jellyfin Web issue #8220](https://github.com/jellyfin/jellyfin-web/issues/8220) | [GPL-2.0](https://github.com/jellyfin/jellyfin-web/blob/master/LICENSE); comparaison conceptuelle à propos de l’état paginé perdu au retour d’un parcours Détails/lecture. Le rapport indique que Jellyfin 12 a corrigé ce cas. | Préserver le contexte de navigation sans reprendre la solution ni le code Jellyfin. |
+
+Le candidat est évalué à **I=6, A=10, E=2, S=(I×A)/E=30**. Aucun code,
+style ou dépendance Jellyfin n’est sélectionné. Les validations GUUU sont en
+attente des résultats intégrés.
