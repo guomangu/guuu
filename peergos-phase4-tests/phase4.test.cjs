@@ -1968,11 +1968,12 @@ test('Clip Studio pins the local single-thread FFmpeg assets, provenance, licens
   assert.match(source, /operation === 'cut-mp4' && end !== null\) args\.push\('-t', String\(end - start\)\)/);
   assert.match(source, /args\.push\('-c', 'copy', '-movflags', '\+faststart'\)/);
   assert.match(source, /operation === 'audio-mp3'/);
-  assert.match(source, /ffmpeg\.exec\(args,\s*CLIP_TIMEOUT_MS\)/);
   assert.match(source, /const FFMPEG_THREADS = 1/);
-  assert.match(source, /executeWithDeadline\(ffmpeg, args\)/);
-  assert.match(source, /ffmpeg\.readFile\(outputName\)/);
-  assert.match(source, /\$\{API_BASE\}\/save\//);
+  const processMedia = source.match(/async function processMedia\(\) \{([\s\S]*?)\n  \}/)?.[1] || '';
+  assert.ok(processMedia, 'the browser processing handler is present');
+  assert.match(processMedia, /CLIP_PROCESSING_SUSPENDED_MESSAGE/);
+  assert.doesNotMatch(processMedia, /ffmpeg\.exec|readFile\(|exportToPeergos\(|fetch\(/,
+    'suspended browser processing cannot run FFmpeg, read output bytes, or export a result');
   assert.match(notices, /workers same-origin/);
 });
 
