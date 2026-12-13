@@ -1417,7 +1417,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             runtime_dir = Path(temporary)
             runtime_dir.chmod(0o700)
             with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime_dir)}):
-                with self.assertRaisesRegex(runner.RunnerError, "did not verify its first update"):
+                with self.assertRaisesRegex(runner.RunnerError, "did not verify initial effective hard limits"):
                     runner.start_resource_controller(
                         self.CONTAINER_ID,
                         self.HARD_MEMORY,
