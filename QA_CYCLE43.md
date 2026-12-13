@@ -97,19 +97,22 @@ PYTHONPATH=tests/phase5 \
 Ces comptes couvrent le module ingestion concerné; ils ne sont pas présentés
 comme une découverte de tous les modules Phase 5.
 
-Les vérifications restantes après intégration sont :
+Vérifications finales sur `main` après intégration :
 
-- Découverte Phase 5 complète (tous modules pertinents) : **en attente du compte exact**.
+- Module d'ingestion Phase 5 (`tests.phase5.test_ingest_media`) : **69/69**;
+  tests Cycle 43 et `SchemaTests` : **14/14**.
 - `python3 -m py_compile ingest-media.py tests/phase5/test_ingest_media.py` : **réussi**.
 - `/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python -m pip check` : **réussi**, `No broken requirements found`.
-- `git diff --check` sur `main` : **en attente d'exécution**.
-- État Git de `main` et des quatre worktrees : **à vérifier après fusion**.
+- `git diff --check d357d85..HEAD` sur `main`, après intégration des livrables : **réussi**.
+- `main` et les quatre worktrees : **propres et synchronisés au même commit** après fusion.
+- Revue UI : **non requise**; le worker frontend a confirmé en lecture seule
+  l'absence de changement d'interface ou de contrat client.
 
 ## Limites d'exécution
 
-Les résultats ciblés et le module ingestion ont été exécutés sur `main`; la
-découverte des autres modules Phase 5 et le `git diff --check` final sur `main`
-restent à confirmer. La revue formelle utilise uniquement des documents JSON
+Les suites de tous les autres modules Phase 5 n'ont pas été découvertes ni
+exécutées dans ce cycle; le critère ciblé d'ingestion et de validation du
+schéma a été couvert. La revue formelle utilise uniquement des documents JSON
 synthétiques; elle ne valide ni une bibliothèque média réelle, ni un service,
 ni un bucket. L'état de ce rapport et de Cycle 43 reste `IN_PROGRESS` jusqu'au
 checkpoint explicite de l'orchestrateur.
