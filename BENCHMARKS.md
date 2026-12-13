@@ -1473,3 +1473,31 @@ sur le preview local/API mock confirme le focus Home, Bibliothèque page 2,
 Recherche page 2 et Détails→Lecteur→Détails; aucun PUT observé. L’API était
 synthétique et aucun grant ou média Peergos réel n’a été utilisé. Score :
 **I=7, A=10, E=3, S=(I×A)/E≈23,3**.
+
+## Cycle 64 — Actions séparées dans les cartes média
+
+| Source | Licence / portée de la comparaison | Principe comparé |
+|---|---|---|
+| Cycle 63 — focus visible de navigation | Travail interne : déplacer le focus quand une vue change. | Garder les contrôles clavier prévisibles au niveau de chaque carte. |
+| [WAI-ARIA APG Button Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/button/) | Guidance d’accessibilité W3C; comparaison conceptuelle, aucun exemple de code repris. | `Enter` et `Space` doivent activer le contrôle ciblé. |
+| [ARIA in HTML](https://www.w3.org/TR/html-aria/) et [WHATWG HTML button model](https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element) | Standards/recommandations consultés pour les descendants interactifs; aucune implémentation externe retenue. | Un contrôle d’action ne doit pas envelopper un autre contrôle interactif. |
+
+Constat au démarrage : une carte construite par `createCard()` porte `role="button"` et
+`tabindex="0"`, mais inclut aussi un bouton Lire. Le keydown `Enter`/`Space` du
+parent traite alors l’événement du bouton enfant, ouvre Détails et empêche
+l’activation native de Lire. Le cycle remplace ce parent interactif par des
+actions frères, chacune focalisable et nommée, sans modifier l’intention du
+clic de détail.
+
+Validation intégrée : ciblé cartes 8/8, Phase 3 129/129, agrégat Phase 4
+155/155 sur 9 fichiers, `node --check` et `git diff --check` PASS. Ces comptes
+restent séparés et non additionnés. BrowserOS Neo PASS sur l’onglet local 17 :
+les deux actions ont des noms distincts et les chemins click/Enter/Space ouvrent
+uniquement Détails ou Lecteur; les titres reçoivent un focus visible de 3 px.
+Le run final avec mock mémoire read-only a fait 9 GET et 0 PUT; le scan racine
+503 conserve les 3 titres préchargés. Le mock de setup du premier run a reçu un
+PUT `catalog.json` lors du scan automatique; il a été arrêté, son état temporaire
+purgé, puis le parcours a été rejoué en lecture seule. Aucun code, style ou
+dépendance externe n’est repris.
+
+Score validé : **I=8, A=10, E=3, S=(I×A)/E≈26,7**.
