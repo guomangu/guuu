@@ -247,6 +247,7 @@
       ? settings.fetchImpl
       : (typeof root.fetch === "function" ? root.fetch.bind(root) : null);
     const onChange = typeof settings.onChange === "function" ? settings.onChange : function () {};
+    const onCheckpoint = typeof settings.onCheckpoint === "function" ? settings.onCheckpoint : function () { return true; };
     const customCheckRemote = typeof settings.checkRemote === "function" ? settings.checkRemote : null;
     const customRangeProbe = typeof settings.rangeProbe === "function" ? settings.rangeProbe : null;
     const lockManager = Object.prototype.hasOwnProperty.call(settings, "locks")
@@ -297,6 +298,10 @@
     let lastEventLoopLagMs = 0;
     let lastDutyCycleAdjustmentPercent = 0;
     let responsiveSleepMsSinceRecovery = 0;
+    let restoredSession = false;
+    let expectedDestinationFingerprint = null;
+    let activeDestinationFingerprint = null;
+    let destinationFingerprintConfirmed = true;
 
     function snapshotItem(item) {
       return {
@@ -304,6 +309,8 @@
         relativePath: item.relativePath,
         size: item.size,
         mimeType: item.mimeType,
+        sourceAttached: Boolean(item.file),
+        lastModified: item.lastModified,
         status: item.status,
         offset: item.offset,
         progress: item.size === 0 ? (item.status === "done" ? 1 : 0) : Math.min(1, item.offset / item.size),
@@ -360,6 +367,18 @@
       }
     }
 
+    function checkpoint(reason) {
+      try {
+        // This is deliberately synchronous: callers can persist the attempt
+        // before the corresponding PUT/PATCH starts. A failed checkpoint is
+        // reported to the UI, but does not stop work already selected by the
+        // user in this tab.
+        return onCheckpoint(reason, getSessionManifest()) !== false;
+      } catch (error) {
+        return false;
+      }
+    }
+
     function validWritableGrant(grant) {
       return Boolean(
         grant
@@ -409,6 +428,9 @@
           relativePath: checked.relativePath,
           size,
           mimeType: checked.mimeType,
+          lastModified: file && Number.isSafeInteger(Number(file.lastModified)) && Number(file.lastModified) >= 0
+            ? Number(file.lastModified)
+            : null,
           status: checked.error || exceedsByteLimit ? "rejected" : (duplicate ? "duplicate" : "queued"),
           error,
           offset: 0,
@@ -427,6 +449,7 @@
       if (added.length) {
         entries.sort((left, right) => comparePaths(left.relativePath, right.relativePath) || left.order - right.order);
         orderRevision += 1;
+        checkpoint("enqueue");
       }
       emit();
       const result = added.map(snapshotItem);
@@ -435,6 +458,239 @@
         enumerable: false,
       });
       return result;
+    }
+
+    function getSessionManifest(destinationFingerprint) {
+      const fingerprint = destinationFingerprint === undefined
+        ? activeDestinationFingerprint
+        : destinationFingerprint;
+      const persistedStatuses = new Set(["queued", "paused", "needs-review", "done", "duplicate", "rejected"]);
+      return {
+        version: 1,
+        updatedAt: Date.now(),
+        destinationFingerprint: typeof fingerprint === "string" && fingerprint ? fingerprint : null,
+        items: entries.map((item) => {
+          const status = persistedStatuses.has(item.status) ? item.status : "needs-review";
+          return {
+            relativePath: item.relativePath,
+            size: item.size,
+            lastModified: Number.isSafeInteger(item.lastModified) && item.lastModified >= 0 ? item.lastModified : null,
+            mimeType: item.mimeType,
+            status,
+            offset: item.offset,
+            lastAttempt: item.lastAttempt
+              ? { start: item.lastAttempt.start, end: item.lastAttempt.end }
+              : null,
+          };
+        }),
+      };
+    }
+
+    function restoreSessionManifest(manifest) {
+      if (running || entries.length) return { ok: false, reason: "La file en mémoire n’est pas vide." };
+      if (!manifest || typeof manifest !== "object" || manifest.version !== 1 || !Array.isArray(manifest.items)) {
+        return { ok: false, reason: "Le manifeste de reprise n’est pas valide." };
+      }
+      if (manifest.items.length > maxFiles || manifest.items.length > MAX_QUEUE_FILES) {
+        return { ok: false, reason: "Le manifeste dépasse la limite de fichiers de la file." };
+      }
+      const fingerprint = manifest.destinationFingerprint;
+      if (fingerprint !== null && (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint))) {
+        return { ok: false, reason: "L’identité de destination du manifeste n’est pas valide." };
+      }
+
+      const statuses = new Set(["queued", "paused", "needs-review", "done", "duplicate", "rejected"]);
+      const paths = new Set();
+      const restored = [];
+      let totalBytes = 0;
+      let restoredNextId = nextId;
+      for (let index = 0; index < manifest.items.length; index += 1) {
+        const source = manifest.items[index];
+        if (!source || typeof source !== "object") return { ok: false, reason: "Une entrée du manifeste n’est pas valide." };
+        const relativePath = safeRelativePath(source.relativePath);
+        const size = source.size;
+        const offset = source.offset;
+        const status = source.status;
+        const lastModified = source.lastModified;
+        const mimeType = source.mimeType;
+        if (
+          !relativePath
+          || relativePath !== source.relativePath
+          || paths.has(relativePath)
+          || !Number.isSafeInteger(size)
+          || size < 0
+          || size > maxBytes
+          || !Number.isSafeInteger(offset)
+          || offset < 0
+          || offset > size
+          || (lastModified !== null && (!Number.isSafeInteger(lastModified) || lastModified < 0))
+          || typeof mimeType !== "string"
+          || mimeType.length > 255
+          || !statuses.has(status)
+        ) return { ok: false, reason: "Les chemins, tailles, types ou états du manifeste ne sont pas valides." };
+
+        let lastAttempt = null;
+        if (source.lastAttempt !== null) {
+          if (!source.lastAttempt || typeof source.lastAttempt !== "object") {
+            return { ok: false, reason: "Le dernier intervalle du manifeste n’est pas valide." };
+          }
+          const start = source.lastAttempt.start;
+          const end = source.lastAttempt.end;
+          if (
+            !Number.isSafeInteger(start)
+            || !Number.isSafeInteger(end)
+            || start < 0
+            || end < start
+            || end > size
+            || end - start > MAX_CHUNK_BYTES
+            || (offset !== start && offset !== end)
+          ) return { ok: false, reason: "Le dernier intervalle du manifeste ne correspond pas à sa progression." };
+          lastAttempt = { start, end };
+        }
+        if (offset > 0 && status !== "done" && !lastAttempt) {
+          lastAttempt = {
+            start: Math.max(0, offset - MAX_RANGE_COMPARE_PART_BYTES),
+            end: offset,
+          };
+        }
+        if (status === "done" && offset !== size) {
+          return { ok: false, reason: "Une entrée terminée n’a pas une progression complète." };
+        }
+
+        paths.add(relativePath);
+        if (status !== "duplicate" && status !== "rejected") {
+          totalBytes += size;
+          if (!Number.isSafeInteger(totalBytes) || totalBytes > maxBytes) {
+            return { ok: false, reason: "Le manifeste dépasse le plafond cumulé de la file." };
+          }
+        }
+        const terminal = status === "done" || status === "duplicate" || status === "rejected";
+        restored.push({
+          id: "upload-" + restoredNextId++,
+          file: null,
+          relativePath,
+          size,
+          mimeType,
+          lastModified,
+          status: terminal ? status : "needs-review",
+          error: terminal ? "" : "Sélectionnez à nouveau la source exacte avant toute reprise.",
+          offset,
+          lastAttempt,
+          startedInSession: offset > 0 || Boolean(lastAttempt),
+          destinationGrantId: "",
+          emptyFileSent: status === "done" && size === 0,
+          order: index,
+        });
+      }
+
+      entries.push(...restored);
+      nextId = restoredNextId;
+      expectedDestinationFingerprint = fingerprint;
+      activeDestinationFingerprint = null;
+      destinationFingerprintConfirmed = false;
+      restoredSession = true;
+      orderRevision += 1;
+      emit();
+      return { ok: true, restored: restored.length };
+    }
+
+    function attachReselectedFiles(files) {
+      const inputs = files && typeof files[Symbol.iterator] === "function" ? Array.from(files) : [];
+      const candidates = new Map();
+      for (const file of inputs) {
+        const checked = validateFile(file);
+        if (checked.error) continue;
+        const list = candidates.get(checked.relativePath) || [];
+        list.push({ file, checked });
+        candidates.set(checked.relativePath, list);
+      }
+
+      const result = { matched: 0, missing: 0, mismatched: 0, ambiguous: 0, extras: 0 };
+      const accounted = new Set();
+      for (const item of entries) {
+        if (["done", "duplicate", "rejected"].includes(item.status)) continue;
+        const matches = candidates.get(item.relativePath) || [];
+        for (const candidate of matches) accounted.add(candidate.file);
+        if (!matches.length) {
+          item.file = null;
+          item.status = "needs-review";
+          item.error = "La source n’a pas été retrouvée dans la sélection; aucune reprise n’est possible.";
+          result.missing += 1;
+          continue;
+        }
+        if (matches.length !== 1) {
+          item.file = null;
+          item.status = "needs-review";
+          item.error = "Plusieurs sources partagent ce chemin; la reprise est bloquée.";
+          result.ambiguous += 1;
+          continue;
+        }
+
+        const candidate = matches[0];
+        const modified = Number.isSafeInteger(Number(candidate.file.lastModified)) && Number(candidate.file.lastModified) >= 0
+          ? Number(candidate.file.lastModified)
+          : null;
+        if (
+          candidate.checked.relativePath !== item.relativePath
+          || Number(candidate.file.size) !== item.size
+          || candidate.checked.mimeType !== item.mimeType
+          || (item.lastModified !== null && modified !== item.lastModified)
+        ) {
+          item.file = null;
+          item.status = "needs-review";
+          item.error = "Le chemin, la taille, la date ou le type diffère de la source initiale; la reprise est bloquée.";
+          result.mismatched += 1;
+          continue;
+        }
+
+        item.file = candidate.file;
+        item.startedInSession = item.offset > 0 || Boolean(item.lastAttempt);
+        item.status = item.offset > 0 ? "needs-review" : "queued";
+        item.error = item.offset > 0
+          ? "Source réattachée. Vérifiez le dernier bloc distant avant de reprendre."
+          : "";
+        result.matched += 1;
+      }
+      result.extras = inputs.filter((file) => !accounted.has(file)).length;
+      if (result.matched || result.missing || result.mismatched || result.ambiguous) {
+        checkpoint("source-reselected");
+        emit();
+      }
+      return result;
+    }
+
+    function confirmDestinationFingerprint(fingerprint) {
+      const normalized = typeof fingerprint === "string" && fingerprint ? fingerprint : null;
+      if (normalized !== null && !/^[a-f0-9]{64}$/.test(normalized)) return false;
+      const partial = entries.some((item) => (item.offset > 0 || item.lastAttempt || item.startedInSession) && item.status !== "done");
+      if (restoredSession && expectedDestinationFingerprint !== null && normalized !== expectedDestinationFingerprint) {
+        destinationFingerprintConfirmed = false;
+        return false;
+      }
+      if (restoredSession && expectedDestinationFingerprint === null && partial) {
+        destinationFingerprintConfirmed = false;
+        return false;
+      }
+      activeDestinationFingerprint = normalized;
+      if (expectedDestinationFingerprint === null) expectedDestinationFingerprint = normalized;
+      destinationFingerprintConfirmed = true;
+      checkpoint("destination-selected");
+      return true;
+    }
+
+    function discardSession() {
+      if (running || retrying) return false;
+      entries.length = 0;
+      folderCache.clear();
+      restoredSession = false;
+      expectedDestinationFingerprint = null;
+      activeDestinationFingerprint = null;
+      destinationFingerprintConfirmed = true;
+      currentGrant = null;
+      nextId = 1;
+      orderRevision += 1;
+      emit();
+      return true;
     }
 
     function validateClient() {
@@ -610,7 +866,35 @@
       return defaultRangeProbe(grant, item, item.lastAttempt);
     }
 
+    async function probeRange(grant, item, attempt) {
+      if (customRangeProbe) return customRangeProbe(grant, item, attempt);
+      return defaultRangeProbe(grant, item, attempt);
+    }
+
+    async function verifyPreviousRemoteTail(grant, item, offset) {
+      if (!Number.isSafeInteger(offset) || offset <= 0) return { state: "committed", offset: 0 };
+      const start = Math.max(0, offset - MAX_RANGE_COMPARE_PART_BYTES);
+      const result = await probeRange(grant, item, { start, end: offset });
+      if (result.state === "committed" && result.offset === offset) return result;
+      return {
+        state: "unknown",
+        message: result.message || "Le dernier bloc déjà présent ne correspond pas à la source; aucune reprise n’a été faite.",
+      };
+    }
+
     async function uploadItem(grant, item) {
+      if (!item.file || typeof item.file.slice !== "function") {
+        item.status = "needs-review";
+        item.error = "Sélectionnez à nouveau la source exacte avant tout envoi.";
+        emit();
+        return false;
+      }
+      if (item.offset > 0 && !item.lastAttempt) {
+        item.status = "needs-review";
+        item.error = "La progression n’a pas de plage distante vérifiable; la reprise est bloquée.";
+        emit();
+        return false;
+      }
       if (item.destinationGrantId && item.destinationGrantId !== grant.grantId && (item.offset > 0 || item.lastAttempt)) {
         item.status = "needs-review";
         item.error = "Le grant de destination a changé. Reprenez avec le même dossier Peergos pour éviter de mélanger deux destinations.";
@@ -673,11 +957,12 @@
 
         item.lastAttempt = { start, end, method };
         activeItemId = item.id;
-        emitProgress();
         const uploadStepStartedAt = now();
         let response;
         try {
           const url = client.uploadFileUrl(grant, item.relativePath);
+          checkpoint("upload-attempt");
+          emitProgress();
           response = await fetchImpl(url, { method, headers, body: chunk });
         } catch (error) {
           item.status = "needs-review";
@@ -721,7 +1006,6 @@
         }
 
         item.offset = end;
-        item.lastAttempt = null;
         item.emptyFileSent = item.size === 0;
         item.status = "uploading";
         rememberCreatedFile(item.relativePath);
@@ -758,6 +1042,24 @@
 
     function start(grant) {
       if (running) return runPromise;
+      if (restoredSession && !destinationFingerprintConfirmed) {
+        const error = new Error("Confirmez exactement le même dossier Peergos avant toute reprise.");
+        for (const item of entries) {
+          if (item.status !== "done" && item.status !== "duplicate" && item.status !== "rejected") {
+            item.status = "needs-review";
+            item.error = error.message;
+          }
+        }
+        emit();
+        return Promise.reject(error);
+      }
+      const missingSource = entries.find((item) => ["queued", "paused"].includes(item.status) && !item.file);
+      if (missingSource) {
+        missingSource.status = "needs-review";
+        missingSource.error = "Sélectionnez à nouveau la source exacte avant de démarrer la file.";
+        emit();
+        return Promise.reject(new Error(missingSource.error));
+      }
       if (!validWritableGrant(grant)) {
         return Promise.reject(new Error("Le dossier de destination n’a pas un grant valide avec écriture autorisée."));
       }
@@ -841,14 +1143,43 @@
       if (!removable || activeItemId === item.id) return false;
       entries.splice(index, 1);
       orderRevision += 1;
+      checkpoint("remove");
       emit();
       return true;
     }
 
-    async function retry(id) {
+    async function retry(id, selectedGrant) {
       if (running || retrying) return false;
       const item = entries.find((entry) => entry.id === id);
       if (!item || (item.status !== "failed" && item.status !== "needs-review" && item.status !== "paused")) return false;
+      if (selectedGrant !== undefined) {
+        if (!validWritableGrant(selectedGrant)) {
+          item.status = "needs-review";
+          item.error = "Choisissez à nouveau un dossier Peergos avec écriture avant de réessayer.";
+          emit();
+          return false;
+        }
+        if (currentGrant && currentGrant.grantId !== selectedGrant.grantId) folderCache.clear();
+        currentGrant = selectedGrant;
+      }
+      if (restoredSession && !destinationFingerprintConfirmed) {
+        item.status = "needs-review";
+        item.error = "Confirmez exactement le même dossier Peergos avant toute reprise.";
+        emit();
+        return false;
+      }
+      if (!item.file || typeof item.file.slice !== "function") {
+        item.status = "needs-review";
+        item.error = "Sélectionnez à nouveau la source exacte avant de vérifier ou reprendre.";
+        emit();
+        return false;
+      }
+      if (item.offset > 0 && !item.lastAttempt) {
+        item.status = "needs-review";
+        item.error = "La progression n’a pas de plage distante vérifiable; la reprise est bloquée.";
+        emit();
+        return false;
+      }
       if (!currentGrant || !validWritableGrant(currentGrant)) {
         item.status = "failed";
         item.error = "Choisissez à nouveau un dossier Peergos avec écriture avant de réessayer.";
@@ -879,12 +1210,31 @@
             if (result.state === "missing" && item.lastAttempt.start === 0) {
               item.offset = 0;
               item.lastAttempt = null;
+              item.startedInSession = false;
             } else if (result.state === "unwritten" && result.remoteSize === item.lastAttempt.start) {
+              if (item.lastAttempt.start === 0) {
+                const exists = await remoteFileExists(currentGrant, item.relativePath);
+                if (exists) {
+                  item.status = "duplicate";
+                  item.file = null;
+                  item.error = "Un fichier ou dossier vide existe déjà dans Peergos; aucun remplacement n’a été demandé.";
+                  emit();
+                  return false;
+                }
+                item.startedInSession = false;
+              } else {
+                const previous = await verifyPreviousRemoteTail(currentGrant, item, item.lastAttempt.start);
+                if (previous.state !== "committed") {
+                  item.status = "needs-review";
+                  item.error = previous.message || "Le dernier bloc distant ne correspond pas à la source; aucune reprise n’a été faite.";
+                  emit();
+                  return false;
+                }
+                item.startedInSession = true;
+              }
               item.offset = item.lastAttempt.start;
-              item.lastAttempt = null;
             } else if (result.state === "committed" && result.offset === item.lastAttempt.end) {
               item.offset = result.offset;
-              item.lastAttempt = null;
               if (item.offset === item.size) {
                 item.status = "done";
                 item.error = "";
@@ -947,6 +1297,11 @@
       retry,
       getItems,
       getState,
+      getSessionManifest,
+      restoreSessionManifest,
+      attachReselectedFiles,
+      confirmDestinationFingerprint,
+      discardSession,
     });
   }
 
