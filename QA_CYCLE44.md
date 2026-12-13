@@ -51,15 +51,30 @@ la [documentation jsonschema des formats](https://python-jsonschema.readthedocs.
 
 ## Commandes et résultats
 
-Les commandes exactes et les comptes de tests seront remplis après la fusion
-des branches workers et les validations sur `main` :
+Sur `main`, après intégration du schéma, runtime et tests :
 
-- Tests ciblés schéma et timestamps : **en cours**.
-- `tests.phase5.test_ingest_media` : **en cours**.
-- `python3 -m py_compile ingest-media.py tests/phase5/test_ingest_media.py` : **en cours**.
-- `.venv-cycle43-audit/bin/python -m pip check` : **en cours**.
-- `git diff --check` sur `main` : **en cours**.
+```sh
+PYTHONPATH=tests/phase5 \
+  /home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python \
+  -m unittest -v test_ingest_media.MetadataTimestampCycle44Tests \
+  test_ingest_media.SchemaTests
+```
 
-Revue UI : non requise, aucun fichier d'interface n'est modifié; le worker
-frontend confirmera ce point en lecture seule. Le jalon reste `IN_PROGRESS`
-jusqu'au checkpoint explicite de l'orchestrateur.
+Résultat : **9/9 tests réussis**.
+
+```sh
+/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python \
+  -m unittest tests.phase5.test_ingest_media -v
+```
+
+Résultat : **74/74 tests réussis** en 16,528 s.
+
+Autres validations :
+
+- `python3 -m py_compile ingest-media.py tests/phase5/test_ingest_media.py` : **PASS**.
+- `/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python -m pip check` : **PASS**, `No broken requirements found`.
+- `git diff --check 32eb243..HEAD` sur `main` après intégration code/schema/tests : **PASS**.
+- `git diff --check` dans le worktree docs : **PASS**; le contrôle final de `main` sera relancé après fusion de ce rapport.
+
+Revue UI : non requise; aucun fichier d'interface n'est modifié. Le jalon
+reste `IN_PROGRESS` jusqu'au checkpoint explicite de l'orchestrateur.

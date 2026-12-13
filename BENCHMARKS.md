@@ -1018,7 +1018,11 @@ Le score du jalon est **I=5, A=9, E=3, S=(I×A)/E=15**. L'ambiguïté horaire af
 
 ### Validation
 
-Les tests synthétiques couvriront les cas valides et refusés ainsi qu'un
-horodatage produit par TMDb mocké. Les résultats exacts sont consignés dans
-[QA_CYCLE44.md](QA_CYCLE44.md) après intégration. Le cycle reste
-`IN_PROGRESS` jusqu'au checkpoint de l'orchestrateur.
+Les tests synthétiques couvrent les cas valides/refusés et un horodatage
+produit par TMDb mocké. Sur `main`, les tests ciblés timestamp + schema ont
+réussi **9/9**, et le module ingestion Phase 5 **74/74**. `py_compile`,
+`pip check` et `git diff --check 32eb243..HEAD` après intégration du
+code/schema/tests passent; le diff-check final sera répété après fusion des
+présents livrables docs. Les commandes exactes et limites figurent dans
+[QA_CYCLE44.md](QA_CYCLE44.md). Le cycle reste `IN_PROGRESS` jusqu'au
+checkpoint de l'orchestrateur.
