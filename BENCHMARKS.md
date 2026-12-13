@@ -1339,3 +1339,17 @@ d’erreur uniquement après le succès du retry. Le score est **I=8, A=10, E=2,
 S=(I×A)/E=40**. Aucune dépendance ni implémentation externe n’est retenue; la
 comparaison est interne et aucune comparaison publique supplémentaire n’est
 nécessaire pour ce correctif ciblé.
+
+## Cycle 54 — Refus des scans de catalogue incomplets
+
+| Source interne | Principe comparé | Apport de ce cycle |
+|---|---|---|
+| Cycle 53 — Retry du cache catalogue Media Center | Garder les résultats visibles et rendre récupérable un échec du PUT. | Préserver le précédent catalogue et interdire l’écriture lorsque la lecture de la bibliothèque n’a pas abouti entièrement. |
+| Scanner Media Center avant Cycle 54 | Les branches illisibles et les plafonds de récursion apparaissaient comme des dossiers vides. | Distinguer une bibliothèque réellement vide d’un inventaire partiel causé par une erreur ou une limite atteinte. |
+
+Le choix est de rendre l’incomplétude explicite au niveau du scan et de faire
+échouer le parcours avant la publication ou la sauvegarde du tableau partiel.
+Le message demande de réessayer; aucune API ni dépendance externe n’est
+ajoutée. Le score est **I=8, A=10, E=4, S=(I×A)/E=20**. La comparaison reste
+interne, car ce correctif resserre le contrat déjà propre au scanner du
+Media Center et n’introduit aucun besoin de benchmark public.
