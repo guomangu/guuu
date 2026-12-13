@@ -1111,8 +1111,9 @@ Phase 5 ne sont pas déclarées validées par cette commande.
 Sur `main` au commit `24da7be`, le test des régressions du runner passe **7/7**.
 L'exécution du point d'entrée par chemin absolu depuis un répertoire externe,
 sur une archive Git propre de ce commit, a installé le lock et passé les
-**76/76** tests d'ingestion avec un code retour 0. L'installation a utilisé le
-cache pip; aucun accès réseau n'a été exercé. Elle a installé cinq
+**76/76** tests d'ingestion avec un code retour 0. Les roues et métadonnées
+disponibles ont utilisé le cache pip; l'accès éventuel à l'index n'a pas été
+mesuré. Elle a installé cinq
 distributions : `attrs==26.1.0`, `jsonschema==4.26.0`,
 `jsonschema-specifications==2025.9.1`, `referencing==0.37.0` et
 `rpds-py==2026.9.1`. Les tests confirment la propagation des codes de retour
