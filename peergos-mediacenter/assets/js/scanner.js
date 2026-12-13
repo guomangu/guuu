@@ -17,6 +17,20 @@
     return parent ? parent + "/" + child : child;
   }
 
+  function incompleteScan(reason) {
+    const error = new Error(reason);
+    error.code = "MEDIA_SCAN_INCOMPLETE";
+    return error;
+  }
+
+  function folderReadError() {
+    return incompleteScan("Scan partiel non sauvegardé : un dossier n’a pas pu être lu. Vérifiez son accès puis réessayez.");
+  }
+
+  function scanLimitError(limit) {
+    return incompleteScan("Scan partiel non sauvegardé : la limite de sécurité " + limit + " a été atteinte. Réessayez avec un dossier moins profond ou un périmètre plus restreint.");
+  }
+
   function titleFromFilename(filename) {
     return filename.replace(/\.[^.]+$/, "").replace(/[._]+/g, " ").trim() || filename;
   }
@@ -216,9 +230,10 @@
     const visited = new Set();
 
     async function walk(grant, folderPath, depth) {
-      if (depth > MAX_DEPTH || directoryCount >= MAX_DIRECTORIES || itemCount >= MAX_ITEMS) return [];
       const key = grant.grantId + "\u0000" + folderPath;
       if (visited.has(key)) return [];
+      if (depth > MAX_DEPTH) throw scanLimitError("de profondeur");
+      if (directoryCount >= MAX_DIRECTORIES) throw scanLimitError("de dossiers");
       visited.add(key);
       directoryCount += 1;
 
@@ -226,8 +241,8 @@
       try {
         listing = await client.listFolder(grant.grantId, folderPath);
       } catch (error) {
-        // A stale/revoked grant or inaccessible folder is isolated to that branch.
-        return [];
+        // Never allow a partial tree to be mistaken for a complete catalogue.
+        throw folderReadError();
       }
       const files = listing.files;
       const metadata = await readMetadata(client, grant.grantId, folderPath, files);
@@ -278,20 +293,21 @@
         if (metadata.type === "movie" || metadata.type === "episode") {
           selectedVideo = selectedVideo || videoFiles[0] || "";
           if (selectedVideo) {
+            if (itemCount >= MAX_ITEMS) throw scanLimitError("d’éléments");
             current.push(makeRecord(grant.grantId, folderPath, selectedVideo, metadata.type, metadata, files));
             itemCount += 1;
           }
         } else {
           for (const file of videoFiles) {
+            if (itemCount >= MAX_ITEMS) throw scanLimitError("d’éléments");
             current.push(makeRecord(grant.grantId, folderPath, file, "movie", metadata, files));
             itemCount += 1;
-            if (itemCount >= MAX_ITEMS) break;
           }
         }
         for (const file of audioFiles) {
+          if (itemCount >= MAX_ITEMS) throw scanLimitError("d’éléments");
           current.push(makeRecord(grant.grantId, folderPath, file, "music", metadataForAudioFile(metadata, file), files));
           itemCount += 1;
-          if (itemCount >= MAX_ITEMS) break;
         }
         for (const subfolder of listing.subFolders) {
           const descendants = await walk(grant, joinPath(folderPath, subfolder), depth + 1);
@@ -303,9 +319,8 @@
 
     for (const grant of validGrants) {
       records.push(...await walk(grant, "", 0));
-      if (itemCount >= MAX_ITEMS || directoryCount >= MAX_DIRECTORIES) break;
     }
-    return records.slice(0, MAX_ITEMS);
+    return records;
   }
 
   root.MediaScanner = Object.freeze({ scan });
