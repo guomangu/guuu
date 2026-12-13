@@ -1587,6 +1587,44 @@ test('Podcaster retry ignores an out-of-duration remote position', async () => {
     'the valid local position replaces only the unusable out-of-range value');
 });
 
+test('Podcaster retry preserves completion and unrelated state after playback ends offline', async () => {
+  const serverState = {
+    items: {
+      'podcaster-test:Book.m4b': {
+        positionSeconds: 45,
+        updatedAt: 123,
+        bookmarks: [{ positionSeconds: 42, note: 'keep current-book bookmark' }],
+      },
+      'podcaster-test:Other.m4b': {
+        positionSeconds: 41,
+        updatedAt: 456,
+        bookmarks: [{ positionSeconds: 37, note: 'keep other book' }],
+      },
+    },
+  };
+  let stateReads = 0;
+  const app = podcasterHarness({
+    onStateLoad: ({ response }) => ++stateReads === 1 ? response(503) : response(200, serverState),
+  });
+  await app.initialize();
+  await app.playTrack();
+  app.audio.currentTime = 59;
+  app.audio.ended = true;
+  await app.audio.dispatch('ended');
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0,
+    'ending while the progress store is unavailable does not write an empty state');
+
+  await app.elements.get('#retry-state').dispatch('click');
+  const writes = app.fetchCalls.filter((call) => call.options.method === 'PUT');
+  assert.equal(writes.length, 1, 'completion is saved only after the remote state reload succeeds');
+  const finalState = JSON.parse(writes[0].options.body);
+  assert.equal(finalState.items['podcaster-test:Book.m4b'].positionSeconds, 0,
+    'the completed local playback resets only the active track position');
+  assert.equal(finalState.items['podcaster-test:Book.m4b'].bookmarks[0].note, 'keep current-book bookmark');
+  assert.equal(finalState.items['podcaster-test:Other.m4b'].positionSeconds, 41);
+  assert.equal(finalState.items['podcaster-test:Other.m4b'].bookmarks[0].note, 'keep other book');
+});
+
 test('Wiki renders Markdown as text nodes and uses only documented file/grant/save APIs', () => {
   const source = read('peergos-wiki/assets/js/app.js');
   assert.match(source, /window\.WikiMarkdownPreview\s*=\s*Object\.freeze\(/);
