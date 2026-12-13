@@ -150,7 +150,7 @@ test('a same-tab manifest restores 128 metadata-only rows without bootstrap writ
   assert.equal(checkpointsAtRestore, 0, 'restoring in-memory rows does not rewrite sessionStorage during boot');
   assert.equal(networkCalls, 0, 'loading a manifest does not probe or upload');
   assert.equal(recovered.queue.getItems().length, 128);
-  assert.ok(recovered.queue.getItems().every((item) => item.sourceReady === false));
+  assert.ok(recovered.queue.getItems().every((item) => item.sourceAttached === false));
 
   const reselected = sourceFiles.map((file) => makeFile(file.webkitRelativePath.slice('Selected folder/'.length), Array.from(file.bytes), {
     type: file.type,
@@ -158,7 +158,7 @@ test('a same-tab manifest restores 128 metadata-only rows without bootstrap writ
   }));
   const attached = recovered.queue.attachReselectedFiles(reselected);
   assert.deepEqual(JSON.parse(JSON.stringify(attached)), { matched: 128, missing: 0, mismatched: 0, ambiguous: 0, extras: 0 });
-  assert.ok(recovered.queue.getItems().every((item) => item.sourceReady === true));
+  assert.ok(recovered.queue.getItems().every((item) => item.sourceAttached === true));
   assert.equal(networkCalls, 0, 'explicit source re-selection still does not start a transfer');
 });
 
@@ -191,7 +191,7 @@ test('source mismatch, ambiguity, and a different destination remain blocked', a
   assert.equal(attached.mismatched, 2);
   assert.equal(attached.ambiguous, 1);
   assert.equal(attached.extras, 1);
-  assert.ok(recovered.queue.getItems().every((item) => item.sourceReady === false));
+  assert.ok(recovered.queue.getItems().every((item) => item.sourceAttached === false));
   assert.ok(recovered.queue.getItems().every((item) => item.status === 'needs-review'));
   assert.equal(recovered.queue.confirmDestinationFingerprint(fingerprintB), false);
   await assert.rejects(recovered.queue.start({ ...grantA }), /destination|grant|destination|reprise/i);
