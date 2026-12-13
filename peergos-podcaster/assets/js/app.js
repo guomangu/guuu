@@ -354,7 +354,7 @@
 
   function restoreSavedPosition(track) {
     const audio = $('#audio');
-    if (!state.savedReady || state.current !== track) return;
+    if (!state.savedReady || state.current !== track || audio.currentTime > 0.5) return;
     const saved = activeSaved(track);
     const durationKnown = Number.isFinite(audio.duration) && audio.duration > 0;
     const position = saved && typeof saved.positionSeconds === 'number' && Number.isFinite(saved.positionSeconds)
