@@ -889,24 +889,38 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 message = "synthetic adaptive budget failure"
                 failure = budget_module.ResourceBudgetError(message)
                 error_patch = mock.patch.object(budget_module, "compute_startup_budget", side_effect=failure)
+                pressure_patch = mock.patch.object(
+                    runner,
+                    "check_resource_gate",
+                    return_value=budget_module.compute_swap_pressure_share(30, 0),
+                )
                 effective_memory = mock.patch.object(
                     controller, "effective_resource_envelope", return_value=(8 * 1024**3, 2.0),
                 )
-            else:
+            elif error_source == "controller":
                 message = "synthetic controller resource failure"
                 failure = controller.ResourceBudgetError(message)
                 error_patch = contextlib.nullcontext()
+                pressure_patch = mock.patch.object(
+                    runner,
+                    "check_resource_gate",
+                    return_value=budget_module.compute_swap_pressure_share(30, 0),
+                )
                 effective_memory = mock.patch.object(
                     controller, "effective_resource_envelope", side_effect=failure,
+                )
+            else:
+                message = "synthetic swap pressure resource failure"
+                failure = budget_module.ResourceBudgetError(message)
+                error_patch = contextlib.nullcontext()
+                pressure_patch = mock.patch.object(runner, "check_resource_gate", side_effect=failure)
+                effective_memory = mock.patch.object(
+                    controller, "effective_resource_envelope", return_value=(8 * 1024**3, 2.0),
                 )
             with (
                 error_patch,
                 effective_memory,
-                mock.patch.object(
-                    runner,
-                    "check_resource_gate",
-                    return_value=budget_module.compute_swap_pressure_share(30, 0),
-                ),
+                pressure_patch,
                 mock.patch.object(runner, "_assert_ports_free"),
                 contextlib.redirect_stdout(stdout),
                 contextlib.redirect_stderr(stderr),
@@ -927,6 +941,9 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
 
     def test_controller_resource_error_returns_exit_two_without_traceback_or_secret(self):
         self._assert_resource_error_returns_concise_failure("controller")
+
+    def test_swap_pressure_resource_error_returns_exit_two_without_traceback_or_secret(self):
+        self._assert_resource_error_returns_concise_failure("pressure")
 
     def test_budget_below_512_mib_minimum_fails_before_image_probe(self):
         runner = load_runner()
