@@ -242,7 +242,7 @@ test('partial and uncertain uploads require manual-review consent before leaving
   assert.match(partialQueue.markMessage, /vérifiez le fichier dans Peergos/i);
 });
 
-test('beforeunload requests only the browser warning and never claims the queue resumes after reload', () => {
+test('beforeunload requests a browser warning while recovery stays manual and tab-scoped', () => {
   const queue = makeQueue({ items: [{ relativePath: 'pending.mp4', size: 8, offset: 0, status: 'queued' }] });
   const { guard } = makeGuard(queue);
   const navigation = makeNavigationHarness(guard);
@@ -253,8 +253,10 @@ test('beforeunload requests only the browser warning and never claims the queue 
   // The upload warning is populated by renderUploadQueue(), not static HTML.
   const app = read('peergos-mediacenter/assets/js/app.js');
   assert.match(app, /function renderUploadQueue\(/);
-  assert.match(app, /au rechargement, la sélection locale disparaît/i);
-  assert.match(app, /aucun offset ne peut être repris automatiquement/i);
+  assert.match(app, /liste limitée de métadonnées peut être restaurée après rechargement dans le même onglet/i);
+  assert.match(app, /resélection des sources et la réautorisation de la destination restent obligatoires/i);
+  assert.match(app, /aucun transfert ne reprend automatiquement/i);
+  assert.match(app, /La fermeture de l’onglet efface cet état/i);
   assert.match(app, /queueNote\.textContent\s*=\s*note/);
   assert.doesNotMatch(app, /\b(?:reprendra|repartira) automatiquement\b/i);
 });
