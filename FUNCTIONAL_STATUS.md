@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 59 — Media Center : tests ciblés combinés 7/7; Phase 3 97/97; Phase 4 agrégée 155/155.** Les trois comptes sont distincts et ne s’additionnent pas. `node --check` sur `app.js`, `scanner.js` et `peergos-mediacenter/tests/phase3.test.cjs`, ainsi que `git diff --check`, passent. Voir [`QA_CYCLE59.md`](QA_CYCLE59.md) pour le test de la rangée Reprendre et les limites BrowserOS.
 - **Cycle 58 — Media Center : ciblé rendu unique 6/6; Phase 3 96/96; Phase 4 agrégée 155/155**, tous sans échec ni skip sur `main` intégré. Ces comptes sont séparés et non additionnés. `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs`, ainsi que `git diff --check 8f9112d..HEAD`, passent. Voir [`QA_CYCLE58.md`](QA_CYCLE58.md) pour les parcours et limites.
 - **Cycle 57 — Media Center : ciblé cache 1/1; Phase 3 90/90; Phase 4 agrégée 155/155**, tous sans échec ni skip. Les trois comptes sont rapportés séparément et ne sont pas additionnés. `node --check` sur `scanner.js`, `app.js` et `phase3.test.cjs`, ainsi que `git diff --check 6b25690..HEAD`, passent. Voir [`QA_CYCLE57.md`](QA_CYCLE57.md) pour les tests d’invalidation et la revue BrowserOS.
 - **Cycle 56 — Media Center Phase 3 : 89/89 résultats**; **Phase 4 : 155/155 sur 9 fichiers**. Les deux périmètres sont rapportés séparément et ne sont pas additionnés. Les vérifications ciblées pagination/CSS passent 2/2 (incluses dans P3); `node --check` sur `scanner.js`, `app.js` et `phase3.test.cjs`, ainsi que `git diff --check 7fa639a..HEAD`, passent. Voir [`QA_CYCLE56.md`](QA_CYCLE56.md) pour le rapport BrowserOS et les limites.
@@ -59,16 +60,18 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-Le contrôle BrowserOS applicatif le plus récent est le Cycle 58 Media Center,
-sur l’onglet local réutilisé `http://127.0.0.1:18892/` avec API synthétique.
-Le premier GET de progression a renvoyé 503, puis le second 200 avec une
-position de reprise. Les résultats du scan et le titre à reprendre sont restés
-visibles; deux scans de dossiers synthétiques ont été observés (chargement
-initial et clic de rescan), ainsi que deux PUT locaux du catalogue. Aucun
-service Peergos, grant, média, secret ou bucket S3 n’a été utilisé. Ces PUT ne
-valident pas la persistance distante. Détails et limites dans
-[`QA_CYCLE58.md`](QA_CYCLE58.md). Les preuves Cycle57 de cache de liste restent
-dans [`QA_CYCLE57.md`](QA_CYCLE57.md); pagination Cycle56 dans
+Le contrôle BrowserOS applicatif le plus récent est le Cycle 59 Media Center,
+sur l’onglet local unique `http://127.0.0.1:18892/` avec API synthétique.
+Après pause de Film A à 42 s, l’accueil montre Film A et Film B dans l’ordre
+récent; après la fin de Film A à 120 s, il retire A et conserve B. Les
+statistiques mock indiquent `progress_put=2` (pause et fin, aucun PUT de rendu),
+`catalog_put=1`, `folder_get=2`, `real_service=false`. Aucun Peergos réel, grant,
+média, secret ou bucket S3 n’a été utilisé. La capture BrowserOS a dépassé le
+contexte; seules les observations textuelles sont documentées et aucune image
+n’est archivée. Le preview a été arrêté après la vérification. Détails et
+limites dans [`QA_CYCLE59.md`](QA_CYCLE59.md). La preuve Cycle58 du rendu unique
+reste dans [`QA_CYCLE58.md`](QA_CYCLE58.md); cache Cycle57 dans
+[`QA_CYCLE57.md`](QA_CYCLE57.md); pagination Cycle56 dans
 [`QA_CYCLE56.md`](QA_CYCLE56.md); refus de scan partiel Cycle55 dans
 [`QA_CYCLE55.md`](QA_CYCLE55.md); Retry Cycle53 dans [`QA_CYCLE53.md`](QA_CYCLE53.md).
 
