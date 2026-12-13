@@ -165,9 +165,13 @@ l’intervalle d’actualisation. Si l’installation ou la readiness échoue, l
 runner arrête uniquement le conteneur fraîchement créé; le contrôleur s’arrête
 quand le conteneur n’est plus `running`. À chaque
 `PEERGOS_RESOURCE_UPDATE_SECONDS`, le contrôleur recalcule le budget mémoire
-avec les mesures courantes MemAvailable et swap; il règle
-`memory.high=min(memory.max, part mémoire effective × MemAvailable)` sans
-plancher, et cette cible peut descendre sous le minimum de démarrage de 768 MiB.
+avec la valeur courante de `MemAvailable`; il ne relit pas les compteurs swap
+host (`/proc/vmstat`). Les paliers swap host ne déterminent la part mémoire
+qu’au préflight de démarrage. En runtime, le contrôleur règle
+`memory.high=min(memory.max, PEERGOS_RESOURCE_SHARE_PERCENT × MemAvailable)`
+sans plancher : l’argument conserve la part configurée, puis le hard cap fixe
+`memory.max` borne le résultat. Cette cible peut descendre sous le minimum de
+démarrage de 768 MiB. Le readback `memory.swap.max=0` reste vérifié séparément.
 Le quota CPU reste `max(0,01 CPU, PEERGOS_RESOURCE_SHARE_PERCENT × CPU idle)`
 sous le plafond dur; les paliers host-swap ne le réduisent pas. Il
 applique `memory.high` via la réservation mémoire Podman et `cpu.max` via
