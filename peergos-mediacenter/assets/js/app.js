@@ -486,7 +486,13 @@
     const target = view === 'library' ? $('#library-view') : view === 'details' ? $('#details-view') : view === 'player' ? $('#player-view') : $('#home-view');
     target.hidden = false;
     target.classList.add('is-visible');
-    $$('.nav-link').forEach((button) => button.classList.toggle('is-active', button.dataset.view === (view === 'library' ? state.activeCategory : view === 'home' ? 'home' : '')));
+    const currentNavView = view === 'library' ? state.activeCategory : view === 'home' ? 'home' : '';
+    $$('.nav-link').forEach((button) => {
+      const current = button.dataset.view === currentNavView;
+      button.classList.toggle('is-active', current);
+      if (current) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
