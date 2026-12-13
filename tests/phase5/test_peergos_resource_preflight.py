@@ -272,6 +272,8 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         runner = load_runner()
         self.write_proc_and_cgroup(1024)
         (self.proc_root / "meminfo").write_text("MemTotal: 8388608 kB\n", encoding="ascii")
+        env_before, env_stat_before = self.env_file.read_bytes(), self.env_file.stat()
+        config_before, config_stat_before = self.config_path.read_bytes(), self.config_path.stat()
         stdout, stderr = io.StringIO(), io.StringIO()
         with (
             self.forbid_non_preflight_probes(runner) as command_runner,
@@ -293,6 +295,12 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         self.assertEqual("Preflight: ERROR\n", stderr.getvalue())
         self.assertNotIn("MemAvailable", stderr.getvalue())
         self.assert_safe_output(stdout.getvalue(), stderr.getvalue())
+        self.assertEqual(env_before, self.env_file.read_bytes())
+        self.assertEqual(env_stat_before.st_ino, self.env_file.stat().st_ino)
+        self.assertEqual(env_stat_before.st_mtime_ns, self.env_file.stat().st_mtime_ns)
+        self.assertEqual(config_before, self.config_path.read_bytes())
+        self.assertEqual(config_stat_before.st_ino, self.config_path.stat().st_ino)
+        self.assertEqual(config_stat_before.st_mtime_ns, self.config_path.stat().st_mtime_ns)
 
 
 if __name__ == "__main__":
