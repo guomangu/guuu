@@ -1402,3 +1402,15 @@ suivante et l’invalidation sur les entrées de cache pertinentes.
 Le score est **I=6, A=10, E=2, S=(I×A)/E=30**. Cette comparaison est
 interne au Media Center; aucune dépendance ni code externe n’est retenu. Le test
 ciblé vérifie qu’un seul rendu a lieu par transition de progression ou de scan.
+
+## Cycle 59 — Actualiser la rangée Reprendre
+
+| Source interne | Principe comparé | Apport du cycle |
+|---|---|---|
+| Cycle 52 — sauvegarde de progression | Fail-closed au chargement, relecture/fusion sûre et écritures sérialisées. | Présenter dans « Reprendre » la progression qui vient d’être persistée. |
+| Cycle 57 — invalidation de liste dérivée | Recalculer les vues concernées quand l’objet/version de `state.progress` change. | Rafraîchir la rangée après `persistProgress` et au retour à `home`, sans laisser une liste dérivée périmée. |
+
+Le score est **I=7, A=10, E=2, S=(I×A)/E=35**. L’évaluation est interne au
+Media Center; aucune dépendance ni implémentation externe n’est retenue. La
+revue BrowserOS confirme la mise à jour après pause et fin de lecture, sans PUT
+causé par le rendu.
