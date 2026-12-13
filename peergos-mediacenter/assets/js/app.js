@@ -25,6 +25,10 @@
     catalogSaveError: '',
     activeView: 'home',
     activeCategory: 'movie',
+    libraryPage: 1,
+    searchPage: 1,
+    searchQuery: '',
+    searchResults: [],
     selected: null,
     seasonBySeries: new Map(),
     activeMedia: null,
@@ -56,6 +60,8 @@
 
   const uploadRowNodes = new Map();
   const UPLOAD_ROWS_PER_PAGE = 100;
+  const MEDIA_CARDS_PER_PAGE = 48;
+  const HOME_RESUME_LIMIT = 12;
   const TERMINAL_UPLOAD_STATUSES = new Set(['done', 'duplicate', 'rejected']);
 
   const fileKinds = {
@@ -387,18 +393,48 @@
     if (emptySelector) $(emptySelector).hidden = items.length > 0;
   }
 
+  function renderPagination(items, requestedPage, selectors) {
+    const pageCount = Math.max(1, Math.ceil(items.length / MEDIA_CARDS_PER_PAGE));
+    const page = Math.min(Math.max(1, requestedPage), pageCount);
+    const startIndex = (page - 1) * MEDIA_CARDS_PER_PAGE;
+    const start = items.length ? startIndex + 1 : 0;
+    const end = Math.min(startIndex + MEDIA_CARDS_PER_PAGE, items.length);
+    const nav = $(selectors.nav);
+    const previous = $(selectors.previous);
+    const status = $(selectors.status);
+    const next = $(selectors.next);
+
+    nav.hidden = items.length === 0;
+    previous.hidden = pageCount <= 1;
+    next.hidden = pageCount <= 1;
+    previous.disabled = page <= 1;
+    next.disabled = page >= pageCount;
+    status.textContent = items.length
+      ? `${start}–${end} sur ${items.length} · Page ${page} sur ${pageCount}`
+      : 'Aucun résultat';
+
+    return {
+      page,
+      items: items.slice(startIndex, startIndex + MEDIA_CARDS_PER_PAGE),
+      pageCount,
+    };
+  }
+
   function allMovies() { return state.items.filter((item) => normalizeType(item) === 'movie'); }
   function allSeries() { return state.items.filter((item) => normalizeType(item) === 'series'); }
   function allMusic() { return state.items.filter((item) => normalizeType(item) === 'music'); }
+  function allResumableItems() {
+    return state.items.filter((item) => {
+      const progress = progressData(item);
+      return progress && progress.positionSeconds > 0 && !progress.completed;
+    }).sort((a, b) => Number(progressData(b).updatedAt || 0) - Number(progressData(a).updatedAt || 0));
+  }
 
   function renderHome() {
     const movies = allMovies();
     const series = allSeries();
     const music = allMusic();
-    const resumable = state.items.filter((item) => {
-      const progress = progressData(item);
-      return progress && progress.positionSeconds > 0 && !progress.completed;
-    }).sort((a, b) => (progressData(b).updatedAt || 0) - (progressData(a).updatedAt || 0));
+    const resumable = allResumableItems().slice(0, HOME_RESUME_LIMIT);
     $('#library-count').textContent = String(state.items.length);
     renderRow('#continue-row', null, resumable, { progress: true });
     $('#continue-section').hidden = resumable.length === 0;
@@ -437,38 +473,79 @@
   }
 
   function openLibrary(category) {
+    if (state.activeCategory !== category || state.activeView !== 'library') state.libraryPage = 1;
     state.activeCategory = category;
-    const names = { movie: ['Films', 'FILMS', 'Films et longs métrages de vos dossiers accordés.'], series: ['Séries', 'SÉRIES', 'Séries et épisodes indexés dans vos dossiers.'], music: ['Musique', 'MUSIQUE', 'Albums et morceaux audio de votre bibliothèque.'] };
+    const names = {
+      movie: ['Films', 'FILMS', 'Films et longs métrages de vos dossiers accordés.', 'Aucun film dans cette catégorie. Scannez un dossier média pour actualiser.'],
+      series: ['Séries', 'SÉRIES', 'Séries et épisodes indexés dans vos dossiers.', 'Aucune série dans cette catégorie. Scannez un dossier média pour actualiser.'],
+      music: ['Musique', 'MUSIQUE', 'Albums et morceaux audio de votre bibliothèque.', 'Aucun morceau dans cette catégorie. Scannez un dossier média pour actualiser.'],
+      resume: ['Reprendre la lecture', 'VOTRE HISTOIRE', 'Retrouvez toutes les lectures commencées et non terminées.', 'Aucune lecture à reprendre pour le moment.'],
+    };
     const [title, eyebrow, description] = names[category] || names.movie;
     $('#library-title').textContent = title;
     $('#library-eyebrow').textContent = eyebrow;
     $('#library-description').textContent = description;
+    $('#library-empty').textContent = names[category]?.[3] || names.movie[3];
     renderLibrary();
     setView('library');
   }
 
   function renderLibrary() {
-    let items = state.items.filter((item) => normalizeType(item) === state.activeCategory);
-    items = items.slice().sort(state.sort === 'title' ? (a, b) => mediaTitle(a).localeCompare(mediaTitle(b), undefined, { sensitivity: 'base' }) : (a, b) => Number(b.addedAt || 0) - Number(a.addedAt || 0));
-    $('#library-grid').replaceChildren(...items.map((item) => createCard(item)));
+    let items = state.activeCategory === 'resume'
+      ? allResumableItems()
+      : state.items.filter((item) => normalizeType(item) === state.activeCategory);
+    items = items.slice().sort(state.sort === 'title'
+      ? (a, b) => mediaTitle(a).localeCompare(mediaTitle(b), undefined, { sensitivity: 'base' })
+      : state.activeCategory === 'resume'
+        ? (a, b) => Number(progressData(b).updatedAt || 0) - Number(progressData(a).updatedAt || 0)
+        : (a, b) => Number(b.addedAt || 0) - Number(a.addedAt || 0));
+    const page = renderPagination(items, state.libraryPage, {
+      nav: '#library-pagination',
+      previous: '#library-page-prev',
+      status: '#library-page-status',
+      next: '#library-page-next',
+    });
+    state.libraryPage = page.page;
+    $('#library-grid').replaceChildren(...page.items.map((item) => createCard(item, { progress: state.activeCategory === 'resume' })));
     $('#library-empty').hidden = items.length > 0;
   }
 
+  function renderSearchPage() {
+    const page = renderPagination(state.searchResults, state.searchPage, {
+      nav: '#search-pagination',
+      previous: '#search-page-prev',
+      status: '#search-page-status',
+      next: '#search-page-next',
+    });
+    state.searchPage = page.page;
+    $('#search-results').replaceChildren(...page.items.map((item) => createCard(item)));
+    $('#search-empty').hidden = state.searchResults.length > 0;
+  }
+
   function openSearch(query) {
-    const q = query.trim().toLocaleLowerCase();
+    const cleanQuery = query.trim();
+    const q = cleanQuery.toLocaleLowerCase();
     const section = $('#search-results-section');
     const home = $('#home-view');
     const panels = $$('.content-section', home).filter((node) => node.id !== 'search-results-section');
     section.hidden = !q;
     panels.forEach((node) => { node.hidden = Boolean(q); });
-    if (!q) return;
-    $('#search-title').textContent = `Résultats pour « ${query.trim()} »`;
-    const results = state.items.filter((item) => {
-      const haystack = [mediaTitle(item), item.artist, item.album, item.trackNumber, item.discNumber, item.year, item.overview, ...(item.genres || []), ...(item.cast || [])].join(' ').toLocaleLowerCase();
-      return haystack.includes(q);
-    });
-    $('#search-results').replaceChildren(...results.map((item) => createCard(item)));
-    $('#search-empty').hidden = results.length > 0;
+    if (cleanQuery !== state.searchQuery) {
+      state.searchQuery = cleanQuery;
+      state.searchPage = 1;
+      state.searchResults = q ? state.items.filter((item) => {
+        const haystack = [mediaTitle(item), item.artist, item.album, item.trackNumber, item.discNumber, item.year, item.overview, ...(item.genres || []), ...(item.cast || [])].join(' ').toLocaleLowerCase();
+        return haystack.includes(q);
+      }) : [];
+    }
+    if (!q) {
+      $('#search-results').replaceChildren();
+      $('#search-pagination').hidden = true;
+      $('#search-empty').hidden = true;
+      return;
+    }
+    $('#search-title').textContent = `Résultats pour « ${cleanQuery} »`;
+    renderSearchPage();
   }
 
   function showDetails(item) {
@@ -1937,6 +2014,24 @@
       state.uploadPage += 1;
       renderUploadQueue();
     });
+    $('#library-page-prev').addEventListener('click', () => {
+      if (state.libraryPage <= 1) return;
+      state.libraryPage -= 1;
+      renderLibrary();
+    });
+    $('#library-page-next').addEventListener('click', () => {
+      state.libraryPage += 1;
+      renderLibrary();
+    });
+    $('#search-page-prev').addEventListener('click', () => {
+      if (state.searchPage <= 1) return;
+      state.searchPage -= 1;
+      renderSearchPage();
+    });
+    $('#search-page-next').addEventListener('click', () => {
+      state.searchPage += 1;
+      renderSearchPage();
+    });
     $('#upload-queue').addEventListener('click', (event) => {
       const button = event.target && typeof event.target.closest === 'function'
         ? event.target.closest('button[data-upload-action]')
@@ -1978,6 +2073,7 @@
     });
     $$('.filter-pill').forEach((button) => button.addEventListener('click', () => {
       state.sort = button.dataset.sort;
+      state.libraryPage = 1;
       $$('.filter-pill').forEach((pill) => pill.classList.toggle('is-active', pill === button));
       renderLibrary();
     }));

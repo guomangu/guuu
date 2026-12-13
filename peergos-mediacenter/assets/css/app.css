@@ -211,6 +211,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(150px,1fr)); gap: 23px 17px; }
 .media-grid .media-card { min-width: 0; }
 .media-grid + .empty-copy { margin-top: 22px; }
+.media-pagination { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 22px 0 0; }
+.media-pagination[hidden] { display: none; }
+.media-pagination-status { min-width: 190px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
+.media-pagination .button { min-height: 40px; }
+.resume-limit-note { margin: -8px 0 15px; }
 
 .details-view { position: relative; min-height: 72vh; overflow: hidden; padding: 5px 0 24px; }
 .back-button { position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 9px; padding: 9px 0; border: 0; background: none; color: #c8cbd3; cursor: pointer; font-size: 12px; }
@@ -315,6 +320,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .text-button { font-size: 10px; }
   .media-row { grid-auto-columns: minmax(132px,40vw); gap: 12px; }
   .media-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px 12px; }
+  .media-pagination { justify-content: space-between; gap: 8px; }
+  .media-pagination-status { min-width: 0; flex: 1 1 auto; font-size: 11px; }
+  .media-pagination .button { min-height: 44px; padding-inline: 12px; }
   .library-heading { align-items: start; flex-direction: column; }
   .filter-pills { align-self: flex-start; }
   .detail-layout { grid-template-columns: 108px minmax(0,1fr); gap: 18px; margin: 34px 0; }

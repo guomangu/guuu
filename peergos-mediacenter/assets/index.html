@@ -129,7 +129,8 @@
         </section>
 
         <section id="continue-section" class="content-section" aria-labelledby="continue-title" hidden>
-          <div class="section-heading"><div><p class="eyebrow">VOTRE HISTOIRE</p><h2 id="continue-title">Reprendre la lecture</h2></div><button class="text-button" type="button" data-view="home">Tout voir <span aria-hidden="true">→</span></button></div>
+          <div class="section-heading"><div><p class="eyebrow">VOTRE HISTOIRE</p><h2 id="continue-title">Reprendre la lecture</h2></div><button class="text-button" type="button" data-view="resume">Voir toutes les reprises <span aria-hidden="true">→</span></button></div>
+          <p class="muted-copy resume-limit-note">Les 12 reprises les plus récentes s’affichent ici. Retrouvez toutes les autres dans « Voir toutes les reprises », leur bibliothèque ou la recherche.</p>
           <div id="continue-row" class="media-row progress-row"></div>
         </section>
         <section class="content-section" aria-labelledby="recent-title">
@@ -150,6 +151,11 @@
         <section id="search-results-section" class="content-section" aria-labelledby="search-title" hidden>
           <div class="section-heading"><div><p class="eyebrow">RÉSULTATS</p><h2 id="search-title">Recherche</h2></div></div>
           <div id="search-results" class="media-grid"></div>
+          <nav id="search-pagination" class="media-pagination" aria-label="Pagination des résultats de recherche" hidden>
+            <button id="search-page-prev" class="button button-quiet" type="button" aria-label="Page précédente des résultats" aria-controls="search-results">Précédente</button>
+            <span id="search-page-status" class="media-pagination-status" role="status" aria-live="polite" aria-atomic="true"></span>
+            <button id="search-page-next" class="button button-quiet" type="button" aria-label="Page suivante des résultats" aria-controls="search-results">Suivante</button>
+          </nav>
           <p id="search-empty" class="empty-copy" hidden>Aucun résultat pour cette recherche.</p>
         </section>
       </section>
@@ -157,6 +163,11 @@
       <section id="library-view" class="view" aria-labelledby="library-title" hidden>
         <div class="library-heading"><div><p id="library-eyebrow" class="eyebrow">BIBLIOTHÈQUE</p><h1 id="library-title">Films</h1><p id="library-description" class="muted-copy">Parcourez les médias de vos dossiers accordés.</p></div><div class="filter-pills" role="group" aria-label="Trier les médias"><button class="filter-pill is-active" data-sort="recent" type="button">Récents</button><button class="filter-pill" data-sort="title" type="button">Titre</button></div></div>
         <div id="library-grid" class="media-grid"></div>
+        <nav id="library-pagination" class="media-pagination" aria-label="Pagination de la bibliothèque" hidden>
+          <button id="library-page-prev" class="button button-quiet" type="button" aria-label="Page précédente de la bibliothèque" aria-controls="library-grid">Précédente</button>
+          <span id="library-page-status" class="media-pagination-status" role="status" aria-live="polite" aria-atomic="true"></span>
+          <button id="library-page-next" class="button button-quiet" type="button" aria-label="Page suivante de la bibliothèque" aria-controls="library-grid">Suivante</button>
+        </nav>
         <p id="library-empty" class="empty-copy">Aucun titre dans cette catégorie. Scannez un dossier média pour actualiser.</p>
       </section>
 
