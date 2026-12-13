@@ -562,7 +562,16 @@ test('nested first-PUT recovery resolves fresh ancestors and blocks ambiguous pa
           },
           async listUploadFolder(_grant, relativePath) {
             events.push(`list:${relativePath}`);
-            if (!recoveryStarted) return { files: [], subFolders: [] };
+            if (!recoveryStarted) {
+              const primeListings = {
+                '': { files: [], subFolders: ['Films'] },
+                Films: { files: [], subFolders: ['Series'] },
+                'Films/Series': { files: [], subFolders: [] },
+              };
+              const primeListing = primeListings[relativePath];
+              if (!primeListing) throw new Error(`unexpected prime listing path: ${relativePath}`);
+              return primeListing;
+            }
             const result = scenario.listings[relativePath] || {
               '': { files: [], subFolders: ['Films'] },
               Films: { files: [], subFolders: ['Series'] },
@@ -595,7 +604,7 @@ test('nested first-PUT recovery resolves fresh ancestors and blocks ambiguous pa
       assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
       queue.enqueue([makeFile('Films/Series/cache-primer.mkv', [1, 2])]);
       await queue.start(grantA);
-      assert.deepEqual(events, ['list:Films/Series', 'PUT']);
+      assert.deepEqual(events, ['list:', 'list:Films', 'list:Films/Series', 'PUT']);
       assert.equal(queue.remove(queue.getItems()[0].id), true);
       events.length = 0;
       putUrls.length = 0;
