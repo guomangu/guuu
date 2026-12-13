@@ -396,6 +396,13 @@
 
   async function changeMode() {
     const requested = $('#mode').value;
+    if (requested === 'double' && RESOURCE_PROFILE.maxResident < 2) {
+      state.mode = 'single';
+      $('#mode').value = 'single';
+      await render();
+      status('Le profil prudent de cet appareil garde au plus une planche résidente; le mode Double-page en garderait deux. Le mode Page simple est activé.');
+      return;
+    }
     if (requested === 'vertical' && !supportsVertical()) {
       state.mode = 'single';
       $('#mode').value = 'single';
@@ -428,11 +435,23 @@
     const params = new URLSearchParams(location.search);
     document.documentElement.lang = params.get('lang') || navigator.language || 'fr';
     renderResourceProfile();
+    const restoredMode = $('#mode').value;
+    const limitedDoubleMode = restoredMode === 'double' && RESOURCE_PROFILE && RESOURCE_PROFILE.maxResident < 2;
+    state.mode = limitedDoubleMode ? 'single' : restoredMode;
+    if (limitedDoubleMode) $('#mode').value = 'single';
     bind();
     const path = params.get('path');
+    let initialLoadError = '';
     if (path) {
       try { await loadArchive(path); }
-      catch (error) { status(error.message || 'Impossible d’ouvrir cette archive.', 'error'); }
+      catch (error) {
+        initialLoadError = error.message || 'Impossible d’ouvrir cette archive.';
+        status(initialLoadError, 'error');
+      }
+    }
+    if (limitedDoubleMode) {
+      const notice = 'Le profil prudent de cet appareil garde au plus une planche résidente; le mode Double-page en garderait deux. Le mode Page simple est activé.';
+      status(initialLoadError ? `${initialLoadError} ${notice}` : notice, initialLoadError ? 'error' : 'info');
     }
   }
 
