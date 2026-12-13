@@ -9,6 +9,9 @@ const appPath = process.env.GUUU_COMIC_APP_SOURCE
   || path.join(__dirname, '..', 'peergos-comic-reader', 'assets', 'js', 'app.js');
 const exported = require(modulePath);
 const ComicReaderPageWindow = exported.ComicReaderPageWindow || exported;
+const resourceBudgetPath = process.env.GUUU_COMIC_RESOURCE_BUDGET_MODULE
+  || path.join(__dirname, '..', 'peergos-comic-reader', 'assets', 'js', 'resource-budget.js');
+const ComicReaderResourceBudget = require(resourceBudgetPath);
 
 assert.equal(typeof ComicReaderPageWindow, 'function', 'page resource window is exported for deterministic tests');
 
@@ -62,6 +65,8 @@ function createHarness({ maxInflight = 2, maxResident = 3 } = {}) {
     released,
     ready,
     errors,
+    maxInflight,
+    maxResident,
     get inflight() { return inflight; },
     get maxObservedInflight() { return maxObservedInflight; },
     findRequest(key) { return requests.find((request) => request.key === key && !request.settled); },
@@ -89,8 +94,8 @@ async function flushPromises() {
 }
 
 function assertWithinBounds(harness) {
-  assert.ok(harness.inflight <= 2, `inflight decompressions: ${harness.inflight}`);
-  assert.ok(harness.live.size <= 3, `resident image resources: ${harness.live.size}`);
+  assert.ok(harness.inflight <= harness.maxInflight, `inflight decompressions: ${harness.inflight}`);
+  assert.ok(harness.live.size <= harness.maxResident, `resident image resources: ${harness.live.size}`);
 }
 
 test('only activated pages inflate, repeated activation is deduplicated, and resource limits hold', async () => {
@@ -243,6 +248,40 @@ test('a failed image decode releases a resident slot and does not retry while th
   harness.manager.dispose();
   assert.equal(harness.live.size, 0);
   assertWithinBounds(harness);
+});
+
+test('page inflation concurrency and resident resources adapt to every selected reader profile', async () => {
+  const profiles = [
+    ComicReaderResourceBudget.resolveProfile({}),
+    ComicReaderResourceBudget.resolveProfile({ deviceMemory: 1, hardwareConcurrency: 2 }),
+    ComicReaderResourceBudget.resolveProfile({ deviceMemory: 4, hardwareConcurrency: 4 }),
+    ComicReaderResourceBudget.resolveProfile({ deviceMemory: 8, hardwareConcurrency: 6 }),
+  ];
+
+  for (const profile of profiles) {
+    const harness = createHarness({ maxInflight: profile.maxInflight, maxResident: profile.maxResident });
+    const keys = Array.from({ length: profile.maxResident + 3 }, (_, index) => `${profile.id}-page-${index}`);
+    keys.forEach((key) => harness.manager.activate(key));
+    await flushPromises();
+    assert.ok(harness.requests.length <= profile.maxInflight,
+      `${profile.id} starts no more than ${profile.maxInflight} simultaneous inflations`);
+
+    while (harness.live.size < profile.maxResident) {
+      const request = harness.requests.find((candidate) => !candidate.settled);
+      assert.ok(request, `${profile.id} makes progress until its resident bound is reached`);
+      await harness.resolve(request.key);
+      assertWithinBounds(harness);
+    }
+    const requestCountAtCap = harness.requests.length;
+    await flushPromises();
+    assert.equal(harness.live.size, profile.maxResident, `${profile.id} stays at its resident limit`);
+    assert.equal(harness.requests.length, requestCountAtCap, `${profile.id} queues additional visible pages at the resident limit`);
+    assert.ok(harness.maxObservedInflight <= profile.maxInflight);
+
+    harness.manager.dispose();
+    assert.equal(harness.live.size, 0, `${profile.id} disposal releases all resident resources`);
+    assertWithinBounds(harness);
+  }
 });
 
 test('decode-failure handlers are attached to simple, double, and vertical page images', () => {

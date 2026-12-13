@@ -4,7 +4,12 @@ const path = require('node:path');
 const test = require('node:test');
 
 const appDir = path.join(__dirname, '..', 'peergos-comic-reader');
+const htmlPath = process.env.GUUU_COMIC_HTML_SOURCE || path.join(appDir, 'assets', 'index.html');
+const appPath = process.env.GUUU_COMIC_APP_SOURCE || path.join(appDir, 'assets', 'js', 'app.js');
+const resourceBudgetPath = process.env.GUUU_COMIC_RESOURCE_BUDGET_MODULE
+  || path.join(appDir, 'assets', 'js', 'resource-budget.js');
 const limits = require(path.join(appDir, 'assets', 'js', 'image-limits.js'));
+const ComicReaderResourceBudget = require(resourceBudgetPath);
 const JSZip = require(path.join(appDir, 'assets', 'vendor', 'jszip.min.js'));
 
 function be32(target, offset, value) {
@@ -151,8 +156,9 @@ test('image byte and pixel ceilings are explicit', () => {
 });
 
 test('Comic Reader loads the guard before app code and validates pages before creating object URLs', () => {
-  const html = fs.readFileSync(path.join(appDir, 'assets', 'index.html'), 'utf8');
-  const app = fs.readFileSync(path.join(appDir, 'assets', 'js', 'app.js'), 'utf8');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  const app = fs.readFileSync(appPath, 'utf8');
+  const budgetScript = html.indexOf('js/resource-budget.js');
   const guardScript = html.indexOf('js/image-limits.js');
   const appScript = html.indexOf('js/app.js');
   const pageStart = app.indexOf('async function pageImage(');
@@ -161,13 +167,34 @@ test('Comic Reader loads the guard before app code and validates pages before cr
   const guardIndex = pageBody.indexOf('await IMAGE_LIMITS.collectEntry');
   const urlIndex = pageBody.indexOf('URL.createObjectURL(blob)');
 
-  assert.ok(guardScript >= 0 && appScript > guardScript, 'the image guard script loads before app.js');
+  assert.ok(budgetScript >= 0 && guardScript >= 0 && appScript > budgetScript && appScript > guardScript,
+    'resource budget and image guard scripts load before app.js');
   assert.ok(pageStart >= 0 && pageEnd > pageStart, 'pageImage remains a distinct extraction boundary');
   assert.ok(guardIndex >= 0 && urlIndex > guardIndex, 'image dimensions and output bytes validate before object URL creation');
   assert.doesNotMatch(pageBody, /entry\.async\(['"]blob['"]\)/, 'the app no longer uses whole-entry accumulation');
   assert.match(pageBody, /actualExpandedBytes/);
-  assert.match(app, /limite réelle décompressée de 500 Mio/);
+  assert.match(pageBody, /RESOURCE_PROFILE\.maxImageBytes/);
+  assert.match(pageBody, /RESOURCE_PROFILE\.maxPixels/);
+  assert.match(app, /RESOURCE_PROFILE\.maxUncompressedBytes/);
+  assert.match(app, /RESOURCE_PROFILE\.maxPages/);
+  assert.match(app, /RESOURCE_BUDGET\.readResponseLimited/);
+  assert.doesNotMatch(app, /result\.arrayBuffer\(/, 'archive loading has no unbounded arrayBuffer fallback');
   assert.match(html, /id="status"[^>]*role="status"/);
+});
+
+test('profile image pixel and encoded-byte caps are enforced by the existing streamed image validator', async () => {
+  const profile = ComicReaderResourceBudget.resolveProfile({});
+  const nearPixelLimit = png(1414, 1414);
+  const overPixelLimit = png(1415, 1415);
+  assert.doesNotThrow(() => limits.inspect(nearPixelLimit, 'png', profile.maxPixels));
+  assert.throws(() => limits.inspect(overPixelLimit, 'png', profile.maxPixels), /pixels/);
+
+  const tooLarge = mockEntry([png(2, 2)], profile.maxImageBytes + 1);
+  await assert.rejects(limits.collectEntry(tooLarge.entry, 'png', {
+    maxEncodedBytes: profile.maxImageBytes,
+    maxPixels: profile.maxPixels,
+  }), /trop volumineuse/);
+  assert.equal(tooLarge.stream.resumed, false, 'the selected profile rejects oversized pages before inflation');
 });
 
 test('small synthetic JPEG, PNG, GIF, and all WebP header variants expose dimensions', () => {
