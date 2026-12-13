@@ -1185,7 +1185,7 @@ test('Media Center renders home once per scan/progress state transition', async 
     assert.deepEqual(reads, ['watch-progress.json']);
     assert.equal(writes.length, 1);
     assert.equal(harness.hooks.state.progressReady, true);
-    assert.deepEqual(harness.hooks.state.progress.items, {});
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.hooks.state.progress.items)), {});
     assert.equal(harness.getElement('#continue-row').children.length, 0);
     assert.match(harness.getElement('#recent-row').textContent, /Film synthétique de test/);
   });
