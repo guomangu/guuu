@@ -735,3 +735,51 @@ Scores sur 10; `S=(I×A)/E`.
 |---|---:|---:|---:|---:|---|
 | Aligner les maxima racine des numéros de piste/disque avec le schéma et tester bornes/types ainsi que le refus avant publication | 6 | 9 | 2 | 27 | Priorité retenue : contrat runtime incohérent, correction ciblée sans impact sur les sidecars valides |
 | Ajouter un validateur Draft 2020-12 épinglé aux tests et évaluer sa configuration reproductible | 6 | 9 | 4 | 13,5 | Candidat secondaire à évaluer après correction ciblée |
+
+## Cycle 40 — Validation formelle du schéma metadata
+
+### Audit et choix de dépendance
+
+Le dépôt n'avait ni manifeste Python de développement ni validateur Draft
+2020-12 exécuté par les tests. `jsonschema` 4.26.0, publiée le 7 janvier
+2026, est sous licence MIT, requiert Python 3.10 ou plus et fournit
+`Draft202012Validator`. Il est ajouté
+uniquement dans `tests/requirements-schema-test.txt`, avec ses quatre
+dépendances transitives épinglées. L'installation de tests se fait dans un
+environnement virtuel; aucun import du validateur n'est ajouté au CLI de
+production. La fermeture épinglée observée est `attrs==26.1.0`,
+`jsonschema-specifications==2025.9.1`, `referencing==0.37.0` et
+`rpds-py==2026.9.1`, avec `jsonschema==4.26.0`.
+
+Sources officielles : [jsonschema 4.26.0 sur PyPI](https://pypi.org/project/jsonschema/4.26.0/)
+(version, licence et compatibilité Python) et la [documentation de validation](https://python-jsonschema.readthedocs.io/en/stable/validate/)
+(contrôle du schéma, activateur de formats et dépendances optionnelles).
+Le fichier de dépendances verrouille les versions, mais ne verrouille pas les
+empreintes des wheels; la résolution reste dépendante des wheels compatibles
+avec la plateforme et l'ABI Python.
+
+### Sémantique des formats
+
+Les champs `releaseDate` et `airDate` portent `format: date` et un motif qui
+exclut les années `0000` et `9999`. Les tests peuvent activer explicitement
+uniquement `FormatChecker(formats=["date"])`; dans la version verrouillée,
+ce contrôle rejette les dates civiles impossibles sans extra optionnel.
+`format: uri` et `format: date-time` restent des annotations dans cette
+configuration : leurs checkers ne sont pas enregistrés sans dépendances de
+format optionnelles. L'installation ne prend donc pas les extras `format` ou
+`format-nongpl` et ne prétend pas valider ces deux formats. Toute validation
+runtime demeure celle, explicite, du code de production.
+
+Depuis la racine du dépôt, l'installation se reproduit dans un environnement
+isolé avec `python3 -m venv .venv`, puis
+`.venv/bin/python -m pip install -r tests/requirements-schema-test.txt`.
+
+### Priorisation
+
+| Amélioration évaluée | I | A | E | S = (I×A)/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Ajouter une validation Draft 2020-12 des sorties du pipeline aux tests avec une dépendance verrouillée, isolée du runtime | 6 | 9 | 4 | 13,5 | Retenue : vérifie le contrat complet à faible portée et sans ajouter de dépendance produit |
+
+L'installation reproductible et les sorties générées sont validées dans le
+rapport [QA Cycle 40](QA_CYCLE40.md). Les données restent synthétiques; aucun
+média utilisateur ni service externe n'est nécessaire.
