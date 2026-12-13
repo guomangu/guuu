@@ -354,21 +354,50 @@
 
   function restoreSavedPosition(track) {
     const audio = $('#audio');
-    if (!state.savedReady || state.current !== track || audio.currentTime > 0.5) return;
+    if (!state.savedReady || state.current !== track) return;
     const saved = activeSaved(track);
     const durationKnown = Number.isFinite(audio.duration) && audio.duration > 0;
-    if (saved && saved.positionSeconds > 0 && (!durationKnown || saved.positionSeconds < audio.duration - 2)) {
-      audio.currentTime = saved.positionSeconds;
+    const position = saved && typeof saved.positionSeconds === 'number' && Number.isFinite(saved.positionSeconds)
+      && saved.positionSeconds > 0 && (!durationKnown || saved.positionSeconds < audio.duration - 2)
+      ? saved.positionSeconds : null;
+    if (position !== null) audio.currentTime = position;
+  }
+
+  function reconcileRetryPosition(track) {
+    const audio = $('#audio');
+    if (!state.savedReady || state.current !== track) return false;
+    const saved = activeSaved(track);
+    if (!saved) return false;
+
+    if (audio.ended) {
+      saved.positionSeconds = 0;
+      saved.updatedAt = Date.now();
+      return true;
     }
+
+    const durationKnown = Number.isFinite(audio.duration) && audio.duration > 0;
+    const localPosition = Number.isFinite(audio.currentTime) && audio.currentTime >= 0
+      && (!durationKnown || audio.currentTime < audio.duration)
+      ? audio.currentTime : 0;
+    const remotePosition = typeof saved.positionSeconds === 'number' && Number.isFinite(saved.positionSeconds)
+      && saved.positionSeconds > 0 && (!durationKnown || saved.positionSeconds < audio.duration - 2)
+      ? saved.positionSeconds : 0;
+    const position = Math.max(localPosition, remotePosition);
+
+    if (position > localPosition) audio.currentTime = position;
+    if (position <= 0) return false;
+    saved.positionSeconds = Math.floor(position);
+    saved.updatedAt = Date.now();
+    return true;
   }
 
   async function retrySavedState() {
     const loaded = await loadState();
     if (!loaded) return;
     if (state.current) {
-      restoreSavedPosition(state.current);
+      const positionChanged = reconcileRetryPosition(state.current);
       renderBookmarks();
-      if ($('#audio').currentTime > 0) await persistPosition();
+      if (positionChanged) await saveState();
     }
     status('Progression chargée.', 'success');
   }
