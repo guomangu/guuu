@@ -1708,6 +1708,123 @@ test('Details Back restores its Home or Library source and detail close always r
   });
 });
 
+test('Escape returns from Details to its source and is a no-op in other views', async (t) => {
+  const makeItem = (id, title, type = 'movie', addedAt = 1) => ({
+    id,
+    type,
+    title,
+    grantId: 'synthetic-grant',
+    mediaPath: `Synthetic/${id}.mkv`,
+    relativePath: `Synthetic/${id}.mkv`,
+    addedAt,
+  });
+  const createHarness = (items) => {
+    const harness = loadCatalogSaveHarness({ includeHomeNavigation: true, playerControls: true });
+    harness.hooks.state.items = items;
+    harness.hooks.state.progressReady = true;
+    harness.hooks.state.progress = { items: {} };
+    const writes = [];
+    harness.hooks.state.client = {
+      fileUrl(grantId, path) { return `https://guuu.test/peergos-api/v0/folder/${grantId}/${path}`; },
+      async writeData(name, snapshot) {
+        writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+        return 200;
+      },
+    };
+    harness.hooks.bindEvents();
+    harness.hooks.renderHome();
+    return { harness, writes };
+  };
+  const cardNamed = (cards, title) => {
+    const card = cards.find((candidate) => paginationCardTitle(candidate) === title);
+    assert.ok(card, `expected a rendered card for ${title}`);
+    return card;
+  };
+  const pressEscape = (harness) => harness.dispatchDocumentEvent('keydown', { key: 'Escape' });
+  const assertDetailBackName = (harness, context) => {
+    const button = harness.getElement('#detail-back');
+    assert.equal(button.textContent.trim(), 'Retour', `${context}: visible detail-back label`);
+    const ariaLabel = button.getAttribute('aria-label');
+    assert.ok(!ariaLabel || ariaLabel === 'Retour', `${context}: accessible name stays Retour`);
+  };
+
+  await t.test('Home Details returns Home and keeps the generic detail Back label', async () => {
+    const movie = makeItem('escape-home', 'Film Home Escape');
+    const { harness, writes } = createHarness([movie]);
+    await cardNamed(harness.getElement('#recent-row').children, movie.title).dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'details');
+    assert.equal(harness.hooks.state.detailReturnView, 'home');
+    assertDetailBackName(harness, 'Home Details');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'home');
+    assert.equal(writes.length, 0, 'Escape navigation does not persist progress');
+  });
+
+  await t.test('Films page two Details returns to the same category and page', async () => {
+    const movies = Array.from({ length: 49 }, (_, index) => {
+      const number = index + 1;
+      return makeItem(`escape-library-${number}`, `Escape Film ${String(number).padStart(3, '0')}`, 'movie', number);
+    });
+    const { harness, writes } = createHarness(movies);
+    harness.hooks.openLibrary('movie');
+    await harness.getElement('#library-page-next').dispatch('click');
+    await cardNamed(harness.getElement('#library-grid').children, 'Escape Film 001').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'details');
+    assert.equal(harness.hooks.state.detailReturnView, 'library');
+    assertDetailBackName(harness, 'Library Details');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'library');
+    assert.equal(harness.hooks.state.activeCategory, 'movie');
+    assert.equal(harness.hooks.state.libraryPage, 2);
+    assert.equal(harness.getElement('#library-page-status').textContent, '49–49 sur 49 · Page 2 sur 2');
+    assert.deepEqual(harness.getElement('#library-grid').children.map(paginationCardTitle), ['Escape Film 001']);
+    assert.equal(writes.length, 0, 'Escape navigation does not persist progress');
+  });
+
+  await t.test('Search page two Details returns Home with its query and page', async () => {
+    const movies = Array.from({ length: 49 }, (_, index) => {
+      const number = index + 1;
+      return makeItem(`escape-search-${number}`, `Escape Film ${String(number).padStart(3, '0')}`, 'movie', number);
+    });
+    const { harness, writes } = createHarness(movies);
+    const searchInput = harness.getElement('#search-input');
+    searchInput.value = 'Escape Film';
+    await searchInput.dispatch('input');
+    await harness.getElement('#search-page-next').dispatch('click');
+    await cardNamed(harness.getElement('#search-results').children, 'Escape Film 049').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'details');
+    assert.equal(harness.hooks.state.detailReturnView, 'home');
+    assertDetailBackName(harness, 'Search Details');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'home');
+    assert.equal(harness.hooks.state.searchQuery, 'Escape Film');
+    assert.equal(harness.hooks.state.searchPage, 2);
+    assert.equal(harness.getElement('#search-page-status').textContent, '49–49 sur 49 · Page 2 sur 2');
+    assert.deepEqual(harness.getElement('#search-results').children.map(paginationCardTitle), ['Escape Film 049']);
+    assert.equal(writes.length, 0, 'Escape navigation does not persist progress');
+  });
+
+  await t.test('Escape outside Details leaves Home, Library, and Player unchanged', async () => {
+    const movie = makeItem('escape-noop', 'Escape no-op');
+    const { harness, writes } = createHarness([movie]);
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'home');
+
+    harness.hooks.openLibrary('movie');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'library');
+    assert.equal(harness.hooks.state.activeCategory, 'movie');
+
+    harness.hooks.openPlayer(movie);
+    assert.equal(harness.hooks.state.activeView, 'player');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'player');
+    await harness.getElement('#player-back').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'library', 'Player Back remains independent from Escape');
+    assert.equal(writes.length, 0, 'Escape and Player Back navigation do not persist progress');
+  });
+});
+
 test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', async () => {
   const responses = new Map([
     ['/peergos-api/v0/folder/grant-1/', { files: [], subFolders: ['Films'] }],
@@ -3029,6 +3146,7 @@ function buttonMarkupLabels(id) {
 
 function loadCatalogSaveHarness(options = {}) {
   const elements = new Map();
+  const documentListeners = new Map();
   const getElement = (selector) => {
     if (!elements.has(selector)) {
       const element = catalogSaveTestElement(selector.startsWith('#') ? 'div' : 'div');
@@ -3083,7 +3201,11 @@ function loadCatalogSaveHarness(options = {}) {
       return [];
     },
     createElement(tagName) { return catalogSaveTestElement(tagName); },
-    addEventListener() {},
+    addEventListener(type, callback) {
+      const callbacks = documentListeners.get(type) || [];
+      callbacks.push(callback);
+      documentListeners.set(type, callbacks);
+    },
   };
   const window = {
     PEERGOS_API_BASE: '/peergos-api/v0',
@@ -3186,6 +3308,16 @@ function loadCatalogSaveHarness(options = {}) {
     elements,
     getElement,
     context,
+    dispatchDocumentEvent(type, event = {}) {
+      const dispatched = {
+        ...event,
+        type,
+        target: document,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      for (const callback of documentListeners.get(type) || []) callback(dispatched);
+      return dispatched;
+    },
     sortButtons,
     homeNavButton,
     intervalCallbacks,
