@@ -1414,3 +1414,14 @@ Le score est **I=7, A=10, E=2, S=(I×A)/E=35**. L’évaluation est interne au
 Media Center; aucune dépendance ni implémentation externe n’est retenue. La
 revue BrowserOS confirme la mise à jour après pause et fin de lecture, sans PUT
 causé par le rendu.
+
+## Cycle 60 — Restaurer la vue source après le lecteur
+
+| Source interne | Principe comparé | Apport visé |
+|---|---|---|
+| Cycle 11 — navigation globale | Le menu global donne accès aux autres interfaces depuis les pages du produit. | Compléter cette navigation par un retour du lecteur vers la vue et le contexte d’où le média a été lancé. |
+| Vues du lecteur Media Center | Les détails, l’accueil, la bibliothèque et la recherche forment les contextes d’entrée de lecture. | Restaurer la vue source exacte, en gardant catégorie, page et requête, et éviter d’utiliser une sélection de détails périmée. |
+
+Le candidat est évalué à **I=7, A=10, E=2, S=(I×A)/E=35**. Il s’agit d’une
+comparaison interne; aucun code ni dépendance externe n’est retenu. Tests et
+revue navigateur restent en attente des preuves intégrées.
