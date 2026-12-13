@@ -1874,3 +1874,52 @@ seuils et limites exécutés sont détaillés dans [`QA_CYCLE76.md`](QA_CYCLE76.
 | [Linux cgroup v2, documentation 6.6](https://docs.kernel.org/6.6/admin-guide/cgroup-v2.html), [`page_counter.c`](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/%2B/6eb9466f75c175c44520954be7bf501fb5628f99/mm/page_counter.c), [`memcontrol.c`](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/%2B/6eb9466f75c175c44520954be7bf501fb5628f99/mm/memcontrol.c) | Les écritures de limite mémoire sont converties en pages et les lectures exposent la valeur effective page-alignée; `memory.high` est une limite de pression/throttling, différente du hard cap `memory.max`. | Aligner `memory.high` vers le bas avant la mise à jour, refuser une cible nulle, puis comparer strictement le readback à la valeur canonique. Aucun relâchement des caps RAM/CPU ou du contrôle no-swap. Les sources expliquent la cause probable mais ne restituent pas le cgroup historique. |
 
 Sur la valeur de réservation conservée après update, `572672409` octets, une page de 4096 octets laisse un reste de 2457 et prédit un readback de `572669952` octets. Cette correspondance rend l'ancien compare-octets exact fortement suspect si cette valeur était la cible `memory.high`; elle ne prouve pas que le readback historique avait cette valeur ni que la RAM était la dimension effectivement divergente. Score du cycle : **I=8, A=10, E=2, S=(I×A)/E=40**. Les modifications s'appuient sur les sources, sans reprise de code externe ni ajout de dépendance. Voir [`QA_CYCLE77.md`](QA_CYCLE77.md) pour les tests hermétiques et limites de preuve.
+
+## Cycle 78 — bornes mémoire de PDF Studio
+
+### Audit et comparaison
+
+Avant le cycle, PDF Studio lisait la réponse entière via `response.arrayBuffer()`
+avant de vérifier la limite individuelle de 200 Mio; les octets chargés
+restaient conservés sans plafond cumulé. La variable `state.busy` existait sans
+protéger les opérations. Le traitement local `pdf-lib` charge toujours le PDF
+complet, donc le correctif doit borner le corps réseau et les sources retenues
+sans présenter ces caps comme un plafond global de heap.
+
+| Source primaire | Pratique comparée | Décision et limite |
+|---|---|---|
+| [MDN — `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) | Valeur approximative, grossière et limitée pour la confidentialité; elle n’indique pas la mémoire libre au moment du traitement. | Choisir un profil advisory avec un fallback `unknown`; ne pas en déduire une capacité réelle de heap ou d’OS. |
+| [MDN — streaming du corps Fetch](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch#streaming_the_response_body), [`ReadableStreamDefaultReader.read()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStreamDefaultReader/read), [`cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStreamDefaultReader/cancel) | Le corps Fetch peut être lu et annulé chunk par chunk. | Refuser un `Content-Length` décimal supérieur au cap avant le reader, puis compter chaque chunk; ignorer un en-tête absent/invalide et utiliser le compte réel. Échouer fermé si le corps n’a pas de reader; aucun retour à `arrayBuffer()`. |
+| [API `PDFDocument.load()` de pdf-lib](https://pdf-lib.js.org/docs/api/classes/pdfdocument#load) | L’opération attend et traite les données PDF complètes. | Conserver pdf-lib et borner seulement les sources en octets; les allocations du parseur, des pages et des exports restent hors de ce cap. |
+| [Dépôt officiel Mozilla PDF.js](https://github.com/mozilla/pdf.js), [licence Apache-2.0](https://github.com/mozilla/pdf.js/blob/master/LICENSE) | Comparé comme projet PDF distinct; code et bundle non repris. | Pas de remplacement ni de nouvelle dépendance. |
+
+### Contrat livré
+
+| Profil `deviceMemory` | Par fichier | Cumul des PDF retenus |
+|---|---:|---:|
+| absent, non fini ou ≤ 0 : `unknown` | 16 Mio | 32 Mio |
+| (0, 2] Gio : `very-low` | 32 Mio | 64 Mio |
+| (2, 4] Gio : `low` | 64 Mio | 128 Mio |
+| (4, 8] Gio : `moderate` | 128 Mio | 192 Mio |
+| > 8 Gio : `high` | 200 Mio | 200 Mio |
+
+Le helper maintient aussi le plafond absolu de 200 Mio si un appelant demande
+une limite supérieure. Le verrou `state.busy`, local à l’IIFE et donc à cette
+instance d’application, couvre ajout/lecture, fusion, modification et export;
+chaque opération libère le verrou dans `finally`. Les refus de budget
+interviennent avant `PDFDocument.load()` et tout PUT. Il n’existe pas de bouton
+ni de signal d’annulation; seul le corps de réponse est annulé si un cap est
+dépassé. La concaténation exacte conserve temporairement chunks et buffer final
+simultanément : jusqu’à environ une copie supplémentaire du PDF courant,
+hors overhead du navigateur/runtime, en plus des sources déjà retenues.
+
+Les caps bornent des octets applicatifs, pas le pic heap ni les ressources OS.
+Le comportement du picker natif Peergos et une partie du transfert/réseau restent
+hors du contrôle de l’application; `pdf-lib` continue à travailler sur un
+document complet. Les références servent à comparer les API et alternatives;
+aucun code ni bundle n’est copié. Le détail des tests ciblés, leur statut
+synthétique et les limites UI figurent dans [`QA_CYCLE78.md`](QA_CYCLE78.md).
+
+Priorité estimée : **I=9, A=10, E=3, S=(I×A)/E=30** — bornes d’entrée et de
+cumul pour réduire les risques de saturation sans revendiquer une garantie
+mémoire système.
