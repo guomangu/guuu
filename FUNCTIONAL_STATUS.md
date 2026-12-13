@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 53 — Media Center Phase 3 : 73/73 résultats** (53 tests de premier niveau et 20 sous-tests); **Phase 4 : 155/155 sur 9 fichiers**. Les commandes ont été exécutées sur `main` après intégration. Le compte Phase 4 est agrégé, suites imbriquées incluses; aucun compte Phase 3 ne s’y ajoute. `node --check` sur `app.js` et `phase3.test.cjs`, ainsi que `git diff --check`, passent. Voir [`QA_CYCLE53.md`](QA_CYCLE53.md).
 - **Cycle 52 — Media Center Phase 3 : 68/68 résultats** (50 tests de premier niveau et 18 sous-tests); **Phase 4 : 155/155 sur 9 fichiers**. Les commandes ont été exécutées après intégration dans `main`. Le compte Phase 4 est agrégé, `phase4.test.cjs` et ses sous-suites sont inclus; aucun compte ciblé n’est ajouté aux 155. `node --check` sur `app.js` et `phase3.test.cjs`, ainsi que `git diff --check`, passent. Voir [`QA_CYCLE52.md`](QA_CYCLE52.md).
 - **Phase 4 — 155/155 au Cycle 51 (historique).** La commande
   `node --test peergos-phase4-tests/*.test.cjs` avait exécuté les 9 fichiers :
@@ -54,17 +55,20 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-Le contrôle BrowserOS applicatif le plus récent est le Cycle 52 Media Center,
-sur le preview statique local
-`http://127.0.0.1:18892/apps/mediacenter/?cycle52final=1`. Avec l’API locale
-synthétique configurée pour renvoyer HTTP 503 au premier GET de progression,
-l’avertissement persistant et Retry étaient visibles dans l’interface et la
-capture. Après clic, un second GET valide a effacé l’avertissement; les logs du
-mock montrent deux GET `watch-progress.json` et aucun PUT de progression. Le
-mock n’a renvoyé aucun grant; aucun média n’était sélectionné et la lecture
-réelle n’a donc pas été vérifiée. Aucune API Peergos réelle n’a été sollicitée.
-Détails dans [`QA_CYCLE52.md`](QA_CYCLE52.md). La preuve Cycle 51 Podcaster
-reste documentée dans [`QA_CYCLE51.md`](QA_CYCLE51.md).
+Le contrôle BrowserOS applicatif le plus récent est le Cycle 53 Media Center,
+sur l’unique onglet de preview local
+`http://127.0.0.1:18892/apps/mediacenter/?cycle53=1`. Avec une API synthétique,
+le premier PUT de `catalog.json` a échoué en HTTP 503. Le scan et ses résultats
+sont restés visibles avec les états distincts « Scan terminé » et « cache
+catalogue non sauvegardé » ainsi que le bouton Retry. Le clic Retry a envoyé un
+PUT réussi sans relancer le scan; le succès a effacé l’avertissement. Les logs
+comptent une requête de scan et deux PUT catalogue (503 puis 200). La fixture
+`synthetic-unsupported-codec` est synthétique et invalide pour la lecture : ce
+parcours valide l’état de sauvegarde du catalogue, pas la lecture d’un média.
+Aucun grant, média utilisateur ou service Peergos réel n’a été utilisé. Détails
+dans [`QA_CYCLE53.md`](QA_CYCLE53.md). La revue Cycle 52 de la reprise de
+progression reste documentée dans [`QA_CYCLE52.md`](QA_CYCLE52.md); la preuve
+Cycle 51 Podcaster est dans [`QA_CYCLE51.md`](QA_CYCLE51.md).
 
 La revue précédente du Media Center, Cycle 48, utilisait le preview local
 `http://127.0.0.1:18890/assets/index.html`. Avec un fichier synthétique de type

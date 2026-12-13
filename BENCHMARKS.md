@@ -1323,3 +1323,19 @@ démontre pas une sauvegarde réelle dans Peergos.
 Les changements intégrés sont l’implémentation `ab62446`, les tests
 `fb8b1d4` et la correction de contrat de test `638634c`; les merges de main
 sont documentés dans [`QA_CYCLE50.md`](QA_CYCLE50.md).
+
+## Cycle 53 — Retry du cache catalogue Media Center
+
+### Comparaison interne et priorisation
+
+| Source interne | Principe comparé | Apport de ce cycle |
+|---|---|---|
+| Cycle 50 — sauvegardes Podcaster | Un PUT complet en vol et un snapshot pending remplacé par le dernier; erreurs visibles. | Appliquer une sauvegarde récupérable à un résultat de scan déjà affiché, sans rescanner. |
+| Cycle 52 — progression Media Center | Écritures fail-closed après erreur de chargement, relecture/fusion sûre et PUT sérialisés. | Conserver en mémoire le snapshot catalogue courant et permettre son retry explicite après un PUT échoué. |
+
+Le Cycle 53 garde l’instantané courant par référence tant qu’il n’est pas muté,
+affiche séparément l’achèvement du scan et l’échec du cache, puis efface l’état
+d’erreur uniquement après le succès du retry. Le score est **I=8, A=10, E=2,
+S=(I×A)/E=40**. Aucune dépendance ni implémentation externe n’est retenue; la
+comparaison est interne et aucune comparaison publique supplémentaire n’est
+nécessaire pour ce correctif ciblé.
