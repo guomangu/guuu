@@ -1825,6 +1825,170 @@ test('Escape returns from Details to its source and is a no-op in other views', 
   });
 });
 
+test('Media Center Details navigation moves visible focus and preserves keyboard context without writes', async (t) => {
+  const cssPath = path.join(appRoot, 'assets/css/app.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  const viewTargets = ['hero-title', 'library-title', 'detail-title', 'player-title'];
+  for (const id of viewTargets) {
+    const openingTag = pageElementOpeningTag(id);
+    assert.equal(pageElementAttribute(openingTag, 'tabindex'), '-1', `#${id} is programmatically focusable without joining the Tab order`);
+    assert.match(pageElementAttribute(openingTag, 'class') || '', /\bview-focus-target\b/, `#${id} uses the shared focus-visible style`);
+  }
+  assert.match(css, /\.view-focus-target:focus\s*\{[^}]*outline\s*:\s*3px\s+solid\s+var\(--accent\)/i,
+    'view headings need a visible outline after both keyboard and programmatic focus');
+  assert.match(css, /#search-input:focus\s*\{[^}]*outline\s*:\s*3px\s+solid\s+var\(--accent\)/i,
+    'the search field needs a visible outline when restored after Details');
+  const searchOpeningTag = pageElementOpeningTag('search-input');
+  assert.equal(pageElementAttribute(searchOpeningTag, 'tabindex'), null,
+    'the native search input stays in the normal Tab order');
+
+  const makeItem = (id, title, type = 'movie', addedAt = 1) => ({
+    id,
+    type,
+    title,
+    grantId: 'synthetic-grant',
+    mediaPath: `Synthetic/${id}.mkv`,
+    relativePath: `Synthetic/${id}.mkv`,
+    addedAt,
+  });
+  const createHarness = (items) => {
+    const harness = loadCatalogSaveHarness({ includeHomeNavigation: true, instrumentRenderHome: true, playerControls: true });
+    harness.hooks.state.items = items;
+    harness.hooks.state.progressReady = true;
+    harness.hooks.state.progress = { items: {} };
+    const writes = [];
+    harness.hooks.state.client = {
+      fileUrl(grantId, path) { return `https://guuu.test/peergos-api/v0/folder/${grantId}/${path}`; },
+      async writeData(name, snapshot) {
+        writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+        return 200;
+      },
+    };
+    harness.hooks.bindEvents();
+    harness.hooks.renderHome();
+    return { harness, writes };
+  };
+  const focusIs = (harness, selector, message) => {
+    assert.strictEqual(harness.document.activeElement, harness.getElement(selector), message);
+  };
+  const assertNoWritesOrFullHomeRender = (harness, writes) => {
+    assert.equal(writes.length, 0, 'focus transitions perform no progress PUT');
+    assert.equal(harness.getRenderHomeCount(), 1, 'focus transitions do not rerender the full Home view');
+  };
+  const pressEscape = (harness) => harness.dispatchDocumentEvent('keydown', { key: 'Escape' });
+  const cardNamed = (cards, title) => {
+    const card = cards.find((candidate) => paginationCardTitle(candidate) === title);
+    assert.ok(card, `expected a rendered card for ${title}`);
+    return card;
+  };
+
+  await t.test('clicking a Home card focuses Details, and Retour returns focus to the visible Home title', async () => {
+    const movie = makeItem('focus-home', 'Focus Home');
+    const { harness, writes } = createHarness([movie]);
+    await cardNamed(harness.getElement('#recent-row').children, movie.title).dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'details');
+    assert.equal(harness.getElement('#detail-title').textContent, movie.title);
+    focusIs(harness, '#detail-title', 'click activation focuses the newly displayed Details title');
+    await harness.getElement('#detail-back').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'home');
+    assert.equal(harness.getElement('#detail-back').textContent.trim(), 'Retour');
+    focusIs(harness, '#hero-title', 'return to plain Home focuses its visible heading, not the sr-only page title');
+    assertNoWritesOrFullHomeRender(harness, writes);
+  });
+
+  await t.test('Enter on a Home card focuses Details, Escape restores Home, and close remains Home', async () => {
+    const movie = makeItem('focus-enter', 'Focus Enter');
+    const { harness, writes } = createHarness([movie]);
+    const card = cardNamed(harness.getElement('#recent-row').children, movie.title);
+    card.focus();
+    await card.dispatch('keydown', { key: 'Enter' });
+    assert.equal(harness.hooks.state.activeView, 'details', 'Enter activates the focused media card');
+    focusIs(harness, '#detail-title', 'keyboard activation moves focus into the new view');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'home', 'Escape returns from Home Details');
+    focusIs(harness, '#hero-title', 'Escape restores focus to visible Home content');
+
+    harness.hooks.openLibrary('movie');
+    await cardNamed(harness.getElement('#library-grid').children, movie.title).dispatch('click');
+    await harness.getElement('#detail-close').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'home', 'Close continues to return Home');
+    focusIs(harness, '#hero-title', 'closing Details places focus at Home content');
+    assertNoWritesOrFullHomeRender(harness, writes);
+  });
+
+  await t.test('Library page two Details and Player return keep page context and focus the destination', async () => {
+    const movies = Array.from({ length: 49 }, (_, index) => {
+      const number = index + 1;
+      return makeItem(`focus-library-${number}`, `Library Focus ${String(number).padStart(3, '0')}`, 'movie', number);
+    });
+    const { harness, writes } = createHarness(movies);
+    harness.hooks.openLibrary('movie');
+    await harness.getElement('#library-page-next').dispatch('click');
+    const card = cardNamed(harness.getElement('#library-grid').children, 'Library Focus 001');
+    await card.dispatch('keydown', { key: 'Enter' });
+    assert.equal(harness.hooks.state.activeView, 'details');
+    focusIs(harness, '#detail-title', 'Library card Enter focuses Details');
+    await harness.getElement('#detail-play').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'player');
+    focusIs(harness, '#player-title', 'Player view receives focus at its title');
+    await harness.getElement('#player-back').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'details');
+    focusIs(harness, '#detail-title', 'Player Back restores focus to the Details heading');
+    await harness.getElement('#detail-back').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'library');
+    assert.equal(harness.hooks.state.activeCategory, 'movie');
+    assert.equal(harness.hooks.state.libraryPage, 2);
+    assert.equal(harness.getElement('#library-page-status').textContent, '49–49 sur 49 · Page 2 sur 2');
+    focusIs(harness, '#library-title', 'Details Back returns focus to the Library heading');
+    assertNoWritesOrFullHomeRender(harness, writes);
+  });
+
+  await t.test('search page two Escape restores the search field and preserves query and page', async () => {
+    const movies = Array.from({ length: 49 }, (_, index) => {
+      const number = index + 1;
+      return makeItem(`focus-search-${number}`, `Search Focus ${String(number).padStart(3, '0')}`, 'movie', number);
+    });
+    const { harness, writes } = createHarness(movies);
+    const searchInput = harness.getElement('#search-input');
+    searchInput.value = 'Search Focus';
+    await searchInput.dispatch('input');
+    await harness.getElement('#search-page-next').dispatch('click');
+    await cardNamed(harness.getElement('#search-results').children, 'Search Focus 049').dispatch('click');
+    focusIs(harness, '#detail-title', 'search result activation focuses Details');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'home');
+    assert.equal(harness.hooks.state.searchQuery, 'Search Focus');
+    assert.equal(harness.hooks.state.searchPage, 2);
+    assert.equal(searchInput.value, 'Search Focus');
+    assert.equal(harness.getElement('#search-page-status').textContent, '49–49 sur 49 · Page 2 sur 2');
+    focusIs(harness, '#search-input', 'search return restores focus to the live query field');
+    assertNoWritesOrFullHomeRender(harness, writes);
+  });
+
+  await t.test('Escape outside Details is a focus no-op', async () => {
+    const movie = makeItem('focus-escape-noop', 'Escape no-op');
+    const { harness, writes } = createHarness([movie]);
+    const searchInput = harness.getElement('#search-input');
+    searchInput.focus();
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'home');
+    focusIs(harness, '#search-input', 'Escape in Home does not move focus');
+
+    harness.hooks.openLibrary('movie');
+    focusIs(harness, '#library-title', 'explicit Library navigation focuses its heading');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'library');
+    focusIs(harness, '#library-title', 'Escape in Library does not move focus');
+
+    harness.hooks.openPlayer(movie);
+    focusIs(harness, '#player-title', 'explicit Player navigation focuses its heading');
+    pressEscape(harness);
+    assert.equal(harness.hooks.state.activeView, 'player');
+    focusIs(harness, '#player-title', 'Escape in Player does not move focus');
+    assertNoWritesOrFullHomeRender(harness, writes);
+  });
+});
+
 test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', async () => {
   const responses = new Map([
     ['/peergos-api/v0/folder/grant-1/', { files: [], subFolders: ['Films'] }],
@@ -3062,7 +3226,7 @@ test('Media Center progress PUTs are serialized and coalesce pending snapshots t
   assert.equal(persisted.items['Film/queue.mkv'].positionSeconds, 33, 'the latest checkpoint must win');
 });
 
-function catalogSaveTestElement(tagName = 'div') {
+function catalogSaveTestElement(tagName = 'div', focusState = null) {
   const listeners = new Map();
   const attributes = new Map();
   const classes = new Set();
@@ -3102,13 +3266,15 @@ function catalogSaveTestElement(tagName = 'div') {
       callbacks.push(callback);
       listeners.set(type, callbacks);
     },
-    async dispatch(type) {
+    async dispatch(type, properties = {}) {
       if (this.disabled) return [];
       const event = {
+        ...properties,
         type,
         target: this,
         currentTarget: this,
-        preventDefault() {},
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
         stopPropagation() {},
       };
       return Promise.all((listeners.get(type) || []).map((callback) => callback(event)));
@@ -3116,6 +3282,9 @@ function catalogSaveTestElement(tagName = 'div') {
     setAttribute(name, value) { attributes.set(name, String(value)); },
     getAttribute(name) { return attributes.get(name) ?? null; },
     removeAttribute(name) { attributes.delete(name); },
+    focus() {
+      if (focusState) focusState.activeElement = element;
+    },
     append(...nodes) {
       text = '';
       this.children.push(...nodes);
@@ -3144,12 +3313,26 @@ function buttonMarkupLabels(id) {
   return { ariaLabel, visibleText };
 }
 
+function pageElementOpeningTag(id) {
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const openingTags = [...html.matchAll(/<([a-z][\w-]*)\b[^>]*>/gi)].map(([tag]) => tag);
+  const openingTag = openingTags.find((tag) => new RegExp(`\\bid\\s*=\\s*(["'])${id}\\1`, 'i').test(tag));
+  assert.ok(openingTag, `#${id} must exist in the page markup`);
+  return openingTag;
+}
+
+function pageElementAttribute(openingTag, name) {
+  return openingTag.match(new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'i'))?.[2] ?? null;
+}
+
 function loadCatalogSaveHarness(options = {}) {
   const elements = new Map();
   const documentListeners = new Map();
+  const focusState = { activeElement: null };
   const getElement = (selector) => {
     if (!elements.has(selector)) {
-      const element = catalogSaveTestElement(selector.startsWith('#') ? 'div' : 'div');
+      const element = catalogSaveTestElement(selector.startsWith('#') ? 'div' : 'div', focusState);
+      if (selector.startsWith('#')) element.id = selector.slice(1);
       if (selector === '#catalog-save-warning') element.hidden = true;
       if (selector === '#retry-catalog-save') element.textContent = 'Réessayer la sauvegarde';
       if (selector === '#detail-back') {
@@ -3175,24 +3358,25 @@ function loadCatalogSaveHarness(options = {}) {
     }
     return elements.get(selector);
   };
-  const resumeButton = catalogSaveTestElement('button');
+  const resumeButton = catalogSaveTestElement('button', focusState);
   resumeButton.dataset.view = 'resume';
   elements.set('button[data-view="resume"]', resumeButton);
-  const homeNavButton = options.includeHomeNavigation ? catalogSaveTestElement('button') : null;
+  const homeNavButton = options.includeHomeNavigation ? catalogSaveTestElement('button', focusState) : null;
   if (homeNavButton) {
     homeNavButton.dataset.view = 'home';
     homeNavButton.classList.add('nav-link');
     elements.set('button.nav-link[data-view="home"]', homeNavButton);
   }
   const sortButtons = options.includeSortControls
-    ? ['recent', 'title'].map((sort) => {
-      const button = catalogSaveTestElement('button');
+      ? ['recent', 'title'].map((sort) => {
+      const button = catalogSaveTestElement('button', focusState);
       button.dataset.sort = sort;
       return button;
     })
     : [];
   const document = {
     documentElement: { lang: '', dataset: {}, style: {} },
+    get activeElement() { return focusState.activeElement; },
     querySelector: getElement,
     querySelectorAll(selector) {
       if (selector === '[data-view]') return [resumeButton, ...(homeNavButton ? [homeNavButton] : [])];
@@ -3200,7 +3384,7 @@ function loadCatalogSaveHarness(options = {}) {
       if (selector === '.filter-pill') return sortButtons;
       return [];
     },
-    createElement(tagName) { return catalogSaveTestElement(tagName); },
+    createElement(tagName) { return catalogSaveTestElement(tagName, focusState); },
     addEventListener(type, callback) {
       const callbacks = documentListeners.get(type) || [];
       callbacks.push(callback);
@@ -3305,6 +3489,7 @@ function loadCatalogSaveHarness(options = {}) {
   return {
     hooks,
     window,
+    document,
     elements,
     getElement,
     context,
