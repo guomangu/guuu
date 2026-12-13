@@ -964,7 +964,14 @@
       if (!state.uploadGrant) {
         return 'Les sources correspondent à la file restaurée. Choisissez à nouveau le dossier de destination Peergos; aucune reprise ne démarre automatiquement.';
       }
-      const pendingVerification = items.some((item) => Number(item.offset) > 0 && item.status !== 'done');
+      const uncertainFirstAttempt = items.some((item) =>
+        item.requiresRemoteVerification === true && Number(item.offset) === 0 && item.status !== 'done');
+      if (uncertainFirstAttempt) {
+        return 'Une première tentative peut avoir atteint Peergos même si la progression reste à 0. Utilisez « Vérifier et réessayer » pour contrôler l’état distant avant tout nouvel envoi.';
+      }
+      const pendingVerification = items.some((item) =>
+        (item.requiresRemoteVerification === true && item.status !== 'done')
+        || (Number(item.offset) > 0 && item.status !== 'done'));
       if (pendingVerification) {
         return 'La destination et les sources ont été réautorisées. Pour chaque fichier partiel, utilisez « Vérifier et réessayer » : le dernier bloc distant sera comparé avant tout append.';
       }
@@ -1160,7 +1167,8 @@
       if (parts.remove.hidden !== !canRemove) parts.remove.hidden = !canRemove;
       const removeDisabled = queueState.running && item.status !== 'queued';
       if (parts.remove.disabled !== removeDisabled) parts.remove.disabled = removeDisabled;
-      const retryHidden = !['failed', 'needs-review', 'paused'].includes(item.status);
+      const retryHidden = !['failed', 'needs-review', 'paused'].includes(item.status)
+        && !(item.requiresRemoteVerification === true && item.status !== 'done');
       if (parts.retry.hidden !== retryHidden) parts.retry.hidden = retryHidden;
       const retryDisabled = queueState.running || sourceMissing || state.uploadRecoveryBlocked || state.uploadDestinationMismatch || !state.uploadGrant || !state.clientReady;
       if (parts.retry.disabled !== retryDisabled) parts.retry.disabled = retryDisabled;
@@ -1247,8 +1255,11 @@
     if (hasSuccessfulUpload && !queueState.running && !hasQueuedWork && !state.uploadScanPromptDismissed) {
       state.uploadScanPromptVisible = true;
     }
-    const hasRunnableSource = items.some((item) => ['queued', 'paused'].includes(item.status) && item.sourceAttached !== false);
-    const canStart = Boolean(state.clientReady && state.uploadGrant) && !state.uploadRecoveryBlocked && !state.uploadDestinationMismatch && hasRunnableSource;
+    const hasRunnableSource = items.some((item) => ['queued', 'paused'].includes(item.status)
+      && item.sourceAttached !== false && item.requiresRemoteVerification !== true);
+    const hasUnverifiedRemoteState = items.some((item) => item.requiresRemoteVerification === true && item.status !== 'done');
+    const canStart = Boolean(state.clientReady && state.uploadGrant) && !state.uploadRecoveryBlocked
+      && !state.uploadDestinationMismatch && !hasUnverifiedRemoteState && hasRunnableSource;
     $('#upload-start').disabled = queueState.running || state.scanningLibrary || !canStart;
     $('#upload-start').textContent = statuses.paused > 0 ? 'Reprendre la file' : 'Démarrer la file';
     $('#upload-pause').disabled = !queueState.running;
