@@ -1923,3 +1923,10 @@ synthétique et les limites UI figurent dans [`QA_CYCLE78.md`](QA_CYCLE78.md).
 Priorité estimée : **I=9, A=10, E=3, S=(I×A)/E=30** — bornes d’entrée et de
 cumul pour réduire les risques de saturation sans revendiquer une garantie
 mémoire système.
+
+Le rerun final `python3 tools/run_validation.py` passe **6/6 suites** : P3
+135/135, calendrier 23/23, Phase 4 163/163 sur 10 fichiers, Preview 61/61,
+Phase 5 sûre 23/23 et audit CLI 8 manifestes. Le ciblé PDF 6/6 est compris dans
+la Phase 4; les vérifications isolées ne s’ajoutent donc pas à ce compte. Voir
+[`QA_CYCLE78.md`](QA_CYCLE78.md) pour les commandes, l’état BrowserOS et les
+limites de preuve.

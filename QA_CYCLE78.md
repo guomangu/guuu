@@ -69,7 +69,7 @@ Peergos ni transfert réel n’a été utilisé.
 - `node --check peergos-phase4-tests/pdf-studio-resource-budget.test.cjs` — PASS.
 - `python3 -m unittest -v tests.phase5.test_project_validation_runner` — **7 tests PASS** après intégration du frontend et des tests sur `main`.
 - `git diff --check` — PASS après la dernière correction frontend.
-- `python3 tools/run_validation.py` — premier run sur `main` après intégration du frontend et des tests : code de sortie 0, **6/6 suites PASS**, dont Phase 4 découverte sur **10 fichiers**. Les compteurs détaillés par suite seront ajoutés après le rerun final de l’orchestrateur.
+- `python3 tools/run_validation.py` — rerun final sur `main` après intégration du code, des tests et de cette documentation : code de sortie 0, **6/6 suites PASS** — P3 **135/135**, calendrier **23/23**, Phase 4 **163/163 sur 10 fichiers**, Preview **61/61**, Phase 5 sûre **23/23**, audit CLI **8 manifestes**. Ces comptes agrégés sont distincts des vérifications ciblées ci-dessus; le test PDF est inclus dans la Phase 4.
 
 ## Revue UI
 
