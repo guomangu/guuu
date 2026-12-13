@@ -1064,8 +1064,13 @@ ressources ou le verrou global de production.
 
 ### Validation
 
-À compléter après intégration : les tests ciblés d'isolation, le module
-`tests.phase5.test_ingest_media` en exécution isolée, `py_compile`, `pip check`
-et `git diff --check` sur `main`. Les nombres de tests, commandes exactes et
-résultats seront reportés dans [QA_CYCLE45.md](QA_CYCLE45.md) après
-confirmation; aucun résultat n'est présumé à ce stade.
+Après intégration du code tests `619d026` (merge sur `main` `c402f6d`), les
+tests ciblés passent **4/4**; le module ingestion passe **76/76** en exécution
+isolée. Deux instances parallèles indépendantes de ce module ont aussi réussi
+**76/76 chacune**, sans collision de verrou. `py_compile`, `pip check` dans le
+venv verrouillé du Cycle 40 et `git diff --check 1192e31..HEAD` passent. Un
+setup initial avec le Python système a échoué car `jsonschema` n'y était pas
+installé; les validations finales ont été exécutées dans le venv
+`.venv-cycle43-audit`, construit selon le lock dev/test. Les commandes exactes
+figurent dans [QA_CYCLE45.md](QA_CYCLE45.md). Le checkpoint Cycle45 reste
+`IN_PROGRESS` jusqu'à la confirmation de l'orchestrateur principal.

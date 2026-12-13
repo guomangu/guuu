@@ -27,14 +27,44 @@ résultats précédents motivent le cycle, mais les validations Cycle45 restent
 - Le chemin normal relâche le verrou, et le comportement de contention est
   encore exercé sans toucher au verrou global de l'utilisateur.
 
-## Commandes et résultats — à renseigner après exécution sur `main`
+## Commandes et résultats
 
-- Tests ciblés de verrou et de processus : **à confirmer**.
-- Module `tests.phase5.test_ingest_media` (run isolé) : **à confirmer**.
-- `python3 -m py_compile ingest-media.py tests/phase5/test_ingest_media.py` : **à confirmer**.
-- `.../.venv-cycle43-audit/bin/python -m pip check` : **à confirmer**.
-- `git diff --check` : **à confirmer**.
-- HEAD principal, commit docs, état propre et synchronisation des worktrees : **à confirmer**.
+Commandes exécutées depuis la racine du dépôt `guuu` sur `main` après
+l'intégration des tests (`619d026`, merge `c402f6d`). Le venv de validation
+est `/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit`.
+
+Tests ciblés :
+
+```sh
+/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python -m unittest -v \
+  tests.phase5.test_ingest_media.FfmpegTests.test_run_program_uses_limited_runner_and_stops_timed_out_scope \
+  tests.phase5.test_ingest_media.FfmpegTests.test_native_runner_fails_closed_when_systemd_cgroup_runner_is_unavailable \
+  tests.phase5.test_ingest_media.FfmpegTests.test_media_process_lock_preserves_same_directory_contention \
+  tests.phase5.test_ingest_media.FfmpegTests.test_media_process_lock_isolated_directories_allow_parallel_processes
+```
+
+Résultat : **4/4 réussis**.
+
+Module ingestion, run isolé :
+
+```sh
+/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python -m unittest -v tests.phase5.test_ingest_media
+```
+
+Résultat : **76/76 réussis**. Deux processus simultanés et indépendants
+ont chacun exécuté la commande suivante et terminé à **76/76** :
+
+```sh
+/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python -m unittest -q tests.phase5.test_ingest_media
+```
+
+Autres validations :
+
+- `python3 -m py_compile ingest-media.py tests/phase5/test_ingest_media.py` : **PASS**.
+- `/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python -m pip check` : **PASS**, aucune dépendance cassée.
+- `git diff --check 1192e31..HEAD` : **PASS**.
+- L'installation/préparation avec le Python système a échoué parce que `jsonschema` n'y était pas installé. Les vérifications finales ont été effectuées avec le venv `.venv-cycle43-audit`, qui inclut les dépendances du lock JSON Schema dev/test.
+- Commit des tests : `619d026`; commit d'intégration sur `main` : `c402f6d`; ce rapport complète le commit documentaire préparatoire `7417d90`.
 
 ## Limites
 
