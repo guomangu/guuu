@@ -1865,3 +1865,12 @@ au navigateur. Les limites cgroup/JVM restent côté processus Peergos hôte.
 Les tests sont synthétiques seulement. Aucun matériel de téléphone, desktop ou
 TV n’a été évalué, et aucun parcours Peergos natif ni codec n’a été mesuré. Les
 seuils et limites exécutés sont détaillés dans [`QA_CYCLE76.md`](QA_CYCLE76.md).
+
+## Cycle 77 — validation cgroup après arrondi page mémoire
+
+| Source primaire | Pratique comparée | Décision et limite |
+|---|---|---|
+| [Podman `update`](https://docs.podman.io/en/stable/markdown/podman-update.1.html) | Distingue la réservation mémoire des plafonds cgroup et documente les options de mise à jour; `--cpus` exprime un quota CPU. | Le contrôleur garde la vérification des valeurs cgroup effectives et ne traite pas la configuration inspectée comme preuve du `cpu.max` lu. |
+| [Linux cgroup v2, documentation 6.6](https://docs.kernel.org/6.6/admin-guide/cgroup-v2.html), [`page_counter.c`](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/%2B/6eb9466f75c175c44520954be7bf501fb5628f99/mm/page_counter.c), [`memcontrol.c`](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/%2B/6eb9466f75c175c44520954be7bf501fb5628f99/mm/memcontrol.c) | Les écritures de limite mémoire sont converties en pages et les lectures exposent la valeur effective page-alignée; `memory.high` est une limite de pression/throttling, différente du hard cap `memory.max`. | Aligner `memory.high` vers le bas avant la mise à jour, refuser une cible nulle, puis comparer strictement le readback à la valeur canonique. Aucun relâchement des caps RAM/CPU ou du contrôle no-swap. Les sources expliquent la cause probable mais ne restituent pas le cgroup historique. |
+
+Sur la valeur de réservation conservée après update, `572672409` octets, une page de 4096 octets laisse un reste de 2457 et prédit un readback de `572669952` octets. Cette correspondance rend l'ancien compare-octets exact fortement suspect si cette valeur était la cible `memory.high`; elle ne prouve pas que le readback historique avait cette valeur ni que la RAM était la dimension effectivement divergente. Score du cycle : **I=8, A=10, E=2, S=(I×A)/E=40**. Les modifications s'appuient sur les sources, sans reprise de code externe ni ajout de dépendance. Voir [`QA_CYCLE77.md`](QA_CYCLE77.md) pour les tests hermétiques et limites de preuve.
