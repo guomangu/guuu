@@ -1301,7 +1301,6 @@
       renderHome();
       renderLibrary();
       if (!state.progressReady) await loadProgress();
-      renderHome();
       renderLibrary();
       const saved = await saveCatalogSnapshot({
         items: state.items,
