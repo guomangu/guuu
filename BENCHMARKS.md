@@ -967,9 +967,9 @@ opérations de transcodage. Le module de validation Draft 2020-12 reste
 exclusivement dev/test; aucune dépendance n'est ajoutée à `ingest-media.py`.
 
 Le module ingestion intégré sur `main` a réussi **69/69 tests**, le groupe
-Cycle 43 + `SchemaTests` **14/14**, `py_compile` et `pip check` passent après
-mise à jour de deux assertions Cycle 39 devenues obsolètes pour la
-canonicalisation des nombres entiers. Le rapport [QA_CYCLE43.md](QA_CYCLE43.md)
-donne les commandes exactes et les limites de portée. La découverte Phase 5
-complète et `git diff --check` sur `main` restent à confirmer. Le jalon reste
-`IN_PROGRESS` jusqu'au checkpoint de l'orchestrateur.
+Cycle 43 + `SchemaTests` **14/14**, `py_compile`, `pip check` et
+`git diff --check d357d85..HEAD` passent après mise à jour de deux assertions
+Cycle 39 devenues obsolètes pour la canonicalisation des nombres entiers. Le
+rapport [QA_CYCLE43.md](QA_CYCLE43.md) donne les commandes exactes et les
+limites de portée. Les autres modules Phase 5 n'ont pas été exécutés dans ce
+cycle. Le checkpoint Cycle 43 est `DONE` (commit `c24aebd`).
