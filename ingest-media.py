@@ -607,6 +607,29 @@ def normalized_iso_date(value: Any) -> str | None:
     return value if parsed.isoformat() == value else None
 
 
+RFC3339_DATETIME_PATTERN = re.compile(
+    r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]"
+    r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?"
+    r"(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z"
+)
+
+
+def is_supported_rfc3339_datetime(value: Any) -> bool:
+    """Check RFC3339 syntax, a real calendar/time and an explicit UTC offset.
+
+    Python's datetime does not represent leap seconds, so the supported profile
+    rejects second 60 even though RFC3339 permits it at scheduled leap seconds.
+    """
+    if not isinstance(value, str) or not RFC3339_DATETIME_PATTERN.fullmatch(value):
+        return False
+    normalized = value[:-1] + "+00:00" if value[-1].lower() == "z" else value
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None and parsed.utcoffset() is not None
+
+
 def tmdb_metadata(kind: str, title: str, year: int | None, language: str, api_key: str,
                   *, opener: Callable[..., Any] | None = None) -> tuple[dict[str, Any], dict[str, bytes]]:
     media_kind = "movie" if kind == "movie" else "tv"
@@ -1752,12 +1775,10 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
         if "url" in source and not safe_https_url(source["url"]):
             raise IngestError("Metadata source URL must use HTTPS.")
         if "retrievedAt" in source:
-            if not isinstance(source["retrievedAt"], str):
-                raise IngestError("Metadata source retrievedAt must be an ISO 8601 timestamp string.")
-            try:
-                datetime.fromisoformat(source["retrievedAt"].replace("Z", "+00:00"))
-            except ValueError:
-                raise IngestError("Metadata source retrievedAt must be an ISO 8601 timestamp.") from None
+            if not is_supported_rfc3339_datetime(source["retrievedAt"]):
+                raise IngestError(
+                    "Metadata source retrievedAt must be a supported RFC 3339 date-time with an explicit UTC offset."
+                )
     if "credits" in normalized and (
         not isinstance(normalized["credits"], dict)
         or set(normalized["credits"]) - {"text", "url"}
