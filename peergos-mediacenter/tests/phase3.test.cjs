@@ -2434,10 +2434,21 @@ function loadCatalogSaveHarness(options = {}) {
   const resumeButton = catalogSaveTestElement('button');
   resumeButton.dataset.view = 'resume';
   elements.set('button[data-view="resume"]', resumeButton);
+  const sortButtons = options.includeSortControls
+    ? ['recent', 'title'].map((sort) => {
+      const button = catalogSaveTestElement('button');
+      button.dataset.sort = sort;
+      return button;
+    })
+    : [];
   const document = {
     documentElement: { lang: '', dataset: {}, style: {} },
     querySelector: getElement,
-    querySelectorAll(selector) { return selector === '[data-view]' ? [resumeButton] : []; },
+    querySelectorAll(selector) {
+      if (selector === '[data-view]') return [resumeButton];
+      if (selector === '.filter-pill') return sortButtons;
+      return [];
+    },
     createElement(tagName) { return catalogSaveTestElement(tagName); },
     addEventListener() {},
   };
@@ -2454,7 +2465,22 @@ function loadCatalogSaveHarness(options = {}) {
   const bootstrap = "  document.addEventListener('DOMContentLoaded', initialize, { once: true });\n})();";
   const source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
   assert.ok(source.includes(bootstrap), 'application bootstrap marker supports private catalogue-save instrumentation');
-  const instrumented = source.replace(bootstrap, [
+  const arrayOperationInstrumentation = options.instrumentArrayOperations ? `
+    window.__phase3ArrayOperationCounts = { filter: 0, sort: 0 };
+    (() => {
+      const originalFilter = Array.prototype.filter;
+      const originalSort = Array.prototype.sort;
+      Array.prototype.filter = function (...args) {
+        window.__phase3ArrayOperationCounts.filter += 1;
+        return originalFilter.apply(this, args);
+      };
+      Array.prototype.sort = function (...args) {
+        window.__phase3ArrayOperationCounts.sort += 1;
+        return originalSort.apply(this, args);
+      };
+    })();
+  ` : '';
+  const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
     '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch };',
     bootstrap,
   ].join('\n'));
@@ -2507,6 +2533,12 @@ function loadCatalogSaveHarness(options = {}) {
     window,
     elements,
     getElement,
+    context,
+    sortButtons,
+    getArrayOperationCounts() {
+      const counts = window.__phase3ArrayOperationCounts;
+      return counts ? { filter: counts.filter, sort: counts.sort } : { filter: 0, sort: 0 };
+    },
     getScanCount() { return scanCount; },
     scannedItems,
   };
@@ -2744,6 +2776,141 @@ test('Media Center paginates category and search grids and keeps only the latest
   await searchInput.dispatch('input');
   assert.equal(searchPagination.hidden, true, 'clearing search hides stale pagination controls');
   assert.equal(harness.hooks.state.items.length, 147, 'pagination and search keep every catalogue item available');
+});
+
+test('Media Center caches derived category and resume lists until their source identity or sort changes', async () => {
+  const harness = loadCatalogSaveHarness({ includeSortControls: true, instrumentArrayOperations: true });
+  const items = [];
+  for (let index = 1; index <= 49; index += 1) {
+    const title = `Film ${String(index).padStart(3, '0')}`;
+    items.push({
+      id: `cache-movie-${index}`,
+      type: 'movie',
+      title,
+      grantId: 'synthetic-grant',
+      mediaPath: `Cache/${title}.mp4`,
+      relativePath: `Cache/${title}.mp4`,
+      addedAt: index,
+    });
+  }
+  for (const [type, title, addedAt] of [
+    ['series', 'Serie Alpha', 1001],
+    ['series', 'Serie Zulu', 1003],
+    ['series', 'Serie Beta', 1002],
+    ['music', 'Music Zulu', 2001],
+    ['music', 'Music Alpha', 2003],
+    ['music', 'Music Beta', 2002],
+  ]) {
+    items.push({
+      id: `cache-${type}-${title.toLowerCase().replaceAll(' ', '-')}`,
+      type,
+      title,
+      grantId: 'synthetic-grant',
+      mediaPath: `Cache/${title}.mp3`,
+      relativePath: `Cache/${title}.mp3`,
+      addedAt,
+    });
+  }
+
+  const toVmArray = (value) => {
+    harness.context.__phase57FixtureJson = JSON.stringify(value);
+    return vm.runInContext('JSON.parse(__phase57FixtureJson)', harness.context);
+  };
+  const progressDocument = (entries) => ({
+    items: Object.fromEntries(entries.map(([title, updatedAt]) => {
+      const item = items.find((candidate) => candidate.title === title);
+      return [item.mediaPath, { positionSeconds: 30, durationSeconds: 180, completed: false, updatedAt }];
+    })),
+  });
+  const snapshots = () => harness.getArrayOperationCounts();
+  const assertCallsIncrease = (before, after, description) => {
+    assert.ok(after.filter > before.filter, `${description} must recalculate the source filter`);
+    assert.ok(after.sort > before.sort, `${description} must recalculate the sorted view`);
+  };
+  const libraryTitles = () => harness.getElement('#library-grid').children.map(paginationCardTitle);
+
+  harness.hooks.state.items = toVmArray(items);
+  harness.hooks.state.progress = progressDocument([
+    ['Film 001', 50],
+    ['Serie Alpha', 70],
+    ['Music Beta', 90],
+    ['Film 049', 80],
+  ]);
+  harness.hooks.bindEvents();
+
+  let before = snapshots();
+  harness.hooks.openLibrary('movie');
+  let after = snapshots();
+  assertCallsIncrease(before, after, 'the first movie render');
+  assert.equal(harness.getElement('#library-grid').children.length, 48);
+  assert.equal(libraryTitles()[0], 'Film 049', 'movie recent order starts with the greatest addedAt');
+  assert.equal(libraryTitles().at(-1), 'Film 002');
+
+  await harness.getElement('#library-page-next').dispatch('click');
+  assert.equal(libraryTitles().length, 1, 'the second category page has one remaining movie');
+  assert.equal(libraryTitles()[0], 'Film 001');
+  assert.deepEqual(snapshots(), after, 'changing page reuses the already-derived movie list without filter or sort calls');
+  await harness.getElement('#library-page-prev').dispatch('click');
+  assert.deepEqual(snapshots(), after, 'returning to page one also reuses the cached movie list');
+
+  const replacementItems = items.map((item) => item.title === 'Film 049' ? { ...item, title: 'Film 999' } : item);
+  before = snapshots();
+  harness.hooks.state.items = toVmArray(replacementItems);
+  harness.hooks.renderLibrary();
+  after = snapshots();
+  assertCallsIncrease(before, after, 'replacing state.items with a new array identity');
+  assert.equal(libraryTitles()[0], 'Film 999', 'the replacement catalogue is reflected in the cached view');
+
+  before = snapshots();
+  harness.hooks.openLibrary('series');
+  after = snapshots();
+  assertCallsIncrease(before, after, 'changing from movies to series');
+  assert.deepEqual(libraryTitles(), ['Serie Zulu', 'Serie Beta', 'Serie Alpha'], 'series retain descending addedAt order');
+
+  before = snapshots();
+  harness.hooks.openLibrary('music');
+  after = snapshots();
+  assertCallsIncrease(before, after, 'changing from series to music');
+  assert.deepEqual(libraryTitles(), ['Music Alpha', 'Music Beta', 'Music Zulu'], 'music retain descending addedAt order');
+
+  before = snapshots();
+  harness.hooks.openLibrary('movie');
+  after = snapshots();
+  assertCallsIncrease(before, after, 'changing from music back to movies');
+  before = snapshots();
+  await harness.sortButtons.find((button) => button.dataset.sort === 'title').dispatch('click');
+  after = snapshots();
+  assertCallsIncrease(before, after, 'changing the sort to title');
+  assert.equal(libraryTitles()[0], 'Film 001', 'title sorting is alphabetic');
+  assert.equal(libraryTitles().at(-1), 'Film 048');
+  before = snapshots();
+  await harness.sortButtons.find((button) => button.dataset.sort === 'recent').dispatch('click');
+  after = snapshots();
+  assertCallsIncrease(before, after, 'changing the sort back to recent');
+  assert.equal(libraryTitles()[0], 'Film 999', 'recent sorting reflects replacement titles and descending addedAt');
+
+  before = snapshots();
+  harness.hooks.openLibrary('resume');
+  after = snapshots();
+  assertCallsIncrease(before, after, 'opening the resume list');
+  assert.deepEqual(libraryTitles(), ['Music Beta', 'Film 999', 'Serie Alpha', 'Film 001'], 'resume recent order follows updatedAt descending');
+
+  before = snapshots();
+  await harness.sortButtons.find((button) => button.dataset.sort === 'title').dispatch('click');
+  after = snapshots();
+  assertCallsIncrease(before, after, 'changing resume sort to title');
+  assert.deepEqual(libraryTitles(), ['Film 001', 'Film 999', 'Music Beta', 'Serie Alpha'], 'resume title order is alphabetical');
+
+  before = snapshots();
+  harness.hooks.state.progress = progressDocument([
+    ['Film 001', 50],
+    ['Music Beta', 90],
+    ['Serie Zulu', 100],
+  ]);
+  harness.hooks.renderLibrary();
+  after = snapshots();
+  assertCallsIncrease(before, after, 'replacing state.progress while the resume category is active');
+  assert.deepEqual(libraryTitles(), ['Film 001', 'Music Beta', 'Serie Zulu'], 'the new progress identity adds and removes resumable titles');
 });
 
 test('Media Center keeps scan results visible and offers Retry when catalog persistence fails', async (t) => {
