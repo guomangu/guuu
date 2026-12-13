@@ -128,3 +128,4 @@
 @media (max-width: 850px) {
   .vertical-page-slot { min-height: min(38vh, 260px); }
 }
+.resource-profile{max-width:70rem;margin:10px auto 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;color:var(--muted);background:#121820;font-size:.82rem;text-align:left;overflow-wrap:anywhere}
