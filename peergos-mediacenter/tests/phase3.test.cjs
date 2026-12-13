@@ -418,8 +418,9 @@ function loadMediaScanner(fetchImpl, testLimits = {}) {
   return { window, scanner: window.MediaScanner };
 }
 
-function loadMediaUploadQueue(limits = {}) {
+function loadMediaUploadQueue(limits = {}, navigator = undefined) {
   const window = { PEERGOS_MEDIA_LIMITS: limits };
+  if (navigator !== undefined) window.navigator = navigator;
   const context = {
     window,
     console,
@@ -446,10 +447,15 @@ function syntheticVideoFile(size, name = 'synthetic.mkv') {
   };
 }
 
-function makeSyntheticUploadQueue({ limits = {}, options = {}, fetchHandler } = {}) {
+function makeSyntheticUploadQueue({
+  limits = {},
+  options = {},
+  fetchHandler,
+  navigator = { deviceMemory: 8, hardwareConcurrency: 8 },
+} = {}) {
   const uploadCalls = [];
   const remoteChecks = [];
-  const mediaQueue = loadMediaUploadQueue(limits);
+  const mediaQueue = loadMediaUploadQueue(limits, navigator);
   const queueOptions = { ...options };
   const explicitFetchHandler = queueOptions.fetchImpl;
   delete queueOptions.fetchImpl;
@@ -515,7 +521,69 @@ test('upload duty cycle pauses between acknowledged chunks by the computed idle 
   assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
 });
 
-test('browser upload duty defaults to 30% and hard-clamps generated config above 30%', () => {
+test('device hints set a conservative advisory upload-duty ceiling', () => {
+  const mediaQueue = loadMediaUploadQueue();
+  const ceiling = mediaQueue.deviceDutyCycleCeiling;
+
+  assert.equal(ceiling(8, 8), 30, 'capable device hints stay within the global ceiling');
+  assert.equal(ceiling(1, 8), 5, 'very low memory hint starts at a low duty cycle');
+  assert.equal(ceiling(2, 8), 10, 'low memory hint limits duty');
+  assert.equal(ceiling(4, 8), 20, 'moderate memory hint limits duty');
+  assert.equal(ceiling(8, 2), 10, 'low core count limits duty');
+  assert.equal(ceiling(8, 4), 20, 'moderate core count limits duty');
+  assert.equal(ceiling(8, 8), 30, 'higher core count does not exceed the hard cap');
+  assert.equal(ceiling(undefined, 8), 15, 'a missing memory hint uses a conservative ceiling');
+  assert.equal(ceiling(8, undefined), 15, 'a missing core hint uses a conservative ceiling');
+  assert.equal(ceiling(undefined, undefined), 10, 'unknown devices use the lowest default ceiling');
+  assert.equal(ceiling(8, 8, 7), 7, 'a configured lower cap wins');
+  assert.equal(ceiling(8, 8, 90), 30, 'a requested cap cannot exceed the global maximum');
+  assert.equal(ceiling(8, 8, 0), 30, 'invalid requested caps fall back to the safe global default');
+  assert.equal(ceiling(NaN, Infinity), 10, 'invalid device hints are treated as unknown');
+});
+
+test('unknown device hints start conservatively and never recover above their ceiling', async () => {
+  let monotonicNow = 0;
+  let queue;
+  let slowWake = true;
+  let responsiveSleepMs = 0;
+  const { queue: createdQueue } = makeSyntheticUploadQueue({
+    navigator: null,
+    limits: { uploadDutyCyclePercent: 30 },
+    options: {
+      chunkSize: 1,
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        monotonicNow += requestedMs + (slowWake ? 100 : 0);
+        if (slowWake) {
+          slowWake = false;
+          void queue.pause();
+          return;
+        }
+        responsiveSleepMs += requestedMs;
+        if (responsiveSleepMs >= 30_000) void queue.pause();
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 10_000;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(3)]);
+
+  assert.equal(queue.getState().deviceUploadDutyCycleCeilingPercent, 10);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 10);
+  await queue.start(syntheticWritableGrant);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 5);
+  assert.equal(queue.getState().uploadDutyCyclePercent, 30, 'the configured cap remains separate from the advisory device ceiling');
+
+  await queue.start(syntheticWritableGrant);
+  assert.ok(responsiveSleepMs >= 30_000, 'recovery requires the full responsive interval');
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 6);
+  assert.ok(queue.getState().effectiveUploadDutyCyclePercent <= 10, 'recovery must stay under the unknown-device ceiling');
+});
+
+test('configured upload duty ceiling defaults to 30% and clamps higher values for a capable synthetic device', () => {
   const defaultQueue = makeSyntheticUploadQueue();
   const oversizedConfigQueue = makeSyntheticUploadQueue({
     limits: { uploadDutyCyclePercent: 75 },
