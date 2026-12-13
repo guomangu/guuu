@@ -3321,6 +3321,62 @@ test('Media Center progress PUTs are serialized and coalesce pending snapshots t
   assert.equal(persisted.items['Film/queue.mkv'].positionSeconds, 33, 'the latest checkpoint must win');
 });
 
+test('Media Center primary navigation exposes exactly the current page without false current states', async () => {
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const navMarkup = html.match(/<nav\b(?=[^>]*\bclass=["'][^"']*\bprimary-nav\b[^"']*["'])[^>]*>([\s\S]*?)<\/nav\s*>/i);
+  assert.ok(navMarkup, 'the page includes its primary navigation landmark');
+  const markupButtons = [...navMarkup[1].matchAll(/<button\b[^>]*>/gi)].map(([tag]) => tag);
+  const markupAttribute = (tag, name) => tag.match(new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'i'))?.[2] ?? null;
+  const initialCurrent = markupButtons.filter((tag) => markupAttribute(tag, 'aria-current') === 'page');
+  const initialActive = markupButtons.filter((tag) => (markupAttribute(tag, 'class') || '').split(/\s+/).includes('is-active'));
+  assert.equal(initialCurrent.length, 1, 'Home is the single current page before JavaScript runs');
+  assert.equal(markupAttribute(initialCurrent[0], 'data-view'), 'home');
+  assert.deepEqual(initialActive, initialCurrent, 'initial current and visual active states identify the same Home control');
+
+  const harness = loadCatalogSaveHarness({ includeAllNavigation: true });
+  harness.hooks.state.items = [];
+  harness.hooks.state.progressReady = true;
+  harness.hooks.state.progress = { items: {} };
+  const writes = [];
+  harness.hooks.state.client = { async writeData(...args) { writes.push(args); return 200; } };
+  harness.hooks.bindEvents();
+
+  const assertNavigationState = (label, currentView = null) => {
+    const ariaCurrent = harness.navButtons.filter((button) => button.getAttribute('aria-current') === 'page');
+    const anyCurrent = harness.navButtons.filter((button) => button.getAttribute('aria-current') !== null);
+    const active = harness.navButtons.filter((button) => button.classList.contains('is-active'));
+    const expected = currentView === null ? [] : [currentView];
+    assert.deepEqual(ariaCurrent.map((button) => button.dataset.view), expected, `${label}: current page`);
+    assert.deepEqual(anyCurrent.map((button) => button.dataset.view), expected, `${label}: no stale aria-current value`);
+    assert.deepEqual(active.map((button) => button.dataset.view), expected, `${label}: legacy active styling remains aligned`);
+    assert.equal(writes.length, 0, `${label}: navigation performs no PUT`);
+  };
+
+  assertNavigationState('initial Home', 'home');
+  for (const view of ['home', 'movie', 'series', 'music']) {
+    const button = harness.navButtons.find((candidate) => candidate.dataset.view === view);
+    assert.ok(button, `${view} navigation button exists`);
+    await button.dispatch('click');
+    assertNavigationState(view === 'home' ? 'Home' : `${view} library`, view);
+    if (view !== 'home') {
+      assert.equal(harness.hooks.state.activeView, 'library');
+      assert.equal(harness.hooks.state.activeCategory, view);
+    } else {
+      assert.equal(harness.hooks.state.activeView, 'home');
+    }
+  }
+
+  await harness.getElement('button[data-view="resume"]').dispatch('click');
+  assert.equal(harness.hooks.state.activeView, 'library');
+  assert.equal(harness.hooks.state.activeCategory, 'resume');
+  assertNavigationState('Library/Reprendre');
+
+  harness.hooks.setView('details');
+  assertNavigationState('Details');
+  harness.hooks.setView('player');
+  assertNavigationState('Player');
+});
+
 function catalogSaveTestElement(tagName = 'div', focusState = null) {
   const listeners = new Map();
   const attributes = new Map();
@@ -3458,12 +3514,30 @@ function loadCatalogSaveHarness(options = {}) {
   const resumeButton = catalogSaveTestElement('button', focusState);
   resumeButton.dataset.view = 'resume';
   elements.set('button[data-view="resume"]', resumeButton);
-  const homeNavButton = options.includeHomeNavigation ? catalogSaveTestElement('button', focusState) : null;
-  if (homeNavButton) {
-    homeNavButton.dataset.view = 'home';
-    homeNavButton.classList.add('nav-link');
-    elements.set('button.nav-link[data-view="home"]', homeNavButton);
+  const navButtons = [];
+  if (options.includeHomeNavigation || options.includeAllNavigation) {
+    const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+    const primaryNav = html.match(/<nav\b(?=[^>]*\bclass=["'][^"']*\bprimary-nav\b[^"']*["'])[^>]*>([\s\S]*?)<\/nav\s*>/i);
+    assert.ok(primaryNav, 'synthetic navigation controls come from the real primary-nav markup');
+    const markupButtons = [...primaryNav[1].matchAll(/<button\b[^>]*>/gi)].map(([tag]) => tag);
+    const selectedMarkupButtons = options.includeAllNavigation
+      ? markupButtons
+      : markupButtons.filter((tag) => /\bdata-view\s*=\s*(["'])home\1/i.test(tag));
+    for (const tag of selectedMarkupButtons) {
+      const attribute = (name) => tag.match(new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'i'))?.[2] ?? null;
+      const view = attribute('data-view');
+      assert.ok(view, 'each primary navigation button declares its view');
+      const button = catalogSaveTestElement('button', focusState);
+      button.dataset.view = view;
+      for (const className of (attribute('class') || '').split(/\s+/).filter(Boolean)) button.classList.add(className);
+      const current = attribute('aria-current');
+      if (current !== null) button.setAttribute('aria-current', current);
+      button.textContent = tag.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      navButtons.push(button);
+      elements.set(`button.nav-link[data-view="${view}"]`, button);
+    }
   }
+  const homeNavButton = navButtons.find((button) => button.dataset.view === 'home') || null;
   const sortButtons = options.includeSortControls
       ? ['recent', 'title'].map((sort) => {
       const button = catalogSaveTestElement('button', focusState);
@@ -3476,8 +3550,8 @@ function loadCatalogSaveHarness(options = {}) {
     get activeElement() { return focusState.activeElement; },
     querySelector: getElement,
     querySelectorAll(selector) {
-      if (selector === '[data-view]') return [resumeButton, ...(homeNavButton ? [homeNavButton] : [])];
-      if (selector === '.nav-link') return homeNavButton ? [homeNavButton] : [];
+      if (selector === '[data-view]') return [resumeButton, ...navButtons];
+      if (selector === '.nav-link' || selector === '.primary-nav .nav-link') return navButtons;
       if (selector === '.filter-pill') return sortButtons;
       return [];
     },
@@ -3589,6 +3663,7 @@ function loadCatalogSaveHarness(options = {}) {
     document,
     elements,
     getElement,
+    navButtons,
     context,
     dispatchDocumentEvent(type, event = {}) {
       const dispatched = {
