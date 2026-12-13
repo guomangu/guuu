@@ -8,6 +8,8 @@ programs needed for video conversion and subtitle extraction.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import json
 import math
 import os
@@ -27,7 +29,7 @@ import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
 from pathlib import PurePosixPath
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 try:
     import fcntl
@@ -424,6 +426,43 @@ def validate_year(year: int | None) -> int | None:
 def _temp_path(destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     return destination.with_name(f".{destination.stem}.part-{uuid.uuid4().hex}{destination.suffix}")
+
+
+@contextlib.contextmanager
+def _music_stage_lock(album_dir: Path) -> Iterator[None]:
+    """Serialize complete music staging transactions for one canonical album directory."""
+    if fcntl is None:
+        raise IngestError("Music staging requires POSIX file locking; no files were staged.")
+    try:
+        canonical_album = album_dir.resolve(strict=False)
+    except OSError:
+        raise IngestError("Could not resolve the music album output directory.") from None
+    key = hashlib.sha256(os.fsencode(str(canonical_album))).hexdigest()
+    lock_path = Path(tempfile.gettempdir()) / f"guuu-music-stage-{os.getuid()}-{key}.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    lock_fd: int | None = None
+    try:
+        lock_fd = os.open(lock_path, flags, 0o600)
+        details = os.fstat(lock_fd)
+        if not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid() or details.st_nlink != 1:
+            raise IngestError("Refusing an unsafe music staging lock file.")
+        os.fchmod(lock_fd, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    except OSError:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        raise IngestError("Could not safely lock the music album for staging.") from None
+    except IngestError:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        raise
+    try:
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
 
 
 def finalize_no_clobber(temporary: Path, destination: Path) -> None:
@@ -1720,6 +1759,23 @@ def load_music_sidecar(metadata_path: Path) -> tuple[dict[str, Any], bytes]:
 
 
 def stage_command(args: argparse.Namespace) -> None:
+    if args.category != "music":
+        return _stage_command_unlocked(args)
+    source = Path(args.input).expanduser().resolve()
+    album = getattr(args, "album", None)
+    album_title = safe_name(album if album else (getattr(args, "title", None) or source.stem))
+    destination = ensure_destination(
+        Path(args.output_dir),
+        ["Musique", safe_name(getattr(args, "artist", None) or "Unknown Artist"), album_title],
+        safe_name(source.name),
+    )
+    # This lock is keyed before the album directory exists, so concurrent first
+    # tracks and later appends use the same inode and transaction boundary.
+    with _music_stage_lock(destination.parent):
+        return _stage_command_unlocked(args)
+
+
+def _stage_command_unlocked(args: argparse.Namespace) -> None:
     source = Path(args.input).expanduser().resolve()
     if not source.is_file():
         raise IngestError("Input must be an existing regular file.")
