@@ -54,15 +54,17 @@ a passé **93 tests**. La suite Phase 5 sûre, exécutée séparément avec
 `python3 -B -m unittest -v tests.phase5.test_phase5_ingestion_runner tests.phase5.test_public_media_config tests.phase5.test_peergos_secure_config tests.phase5.test_peergos_resource_preflight`, a passé **27 tests**. Ces périmètres se recouvrent via le module preflight et ne s’additionnent pas.
 
 La commande `--preflight` ci-dessus correspond à une exécution réelle unique
-des mesures passives; elle ne lance pas Podman, le runtime Peergos ni une sonde
-de port. Son code 0 atteste uniquement l’admissibilité selon le profil évalué
-pendant cette invocation.
+des mesures passives. Le CLI a lu en interne la configuration sélectionnée et
+les mesures hôte de `/proc` et du cgroup, en lecture seule. Aucun contenu de
+configuration ni secret n’a été affiché et aucun fichier n’a été modifié. La
+commande n’a lancé ni Podman, ni runtime, ni systemd, ni sonde de port, ni
+opération réseau. Son code 0 atteste uniquement l’admissibilité selon le profil
+évalué pendant cette invocation.
 
-Ce cycle est limité au CLI et à ses tests synthétiques. Aucun Podman, runtime,
-systemd, cgroup réel, réseau, S3, grant, média ou appareil n’a été utilisé; aucun
-`.env`, fichier de configuration local ou secret n’a été lu ou affiché. La
-revue BrowserOS n’est pas applicable à ce cycle CLI. Les tests ne valident pas
-un démarrage Peergos, l’application des limites par Podman ni la disponibilité
+Les autres validations de ce cycle sont des tests synthétiques. Aucun accès S3,
+grant, média ou appareil n’a eu lieu. La revue BrowserOS n’est pas applicable à
+ce cycle CLI. Les tests et l’évaluation `READY` ne valident pas un démarrage
+Peergos, l’application des limites par Podman ni la disponibilité du runtime ou
 de l’hôte.
 
 ## Sources primaires déjà référencées dans le dépôt
