@@ -2682,6 +2682,17 @@ test('Media Center paginates category and search grids and keeps only the latest
   assert.equal(new Set(searchTitles).size, 147, 'search pagination exposes all matching catalogue titles once');
   assert.deepEqual(new Set(searchTitles), new Set(items.map((item) => item.title)));
 
+  searchInput.value = 'Cycle 56';
+  await searchInput.dispatch('input');
+  await searchNext.dispatch('click');
+  assert.equal(searchStatus.textContent, '49–96 sur 147 · Page 2 sur 4');
+  harness.hooks.openLibrary('movie');
+  await libraryNext.dispatch('click');
+  assert.equal(libraryStatus.textContent, '49–49 sur 49 · Page 2 sur 2');
+  harness.hooks.openLibrary('series');
+  assert.equal(libraryStatus.textContent, '1–48 sur 49 · Page 1 sur 2', 'changing category resets only the library page');
+  assert.equal(searchStatus.textContent, '49–96 sur 147 · Page 2 sur 4', 'library navigation does not change the active search page');
+
   searchInput.value = 'Cycle 56 Musique';
   await searchInput.dispatch('input');
   assert.equal(searchGrid.children.length, 48, 'changing the query replaces the prior page with the first page of new matches');
