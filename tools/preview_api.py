@@ -425,6 +425,9 @@ class PreviewState:
 class PreviewAPIHandler(BaseHTTPRequestHandler):
     server_version = "GuuuPreviewAPI/1"
     sys_version = ""
+    _HEALTH_PATH = "/__health"
+    _HEALTH_BODY = b"ok\n"
+    _HEALTH_METHODS = frozenset({"GET", "HEAD"})
 
     @property
     def preview_state(self) -> PreviewState:
@@ -451,6 +454,47 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
         if method in {"GET", "HEAD"}:
             return not origin or origin == self.allowed_origin
         return origin == self.allowed_origin
+
+    def _send_health(self, status: int, body: bytes, *, head: bool = False, allow: str | None = None) -> None:
+        """Send a fixed, non-CORS health response without server/version headers."""
+        # send_response() adds Server and Date headers. Use send_response_only()
+        # so this endpoint exposes no implementation, version, or time details.
+        self.send_response_only(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if allow is not None:
+            self.send_header("Allow", allow)
+        self.end_headers()
+        if not head and body:
+            self.wfile.write(body)
+
+    def _handle_health(self, method: str) -> bool:
+        """Handle only the exact root health path before API/CORS routing."""
+        if self.path != self._HEALTH_PATH:
+            return False
+        if method not in self._HEALTH_METHODS:
+            self._send_health(
+                405,
+                b"method not allowed\n",
+                head=method == "HEAD",
+                allow="GET, HEAD",
+            )
+            return True
+        self._send_health(200, self._HEALTH_BODY, head=method == "HEAD")
+        return True
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """Keep unknown health-route methods on the same fixed, private response."""
+        if code == 501 and self.path == self._HEALTH_PATH:
+            self._send_health(
+                405,
+                b"method not allowed\n",
+                head=self.command == "HEAD",
+                allow="GET, HEAD",
+            )
+            return
+        super().send_error(code, message, explain)
 
     def _send(self, status: int, body: bytes = b"", content_type: str = "application/json; charset=utf-8", *, head: bool = False, extra: dict[str, str] | None = None) -> None:
         self.send_response(status)
@@ -842,15 +886,23 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
         self._error(404, "API route not found")
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if self._handle_health("GET"):
+            return
         self._route("GET")
 
     def do_PUT(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if self._handle_health("PUT"):
+            return
         self._route("PUT")
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if self._handle_health("POST"):
+            return
         self._route("POST")
 
     def do_OPTIONS(self) -> None:  # noqa: N802 - required for strict CORS preflight
+        if self._handle_health("OPTIONS"):
+            return
         if not self._origin_allowed() or self.headers.get("Origin") != self.allowed_origin:
             self._error(403, "origin is not allowed")
             return
@@ -951,12 +1003,18 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
         self._error(405, "method is not allowed for this preview route", extra={"Allow": allowed})
 
     def do_DELETE(self) -> None:  # noqa: N802
+        if self._handle_health("DELETE"):
+            return
         self._unsupported_method()
 
     def do_PATCH(self) -> None:  # noqa: N802
+        if self._handle_health("PATCH"):
+            return
         self._route("PATCH")
 
     def do_HEAD(self) -> None:  # noqa: N802
+        if self._handle_health("HEAD"):
+            return
         self._unsupported_method()
 
 
