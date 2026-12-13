@@ -1452,3 +1452,18 @@ Escape et `detail-back` partagent le retour aux vues Home/Bibliothèque, tandis
 qu’Escape dans les autres vues n’émet aucun write et ne change pas la navigation.
 Le score est **I=6, A=10, E=2, S=(I×A)/E=30**. Aucun code, style ou dépendance
 Jellyfin n’est repris. La comparaison reste conceptuelle.
+
+## Cycle 63 — Placer le focus après la navigation Détails
+
+| Source | Licence / portée de la comparaison | Principe comparé |
+|---|---|---|
+| Cycle 62 — Retour clavier des détails | Travail interne : Escape et le bouton Retour partagent le même retour à la vue source. | Compléter le changement de vue par un placement de focus cohérent dans le contenu affiché. |
+| [WAI-ARIA APG — navigation SPA](https://www.w3.org/TR/2021/NOTE-wai-aria-practices-1.2-20211129/examples/treeview/treeview-navigation.html) | Recommandation d’accessibilité W3C; référence conceptuelle seulement. Aucun extrait ni exemple de code repris. | Focaliser le début du nouveau contenu, idéalement son titre, lorsque l’utilisateur doit ensuite interagir avec lui. |
+| [WAI Rich Applications](https://2021-11nov-06--wai-website.netlify.app/curricula/developer-modules/rich-applications/) | Guidance pédagogique WAI; référence conceptuelle seulement. Aucun code repris. | Placer le focus de façon appropriée lors d’un changement d’écran dans une SPA. |
+
+Approche proposée : focaliser `#detail-title` à l’ouverture, puis le titre
+Bibliothèque, le champ de recherche ou le titre visible de l’Accueil au retour
+selon le contexte source. Les cibles de titres restent exclues de l’ordre Tab;
+leur focus est visuellement repérable. Catégorie, page et requête restent
+inchangées. Aucun code ni dépendance externe n’est retenu. Score : **I=7,
+A=10, E=3, S=(I×A)/E≈23,3**. Tests et revue BrowserOS en attente d’intégration.
