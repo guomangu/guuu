@@ -313,6 +313,13 @@
         lastModified: item.lastModified,
         status: item.status,
         offset: item.offset,
+        requiresRemoteVerification: item.status !== "done" && (
+          Boolean(item.lastAttempt && (
+            item.lastAttempt.end === item.lastAttempt.start
+            || item.resumeVerifiedOffset !== item.lastAttempt.end
+          ))
+          || (item.offset > 0 && item.resumeVerifiedOffset !== item.offset)
+        ),
         progress: item.size === 0 ? (item.status === "done" ? 1 : 0) : Math.min(1, item.offset / item.size),
         error: item.error,
       };
@@ -675,8 +682,9 @@
 
         item.file = candidate.file;
         item.startedInSession = item.offset > 0 || Boolean(item.lastAttempt);
-        item.status = item.offset > 0 ? "needs-review" : "queued";
-        item.error = item.offset > 0
+        const requiresRemoteVerification = item.offset > 0 || Boolean(item.lastAttempt);
+        item.status = requiresRemoteVerification ? "needs-review" : "queued";
+        item.error = requiresRemoteVerification
           ? "Source réattachée. Vérifiez le dernier bloc distant avant de reprendre."
           : "";
         result.matched += 1;
@@ -733,24 +741,44 @@
     async function listRemoteFolder(grant, relativePath) {
       const key = relativePath || "";
       if (folderCache.has(key)) return folderCache.get(key);
-      let listing;
-      try {
-        listing = await client.listUploadFolder(grant, key);
-      } catch (error) {
-        if (!(error && error.status === 404) || !key) throw error;
-        try {
-          if (!folderCache.has("")) folderCache.set("", await client.listUploadFolder(grant, ""));
-        } catch (rootError) {
-          throw new Error("Le dossier Peergos est inaccessible ou le grant a expiré. Choisissez à nouveau un dossier inscriptible.");
+      const normalizeListing = (listing) => {
+        if (!listing || !Array.isArray(listing.files) || !Array.isArray(listing.subFolders)) {
+          throw new Error("Peergos n’a pas renvoyé un listing de dossier vérifiable.");
         }
-        listing = { files: [], subFolders: [] };
-      }
-      const result = {
-        files: new Set(Array.isArray(listing.files) ? listing.files : []),
-        subFolders: new Set(Array.isArray(listing.subFolders) ? listing.subFolders : []),
+        return { files: new Set(listing.files), subFolders: new Set(listing.subFolders) };
       };
-      folderCache.set(key, result);
-      return result;
+      if (!key) {
+        const result = normalizeListing(await client.listUploadFolder(grant, ""));
+        folderCache.set("", result);
+        return result;
+      }
+
+      const segments = key.split("/");
+      let parentPath = "";
+      let parentListing = await listRemoteFolder(grant, "");
+      for (const segment of segments) {
+        if (parentListing.files.has(segment)) {
+          throw new Error("Un fichier occupe un segment du chemin de destination. Aucun nouvel envoi ne sera démarré.");
+        }
+        if (!parentListing.subFolders.has(segment)) {
+          const absent = { files: new Set(), subFolders: new Set() };
+          folderCache.set(key, absent);
+          return absent;
+        }
+
+        const childPath = parentPath ? parentPath + "/" + segment : segment;
+        let childResponse;
+        try {
+          childResponse = await client.listUploadFolder(grant, childPath);
+        } catch (error) {
+          throw new Error("Un dossier Peergos annoncé ne peut pas être vérifié. Aucun nouvel envoi ne sera démarré.");
+        }
+        parentListing = normalizeListing(childResponse);
+        folderCache.set(childPath, parentListing);
+        parentPath = childPath;
+      }
+
+      return parentListing;
     }
 
     async function remoteFileExists(grant, relativePath) {
@@ -760,6 +788,14 @@
       const parent = segments.join("/");
       const listing = await listRemoteFolder(grant, parent);
       return listing.files.has(name) || listing.subFolders.has(name);
+    }
+
+    function invalidateRemoteFileListing(relativePath) {
+      const segments = relativePath.split("/");
+      segments.pop();
+      for (let index = 0; index <= segments.length; index += 1) {
+        folderCache.delete(segments.slice(0, index).join("/"));
+      }
     }
 
     async function paceAfterUploadStep(activeDurationMs) {
@@ -916,6 +952,12 @@
       if (!item.file || typeof item.file.slice !== "function") {
         item.status = "needs-review";
         item.error = "Sélectionnez à nouveau la source exacte avant tout envoi.";
+        emit();
+        return false;
+      }
+      if (item.offset === 0 && item.lastAttempt) {
+        item.status = "needs-review";
+        item.error = "Une tentative précédente reste incertaine. Vérifiez son état dans Peergos avant tout nouvel envoi.";
         emit();
         return false;
       }
@@ -1257,12 +1299,14 @@
                 return true;
               }
             } else if (result.state === "missing" && item.lastAttempt.start === 0) {
+              invalidateRemoteFileListing(item.relativePath);
               item.offset = 0;
               item.lastAttempt = null;
               item.startedInSession = false;
               item.resumeVerifiedOffset = 0;
             } else if (result.state === "unwritten" && result.remoteSize === item.lastAttempt.start) {
               if (item.lastAttempt.start === 0) {
+                invalidateRemoteFileListing(item.relativePath);
                 const exists = await remoteFileExists(currentGrant, item.relativePath);
                 if (exists) {
                   item.status = "duplicate";
@@ -1285,6 +1329,7 @@
                 item.resumeVerifiedOffset = item.lastAttempt.start;
               }
               item.offset = item.lastAttempt.start;
+              if (item.offset === 0) item.lastAttempt = null;
             } else if (result.state === "committed" && result.offset === item.lastAttempt.end) {
               item.offset = result.offset;
               item.resumeVerifiedOffset = result.offset;
