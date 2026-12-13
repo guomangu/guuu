@@ -991,15 +991,17 @@
     }
   }
 
-  function persistUploadSessionCheckpoint(_reason, manifest) {
+  function persistUploadSessionCheckpoint(_reason, manifest, options) {
     if (state.uploadRecoveryBlocked) return false;
+    const itemOnly = Boolean(options && options.itemOnly === true);
     const previousWarning = state.uploadPersistenceWarning;
     const previousSaved = state.uploadSessionSaved;
     const store = state.uploadSessionStore;
-    if (!store || typeof store.save !== 'function') {
+    const saveMethod = itemOnly ? store && store.saveItem : store && store.save;
+    if (typeof saveMethod !== 'function') {
       state.uploadPersistenceWarning = 'La file continue dans cette page, mais le stockage de reprise est indisponible : un rechargement ne pourra pas être repris de façon garantie.';
-      state.uploadSessionSaved = false;
-      if (previousWarning !== state.uploadPersistenceWarning || previousSaved) renderUploadRecoveryStatus();
+      if (!itemOnly) state.uploadSessionSaved = false;
+      if (previousWarning !== state.uploadPersistenceWarning || (!itemOnly && previousSaved)) renderUploadRecoveryStatus();
       return false;
     }
     let result;
@@ -1008,20 +1010,27 @@
       checkpointManifest = manifest || (state.uploadQueue && typeof state.uploadQueue.getSessionManifest === 'function'
         ? state.uploadQueue.getSessionManifest(state.uploadDestinationFingerprint)
         : null);
-      if (!state.uploadRecoveryLoaded && checkpointManifest && Array.isArray(checkpointManifest.items) && checkpointManifest.items.length === 0) {
+      if (!itemOnly && !state.uploadRecoveryLoaded && checkpointManifest && Array.isArray(checkpointManifest.items) && checkpointManifest.items.length === 0) {
         state.uploadPersistenceWarning = '';
         if (previousWarning) renderUploadRecoveryStatus();
         return true;
       }
-      result = store.save(checkpointManifest);
+      result = saveMethod.call(store, checkpointManifest);
     } catch (error) {
       result = { ok: false, reason: 'Le stockage de reprise a refusé la file.' };
     }
     if (!result || result.ok !== true) {
       state.uploadPersistenceWarning = 'La file continue dans cette page, mais sa sauvegarde de reprise a échoué. Un rechargement ne pourra pas être repris de façon garantie.';
-      state.uploadSessionSaved = false;
-      if (previousWarning !== state.uploadPersistenceWarning || previousSaved) renderUploadRecoveryStatus();
+      if (!itemOnly) state.uploadSessionSaved = false;
+      if (previousWarning !== state.uploadPersistenceWarning || (!itemOnly && previousSaved)) renderUploadRecoveryStatus();
       return false;
+    }
+    if (itemOnly) {
+      if (state.uploadSessionSaved && previousWarning) {
+        state.uploadPersistenceWarning = '';
+        renderUploadRecoveryStatus();
+      }
+      return true;
     }
     state.uploadPersistenceWarning = '';
     state.uploadSessionSaved = Boolean(checkpointManifest && Array.isArray(checkpointManifest.items) && checkpointManifest.items.length);
