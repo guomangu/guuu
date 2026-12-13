@@ -1731,3 +1731,42 @@ utiliser le réseau. Les tests mock du lanceur couvrent commande, ordre,
 
 Voir [`QA_VALIDATION_RUNNER.md`](QA_VALIDATION_RUNNER.md) pour les commandes,
 les modules inclus/exclus, les limites et les résultats exécutés sur `main`.
+
+## Cycle 73 — découverte passive de services TV UHD
+
+### Audit et comparaison
+
+L’objectif du cycle est d’identifier uniquement les protocoles annoncés par les
+deux récepteurs UHD, afin de comparer des capacités possibles sans les
+associer ni leur transmettre de contenu. La découverte reste limitée à des
+requêtes DNS-SD mDNS ciblées sur le lien local.
+
+| Source | Comparaison documentaire | Idée retenue / limite |
+|---|---|---|
+| [RFC 6762 — Multicast DNS](https://www.rfc-editor.org/rfc/rfc6762/) | mDNS effectue des recherches DNS sur le lien local sans serveur DNS unicast classique. | Utiliser exclusivement le multicast DNS-SD ciblé par type de service, avec une fenêtre courte; ne pas parcourir CIDR, adresses, ports ou autres liens. |
+| [Google Cast — Discovery Troubleshooting](https://developers.google.com/cast/docs/discovery) | La documentation nomme `_googlecast._tcp.local` et décrit l’enregistrement de service comme pouvant inclure le modèle du récepteur. | Ne conserver que le service et un champ modèle explicitement identifié; une annonce n’atteste pas une connexion ou lecture possible. |
+| [Samsung Smart View SDK](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/introduction.html) et [FAQ Samsung](https://developer.samsung.com/smarttv/develop/faq/extension-libraries.html) | Le SDK sépare découverte, lancement et communication. Une voie documentée de découverte peut vérifier séquentiellement les hôtes 1–255 d’une interface. | Le SDK et cette voie sont exclus; la sonde ne fait pas de scan unicast. Un service AirPlay/Cast annoncé peut suggérer une compatibilité, sans la prouver. |
+
+Les sources sont des documents officiels consultés pour borner la méthode; aucun
+SDK, code ou dépendance n’est ajouté. Les enregistrements TXT et annonces du
+réseau restent des données non fiables; aucun nom privé, hostname, adresse,
+MAC ou numéro de série n’est conservé.
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Découverte passive, multicast et strictement bornée des protocoles récepteurs annoncés | 8 | 10 | 2 | 40 | Retenue; mesure des annonces seulement, sans associer ni essayer une lecture. |
+
+La permission utilisateur couvre uniquement, pour ce jalon, la découverte
+passive en lecture seule des deux téléviseurs UHD. L’association, la session,
+les commandes, le lancement d’application, les requêtes de média et le cast
+restent interdits. La sonde a émis trois requêtes PTR DNS-SD `QM`
+multicast `224.0.0.251:5353`, une par type de service, avec TTL 255 et une
+fenêtre de 5 secondes par type. La socket était liée à l’interface physique
+unique identifiée; **0 réponse PTR a été reçue et aucun TXT n’a été résolu**.
+Aucun modèle ou service ne peut donc être attribué, et l’absence de réponse ne
+prouve pas l’absence d’appareil ou de capacité. Aucune association ni
+transmission n’a eu lieu. Le détail et les limites sont consignés dans
+[`QA_CAST_DISCOVERY.md`](QA_CAST_DISCOVERY.md); aucune découverte n’est
+généralisée à un scan réseau.
