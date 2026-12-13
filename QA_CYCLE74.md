@@ -56,4 +56,3 @@ lue ou écrite.
 
 - [Oracle Java 25 — Troubleshoot Memory Leaks](https://docs.oracle.com/en/java/javase/25/troubleshoot/troubleshooting-memory-leaks.html) : les options `-Xms` et `-Xmx` bornent la taille initiale et maximale du heap Java; Metaspace et mémoire native ont des contraintes distinctes, et une erreur mémoire peut venir de l’une ou de l’autre.
 - [Linux kernel 7.1 — cgroup v2](https://docs.kernel.org/7.1/admin-guide/cgroup-v2.html) : dépasser `memory.high` provoque throttling/reclaim sans OOM immédiat garanti; `memory.max` est un hard cap qui peut appeler l’OOM killer; `memory.swap.max` borne le swap du cgroup concerné.
-
