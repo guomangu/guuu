@@ -9,6 +9,14 @@
     grants: [],
     items: [],
     progress: { items: {} },
+    progressReady: false,
+    progressSaveBlocked: false,
+    progressPendingSnapshot: null,
+    progressSavePump: null,
+    progressPendingLocal: new Map(),
+    progressLoadPromise: null,
+    progressReadError: '',
+    progressWriteError: '',
     activeView: 'home',
     activeCategory: 'movie',
     selected: null,
@@ -731,6 +739,185 @@
     else if (result.invalidStored) state.fuseStorageNotice = 'Le chemin local enregistré était invalide et n’a pas été chargé.';
   }
 
+  function updateProgressWarning() {
+    const banner = $('#progress-state-warning');
+    if (!banner) return;
+    const message = $('#progress-state-message');
+    const retry = $('#retry-progress-state');
+    const visible = !state.progressReady || state.progressSaveBlocked;
+    banner.hidden = !visible;
+    if (!visible) return;
+    if (state.progressSaveBlocked) {
+      if (message) message.textContent = 'La progression n’a pas pu être sauvegardée. La lecture reste disponible et les changements locaux sont conservés en mémoire. Réessayez pour envoyer la dernière version.';
+      if (retry) retry.textContent = 'Réessayer la sauvegarde';
+    } else {
+      if (message) message.textContent = 'La progression n’a pas pu être lue. La lecture reste disponible, mais aucune sauvegarde ne sera envoyée avant une nouvelle lecture réussie.';
+      if (retry) retry.textContent = 'Réessayer la lecture';
+    }
+  }
+
+  function isProgressStore(value) {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value)
+      && value.items && typeof value.items === 'object' && !Array.isArray(value.items));
+  }
+
+  function mergeLocalProgress(remoteProgress, localProgress) {
+    const remoteItems = remoteProgress.items || {};
+    const mergedItems = { ...remoteItems };
+    let localChangeWon = false;
+    for (const [key, local] of localProgress) {
+      const remote = remoteItems[key];
+      const hasRemoteRecord = Boolean(remote && typeof remote === 'object' && !Array.isArray(remote));
+      const remoteCompleted = hasRemoteRecord && remote.completed === true;
+      const localCompleted = local.completed === true;
+      const remotePosition = hasRemoteRecord && Number.isFinite(remote.positionSeconds) ? remote.positionSeconds : -1;
+      const localPosition = Number.isFinite(local.positionSeconds) ? local.positionSeconds : -1;
+      const localUpdatedAt = Number.isFinite(local.updatedAt) ? local.updatedAt : -1;
+      const remoteUpdatedAt = hasRemoteRecord && Number.isFinite(remote.updatedAt) ? remote.updatedAt : -1;
+      const localWins = !hasRemoteRecord
+        || (localCompleted !== remoteCompleted ? localCompleted
+          : localPosition > remotePosition || (localPosition === remotePosition && localUpdatedAt > remoteUpdatedAt));
+      if (localWins) {
+        mergedItems[key] = local;
+        localChangeWon = true;
+      }
+    }
+    return {
+      progress: { ...remoteProgress, items: mergedItems },
+      localChangeWon
+    };
+  }
+
+  function reconcileActivePlayerProgress() {
+    if (!state.activeMedia) return;
+    const key = mediaPath(state.activeMedia);
+    const saved = key && state.progress.items && state.progress.items[key];
+    if (!saved || saved.completed || !Number.isFinite(saved.positionSeconds)) return;
+    const player = $('#video-player').hidden ? $('#audio-player') : $('#video-player');
+    if (!player || !Number.isFinite(player.duration) || saved.positionSeconds >= player.duration - 5) return;
+    if (!Number.isFinite(player.currentTime) || saved.positionSeconds > player.currentTime) {
+      player.currentTime = saved.positionSeconds;
+    }
+  }
+
+  async function loadProgress() {
+    if (state.progressLoadPromise) return state.progressLoadPromise;
+    if (!state.client || typeof state.client.readData !== 'function') {
+      state.progressReadError = 'Progress storage is unavailable.';
+      state.progressReady = false;
+      updateProgressWarning();
+      return false;
+    }
+
+    const request = (async () => {
+      try {
+        const value = await state.client.readData('watch-progress.json');
+        if (value !== null && !isProgressStore(value)) throw new Error('Invalid playback progress format');
+        const remoteProgress = value === null ? { items: {} } : value;
+        const localEntries = new Map(state.progressPendingLocal);
+        const merged = mergeLocalProgress(remoteProgress, localEntries);
+        state.progress = merged.progress;
+        state.progressPendingLocal.clear();
+        state.progressReady = true;
+        state.progressSaveBlocked = false;
+        state.progressReadError = '';
+        state.progressWriteError = '';
+        updateProgressWarning();
+        if (state.items.length) renderHome();
+        if (localEntries.size) {
+          reconcileActivePlayerProgress();
+          if (!state.items.length) renderHome();
+          if (merged.localChangeWon) await queueProgressSave();
+        }
+        return true;
+      } catch (error) {
+        console.warn('Impossible de charger la progression', error);
+        state.progressReadError = 'Progress could not be loaded.';
+        state.progressReady = false;
+        updateProgressWarning();
+        return false;
+      }
+    })();
+    state.progressLoadPromise = request;
+    try {
+      return await request;
+    } finally {
+      if (state.progressLoadPromise === request) state.progressLoadPromise = null;
+    }
+  }
+
+  function queueProgressSave() {
+    if (!state.progressReady || !state.client || typeof state.client.writeData !== 'function') return Promise.resolve(false);
+    state.progressPendingSnapshot = JSON.stringify(state.progress);
+    if (state.progressSaveBlocked) return Promise.resolve(false);
+    if (state.progressSavePump) return state.progressSavePump;
+
+    let pump;
+    pump = (async () => {
+      while (state.progressPendingSnapshot && state.progressReady && !state.progressSaveBlocked) {
+        const snapshot = state.progressPendingSnapshot;
+        state.progressPendingSnapshot = null;
+        try {
+          await state.client.writeData('watch-progress.json', JSON.parse(snapshot));
+        } catch (error) {
+          if (!state.progressPendingSnapshot) state.progressPendingSnapshot = snapshot;
+          state.progressSaveBlocked = true;
+          state.progressWriteError = 'Progress could not be saved.';
+          console.warn('Impossible de sauvegarder la progression', error);
+          updateProgressWarning();
+          return false;
+        }
+      }
+      if (!state.progressPendingSnapshot && !state.progressSaveBlocked) {
+        state.progressWriteError = '';
+        updateProgressWarning();
+      }
+      return !state.progressSaveBlocked;
+    })().finally(() => {
+      if (state.progressSavePump === pump) state.progressSavePump = null;
+      if (state.progressPendingSnapshot && state.progressReady && !state.progressSaveBlocked) void queueProgressSave();
+    });
+    state.progressSavePump = pump;
+    return pump;
+  }
+
+  function persistProgress(item, player, completed = false) {
+    if (!item || !player || !state.client || typeof state.client.writeData !== 'function') return Promise.resolve(false);
+    const key = mediaPath(item);
+    if (!key || !Number.isFinite(player.currentTime)) return Promise.resolve(false);
+    const entry = {
+      positionSeconds: completed ? 0 : Math.floor(player.currentTime),
+      durationSeconds: Number.isFinite(player.duration) ? Math.floor(player.duration) : 0,
+      updatedAt: Date.now(),
+      completed: Boolean(completed)
+    };
+    const previous = state.progress.items || {};
+    state.progress = { ...state.progress, items: { ...previous, [key]: entry } };
+    if (!state.progressReady) {
+      state.progressPendingLocal.set(key, entry);
+      return Promise.resolve(false);
+    }
+    return queueProgressSave();
+  }
+
+  async function retryProgressState() {
+    if (!state.progressReady) {
+      if (state.activeMedia) {
+        const player = $('#video-player').hidden ? $('#audio-player') : $('#video-player');
+        const key = mediaPath(state.activeMedia);
+        const pending = key && state.progressPendingLocal.get(key);
+        const completed = Boolean(player.ended || (pending && pending.completed && player.ended !== false));
+        persistProgress(state.activeMedia, player, completed);
+      }
+      return loadProgress();
+    }
+    if (!state.progressSaveBlocked) return true;
+    state.progressSaveBlocked = false;
+    state.progressWriteError = '';
+    updateProgressWarning();
+    return queueProgressSave();
+  }
+
   function openPlayer(item) {
     if (!item) return;
     const path = mediaPath(item);
@@ -772,7 +959,7 @@
     player.onloadedmetadata = () => {
       const key = mediaPath(item);
       const saved = state.progress.items && state.progress.items[key];
-      if (saved && saved.positionSeconds > 0 && saved.durationSeconds && saved.positionSeconds < saved.durationSeconds - 5) player.currentTime = saved.positionSeconds;
+      if (state.progressReady && saved && saved.positionSeconds > 0 && saved.durationSeconds && saved.positionSeconds < saved.durationSeconds - 5) player.currentTime = saved.positionSeconds;
       $('#player-message').hidden = true;
       hideCodecFallback();
       try {
@@ -806,33 +993,6 @@
     state.progressTimer = window.setInterval(() => persistProgress(item, player), 15000);
     setView('player');
     player.src = url;
-  }
-
-  async function persistProgress(item, player, completed = false) {
-    if (!item || !player || !state.client || typeof state.client.writeData !== 'function') return;
-    const key = mediaPath(item);
-    if (!key || !Number.isFinite(player.currentTime)) return;
-    const previous = state.progress.items || {};
-    state.progress = { ...state.progress, items: { ...previous, [key]: {
-      positionSeconds: completed ? 0 : Math.floor(player.currentTime),
-      durationSeconds: Number.isFinite(player.duration) ? Math.floor(player.duration) : 0,
-      updatedAt: Date.now(),
-      completed: Boolean(completed)
-    } } };
-    try {
-      await state.client.writeData('watch-progress.json', state.progress);
-    } catch (error) {
-      console.warn('Impossible de sauvegarder la progression', error);
-    }
-  }
-
-  async function loadProgress() {
-    try {
-      const value = await state.client.readData('watch-progress.json');
-      if (value && typeof value === 'object') state.progress = value.items ? value : { items: value };
-    } catch (error) {
-      state.progress = { items: {} };
-    }
   }
 
   async function loadCatalogCache() {
@@ -899,7 +1059,7 @@
       const result = await window.MediaScanner.scan(state.client, grants);
       state.items = Array.isArray(result) ? result : Array.isArray(result?.items) ? result.items : [];
       await state.client.writeData('catalog.json', { items: state.items, grantIds: grants.map((grant) => grant.grantId), scannedAt: Date.now() }).catch(() => {});
-      await loadProgress();
+      if (!state.progressReady) await loadProgress();
       renderHome();
       renderLibrary();
       hideStatus();
@@ -1579,6 +1739,16 @@
     }));
     $$('[data-view]').filter((button) => !button.classList.contains('nav-link')).forEach((button) => button.addEventListener('click', () => openLibrary(button.dataset.view)));
     $('#scan-button').addEventListener('click', scanLibrary);
+    $('#retry-progress-state').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await retryProgressState();
+      } finally {
+        button.disabled = false;
+        updateProgressWarning();
+      }
+    });
     $('#grant-button').addEventListener('click', chooseFolder);
     $('#choose-upload-target').addEventListener('click', chooseUploadDestination);
     $('#upload-folder-input').addEventListener('change', handleUploadFolderSelection);
