@@ -836,29 +836,42 @@ def _systemd_media_command(
     return command, unit
 
 
-def _stop_systemd_scope(unit: str) -> None:
-    """Kill every process in a timed-out scope and confirm it is inactive."""
+def _stop_systemd_scope(unit: str) -> bool:
+    """Stop and confirm a scope, returning whether Ctrl-C arrived during cleanup."""
     systemctl = shutil.which("systemctl")
     if not systemctl:
         raise IngestError("systemctl a disparu pendant l’arrêt de la tâche FFmpeg; le scope n’a pas pu être vérifié.")
+    interrupted = False
     for action in (
         [systemctl, "--user", "kill", "--kill-whom=all", "--signal=KILL", unit],
         [systemctl, "--user", "stop", unit],
     ):
+        while True:
+            try:
+                subprocess.run(action, check=False, capture_output=True, text=True, timeout=5, shell=False)
+                break
+            except KeyboardInterrupt:
+                # The stop operation is idempotent; retry it before checking
+                # the unit so Ctrl-C cannot skip termination confirmation.
+                interrupted = True
+            except (OSError, subprocess.SubprocessError):
+                break
+    while True:
         try:
-            subprocess.run(action, check=False, capture_output=True, text=True, timeout=5, shell=False)
+            state = subprocess.run([systemctl, "--user", "is-active", unit],
+                                   check=False, capture_output=True, text=True, timeout=5, shell=False)
+            break
+        except KeyboardInterrupt:
+            # Keep checking until systemd confirms the child scope is inactive.
+            interrupted = True
         except (OSError, subprocess.SubprocessError):
-            pass
-    try:
-        state = subprocess.run([systemctl, "--user", "is-active", unit],
-                               check=False, capture_output=True, text=True, timeout=5, shell=False)
-    except (OSError, subprocess.SubprocessError):
-        raise IngestError("Impossible de confirmer l’arrêt du scope FFmpeg; le verrou média reste nécessaire.") from None
+            raise IngestError("Impossible de confirmer l’arrêt du scope FFmpeg; le verrou média reste nécessaire.") from None
     state_name = state.stdout.strip()
     if state_name in {"active", "activating", "deactivating", "reloading"}:
         raise IngestError("Le scope FFmpeg est encore actif après son arrêt; aucune autre tâche média ne doit démarrer.")
     if state_name not in {"inactive", "failed"}:
         raise IngestError("Impossible de confirmer que le scope FFmpeg est arrêté.")
+    return interrupted
 
 
 def _confirm_systemd_scope_inactive(unit: str) -> None:
@@ -876,6 +889,29 @@ def _confirm_systemd_scope_inactive(unit: str) -> None:
         raise IngestError("Le scope FFmpeg contenait encore un processus après la fin du lanceur; il a été arrêté.")
     if state_name not in {"inactive", "failed"}:
         raise IngestError("Impossible de confirmer que le scope FFmpeg est arrêté.")
+
+
+def _reap_stopped_process(process: Any) -> bool:
+    """Reap the systemd-run launcher with bounded waits after scope shutdown."""
+    interrupted = False
+    killed = False
+    while True:
+        try:
+            process.wait(timeout=5)
+            return interrupted
+        except KeyboardInterrupt:
+            # Keep the flock until the launcher is reaped, then propagate Ctrl-C.
+            interrupted = True
+        except subprocess.TimeoutExpired:
+            if killed:
+                raise IngestError("Impossible de confirmer la fin du lanceur systemd-run après son arrêt.") from None
+            try:
+                process.kill()
+            except OSError:
+                pass
+            killed = True
+        except OSError:
+            raise IngestError("Impossible de confirmer la fin du lanceur systemd-run.") from None
 
 
 def _systemd_scope_result(unit: str) -> str:
@@ -924,6 +960,9 @@ def run_program(argv: list[str], *, timeout: int | None = PROCESS_TIMEOUT,
     headroom_checker()
     lock_fd = _media_process_lock()
     scope_confirmed_stopped = False
+    process: Any | None = None
+    process_terminated = False
+    interrupted_during_stop = False
     unit: str | None = None
     try:
         try:
@@ -1008,6 +1047,7 @@ def run_program(argv: list[str], *, timeout: int | None = PROCESS_TIMEOUT,
                     HOST_MEMORY_CHECK_INTERVAL_SECONDS, remaining,
                 )
                 process.wait(timeout=wait_timeout)
+                process_terminated = True
                 break
             except subprocess.TimeoutExpired:
                 try:
@@ -1038,20 +1078,28 @@ def run_program(argv: list[str], *, timeout: int | None = PROCESS_TIMEOUT,
                         break
 
         if timed_out or host_memory_failure or adaptive_cpu_failure:
-            _stop_systemd_scope(unit)
+            interrupted_during_stop = _stop_systemd_scope(unit)
             scope_confirmed_stopped = True
             try:
                 process.wait(timeout=5)
+                process_terminated = True
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-                _stop_systemd_scope(unit)
+                process_terminated = True
+                scope_confirmed_stopped = False
+                interrupted_during_stop = _stop_systemd_scope(unit) or interrupted_during_stop
+                scope_confirmed_stopped = True
         else:
             _confirm_systemd_scope_inactive(unit)
             scope_confirmed_stopped = True
         stdout_thread.join()
         stderr_thread.join()
 
+        if interrupted_during_stop:
+            # Propagate Ctrl-C only after the scope is inactive and output
+            # readers have drained; the outer finally then releases the lock.
+            raise KeyboardInterrupt
         if host_memory_failure:
             raise IngestError("FFmpeg was stopped to preserve host memory: " + host_memory_failure)
         if adaptive_cpu_failure:
@@ -1059,10 +1107,14 @@ def run_program(argv: list[str], *, timeout: int | None = PROCESS_TIMEOUT,
         if timed_out:
             raise IngestError(f"{Path(argv[0]).name} timed out after {timeout} seconds and was stopped.")
         if output_limit_hit.is_set():
-            _stop_systemd_scope(unit)
+            interrupted_during_stop = _stop_systemd_scope(unit) or interrupted_during_stop
+            if interrupted_during_stop:
+                raise KeyboardInterrupt
             raise IngestError(f"{Path(argv[0]).name} exceeded the bounded diagnostic output; the child was stopped.")
         if reader_errors:
-            _stop_systemd_scope(unit)
+            interrupted_during_stop = _stop_systemd_scope(unit) or interrupted_during_stop
+            if interrupted_during_stop:
+                raise KeyboardInterrupt
             raise IngestError(f"Could not safely read the bounded output from {Path(argv[0]).name}.")
 
         stdout_text = bytes(stdout_data).decode("utf-8", errors="replace")
@@ -1084,11 +1136,18 @@ def run_program(argv: list[str], *, timeout: int | None = PROCESS_TIMEOUT,
             scope_confirmed_stopped = True
         if unit is not None and not scope_confirmed_stopped:
             try:
-                _stop_systemd_scope(unit)
+                interrupted_during_stop = _stop_systemd_scope(unit) or interrupted_during_stop
                 scope_confirmed_stopped = True
             except IngestError:
                 # Keep the global lock open in this process if the scope might
                 # still contain a child; do not admit another FFmpeg job.
+                _RETAINED_MEDIA_LOCK_FDS.append(lock_fd)
+                raise
+        if scope_confirmed_stopped and process is not None and not process_terminated:
+            try:
+                interrupted_during_stop = _reap_stopped_process(process) or interrupted_during_stop
+                process_terminated = True
+            except IngestError:
                 _RETAINED_MEDIA_LOCK_FDS.append(lock_fd)
                 raise
         if scope_confirmed_stopped:
@@ -1096,6 +1155,8 @@ def run_program(argv: list[str], *, timeout: int | None = PROCESS_TIMEOUT,
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
             finally:
                 os.close(lock_fd)
+        if interrupted_during_stop:
+            raise KeyboardInterrupt
 
 
 def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT,
