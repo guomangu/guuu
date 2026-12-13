@@ -1020,37 +1020,174 @@ class HostMemoryGateTests(unittest.TestCase):
                 systemd_run_process.assert_not_called()
 
     def test_runtime_headroom_drop_kills_and_confirms_scope_inactive(self):
-        require_systemd_user_manager(self)
         cap = 256 * 1024**2
         reserve = 512 * 1024**2
         headroom = cap + reserve
-        units = []
-        make_command = ingest_media._systemd_media_command
+        events = []
 
-        def capture_unit(*args, **kwargs):
-            command, unit = make_command(*args, **kwargs)
-            units.append(unit)
-            return command, unit
+        class FakePipe:
+            def read(self, _limit):
+                return b""
+
+            def close(self):
+                return None
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = FakePipe()
+                self.stderr = FakePipe()
+                self.returncode = None
+                self.wait_count = 0
+                self.terminated = False
+                self.reaped = False
+
+            def wait(self, timeout=None):
+                self.wait_count += 1
+                events.append(("process_wait", self.wait_count, timeout))
+                if self.wait_count == 1:
+                    raise ingest_media.subprocess.TimeoutExpired("/mock/ffmpeg", timeout)
+                if not self.terminated:
+                    raise AssertionError("the systemd scope must be stopped before reaping its launcher")
+                self.reaped = True
+                self.returncode = -9
+                events.append(("process_reaped", self.returncode))
+                return self.returncode
+
+            def kill(self):
+                events.append(("launcher_kill",))
+                self.terminated = True
+                self.returncode = -9
+
+        process = FakeProcess()
+        process_factory = mock.Mock(return_value=process)
+        memory_samples = [headroom, headroom, reserve - 1]
+
+        def read_memory_sample():
+            value = memory_samples.pop(0)
+            events.append(("memory_sample", value))
+            return value
+
+        def initial_budget_waiter(_quota, *, headroom_check, **_kwargs):
+            events.append(("initial_wait_started",))
+            headroom_check()
+            events.append(("initial_wait_headroom_checked",))
+            return 30, {0: (100, 50)}
+
+        def stop_scope(unit):
+            events.append(("scope_killed", unit))
+            process.terminated = True
+            process.returncode = -9
+            events.append(("scope_confirmed_inactive", unit))
+            return False
+
+        def flock(lock_fd, operation):
+            if operation == ingest_media.fcntl.LOCK_UN:
+                self.assertIn(("scope_confirmed_inactive", "synthetic.scope"), events)
+                self.assertTrue(process.reaped, "the process launcher must be reaped before unlocking")
+            events.append(("flock", operation))
+
+        def fake_media_lock():
+            events.append(("lock_acquired", 987654))
+            return 987654
 
         with (
-            mock.patch.object(ingest_media, "read_host_mem_available_bytes", side_effect=[headroom, reserve - 1]) as read_memory,
-            mock.patch.object(ingest_media, "_systemd_media_command", side_effect=capture_unit),
+            mock.patch.object(
+                ingest_media, "read_host_mem_available_bytes",
+                side_effect=read_memory_sample,
+            ) as read_memory,
+            mock.patch.object(ingest_media, "_media_process_lock", side_effect=fake_media_lock) as acquire_lock,
+            mock.patch.object(ingest_media.fcntl, "flock", side_effect=flock),
+            mock.patch.object(ingest_media.os, "close", side_effect=lambda fd: events.append(("close", fd))),
+            mock.patch.object(ingest_media, "_systemd_media_command", return_value=(
+                ["/mock/systemd-run"], "synthetic.scope",
+            )) as make_scope,
+            mock.patch.object(ingest_media, "_stop_systemd_scope", side_effect=stop_scope) as stop_scope_mock,
+            mock.patch.object(ingest_media.subprocess, "Popen") as popen,
         ):
             with self.assertRaisesRegex(
                 ingest_media.IngestError,
-                f"stopped to preserve host memory: Host MemAvailable fell to {reserve - 1} bytes, below the configured {reserve}-byte reserve",
+                f"stopped to preserve host memory: Host MemAvailable is {reserve - 1} bytes; "
+                f"the FFmpeg ceiling plus reserve requires {headroom} bytes",
             ):
                 ingest_media.run_program(
-                    [sys.executable, "-c", "import time; time.sleep(20)"],
+                    ["/mock/ffmpeg", "-version"],
                     timeout=10,
                     memory_limit_bytes=cap,
                     cpu_quota_percent=30,
                     host_min_available_bytes=reserve,
+                    _headroom_checker=lambda: ingest_media.check_host_memory_headroom(cap, reserve),
+                    _initial_budget_waiter=initial_budget_waiter,
+                    _process_factory=process_factory,
                 )
 
-        self.assertEqual(1, len(units))
-        self.assertEqual(2, read_memory.call_count, "one preflight read and one runtime sample are expected")
-        ingest_media._confirm_systemd_scope_inactive(units[0])
+        self.assertEqual([], memory_samples, "preflight, initial wait, and runtime each consume one sample")
+        self.assertEqual(
+            [headroom, headroom, reserve - 1],
+            [event[1] for event in events if event[0] == "memory_sample"],
+        )
+        self.assertEqual(3, read_memory.call_count)
+        self.assertTrue(any(event == ("initial_wait_headroom_checked",) for event in events))
+        acquire_lock.assert_called_once_with()
+        self.assertIn(("lock_acquired", 987654), events)
+        make_scope.assert_called_once_with(
+            ["/mock/ffmpeg", "-version"], memory_limit_bytes=cap, cpu_quota_percent=30,
+        )
+        process_factory.assert_called_once()
+        popen.assert_not_called()
+        self.assertEqual(1, stop_scope_mock.call_count)
+        self.assertEqual(2, process.wait_count)
+        self.assertTrue(process.terminated)
+        self.assertTrue(process.reaped)
+        self.assertIn(("scope_killed", "synthetic.scope"), events)
+        self.assertLess(
+            events.index(("scope_killed", "synthetic.scope")),
+            events.index(("scope_confirmed_inactive", "synthetic.scope")),
+        )
+        self.assertLess(
+            events.index(("lock_acquired", 987654)),
+            events.index(("flock", ingest_media.fcntl.LOCK_UN)),
+        )
+        self.assertLess(events.index(("scope_confirmed_inactive", "synthetic.scope")), events.index(("process_reaped", -9)))
+        self.assertLess(events.index(("process_reaped", -9)), events.index(("flock", ingest_media.fcntl.LOCK_UN)))
+        self.assertLess(events.index(("flock", ingest_media.fcntl.LOCK_UN)), events.index(("close", 987654)))
+
+    def test_preflight_headroom_refusal_never_locks_or_starts_a_child(self):
+        cap = 256 * 1024**2
+        reserve = 512 * 1024**2
+        required = cap + reserve
+        factory = mock.Mock()
+        initial_waiter = mock.Mock()
+
+        with (
+            mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=required - 1),
+            mock.patch.object(ingest_media, "_media_process_lock") as acquire_lock,
+            mock.patch.object(ingest_media.fcntl, "flock") as flock,
+            mock.patch.object(ingest_media.os, "close") as close_lock,
+            mock.patch.object(ingest_media, "_systemd_media_command") as make_scope,
+            mock.patch.object(ingest_media.subprocess, "Popen") as popen,
+        ):
+            with self.assertRaises(ingest_media.IngestError) as caught:
+                ingest_media.run_program(
+                    ["/mock/ffmpeg", "-version"],
+                    memory_limit_bytes=cap,
+                    cpu_quota_percent=30,
+                    host_min_available_bytes=reserve,
+                    _process_factory=factory,
+                    _initial_budget_waiter=initial_waiter,
+                )
+
+        self.assertEqual(
+            f"Host MemAvailable is {required - 1} bytes; the FFmpeg ceiling plus reserve requires {required} bytes. "
+            "No media process was started.",
+            str(caught.exception),
+        )
+        acquire_lock.assert_not_called()
+        flock.assert_not_called()
+        close_lock.assert_not_called()
+        make_scope.assert_not_called()
+        popen.assert_not_called()
+        factory.assert_not_called()
+        initial_waiter.assert_not_called()
 
 
 class IngestLimitTests(unittest.TestCase):
