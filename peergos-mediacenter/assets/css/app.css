@@ -215,6 +215,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .media-pagination[hidden] { display: none; }
 .media-pagination-status { min-width: 190px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
 .media-pagination .button { min-height: 40px; }
+.media-pagination .button[hidden] { display: none; }
 .resume-limit-note { margin: -8px 0 15px; }
 
 .details-view { position: relative; min-height: 72vh; overflow: hidden; padding: 5px 0 24px; }
