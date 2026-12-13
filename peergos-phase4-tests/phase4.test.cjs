@@ -1449,7 +1449,10 @@ test('Podcaster keeps playback available but blocks writes when saved state cann
 
     const retry = app.elements.get('#retry-state');
     assert.ok(retry, `${label}: the persistent warning exposes a retry action`);
-    assert.equal(retry.hidden, false, `${label}: retry is visible while persistence is blocked`);
+    assert.equal(app.elements.get('#saved-state-warning').hidden, false, `${label}: retry warning remains visible while persistence is blocked`);
+    assert.match(app.elements.get('#saved-state-message').textContent, /aucune position ni aucun signet ne sera enregistré/i,
+      `${label}: the warning explains that playback is available but persistence is blocked`);
+    assert.equal(retry.disabled, false, `${label}: retry is available after the failed request settles`);
     assert.equal(app.elements.get('#add-bookmark').disabled, true, `${label}: a bookmark cannot be changed while state is unreadable`);
 
     app.audio.currentTime = 27;
@@ -1468,7 +1471,7 @@ test('Podcaster keeps playback available but blocks writes when saved state cann
 test('Podcaster treats a missing state file as empty and allows the first progress save', async () => {
   const app = podcasterHarness({ onStateLoad: ({ response }) => response(404) });
   await app.initialize();
-  assert.equal(app.elements.get('#retry-state').hidden, true);
+  assert.equal(app.elements.get('#saved-state-warning').hidden, true);
   await app.playTrack();
   app.audio.currentTime = 19;
   await app.audio.dispatch('pause');
@@ -1504,10 +1507,10 @@ test('Podcaster retry reloads remote state before enabling progress writes', asy
     'the first failed read must not be followed by an empty-state PUT');
 
   const retry = app.elements.get('#retry-state');
-  assert.equal(retry.hidden, false);
+  assert.equal(app.elements.get('#saved-state-warning').hidden, false);
   await retry.dispatch('click');
   assert.equal(stateReads, 2, 'retry rereads the private state before writes are enabled');
-  assert.equal(retry.hidden, true);
+  assert.equal(app.elements.get('#saved-state-warning').hidden, true);
   assert.equal(app.elements.get('#add-bookmark').disabled, false);
 
   await app.audio.dispatch('pause');
