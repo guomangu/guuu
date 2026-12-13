@@ -76,6 +76,9 @@ def mock_adaptive_host_metrics(runner, mem_available_bytes=8 * 1024**3, idle_fra
             runner, "_load_local_module", side_effect=lambda name: module_map[name],
         ))
         stack.enter_context(mock.patch.object(
+            runner, "resolve_transport_profile", return_value="dual-stack",
+        ))
+        stack.enter_context(mock.patch.object(
             controller_module, "allowed_cpu_ids", return_value=cpu_ids,
         ))
         stack.enter_context(mock.patch.object(
@@ -188,7 +191,32 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         values.update(replacements or {})
         return values
 
-    def run_mocked_port_check(self, tcp_output="", udp_output="", values=None, command_runner=None, runner=None):
+    def synthetic_proc_routes(self, *, ipv4_default=True, ipv6_default=False):
+        proc_root = self.root / f"proc-routes-{len(list(self.root.glob('proc-routes-*')))}"
+        net = proc_root / "net"
+        net.mkdir(parents=True, exist_ok=True)
+        ipv4_rows = ["Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT"]
+        if ipv4_default:
+            ipv4_rows.append("eth-test 00000000 0108A8C0 0003 0 0 100 00000000 0 0 0")
+        (net / "route").write_text("\n".join(ipv4_rows) + "\n", encoding="ascii")
+        if ipv6_default:
+            (net / "ipv6_route").write_text(
+                "00000000000000000000000000000000 00 "
+                "00000000000000000000000000000000 00 "
+                "00000000000000000000000000000000 00000000 00000000 00000000 00000001 eth-test\n",
+                encoding="ascii",
+            )
+        return proc_root
+
+    def run_mocked_port_check(
+        self,
+        tcp_output="",
+        udp_output="",
+        values=None,
+        command_runner=None,
+        runner=None,
+        transport_profile="dual-stack",
+    ):
         runner = runner or load_runner()
         calls = []
 
@@ -208,8 +236,47 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             return [(family, runner.socket.SOCK_STREAM, runner.socket.IPPROTO_TCP, "", (host, 0))]
 
         with mock.patch.object(runner.socket, "getaddrinfo", side_effect=fake_getaddrinfo):
-            runner._assert_ports_free(values or self.port_values(), command_runner=command_runner)
+            runner._assert_ports_free(
+                values or self.port_values(), transport_profile, command_runner=command_runner,
+            )
         return calls
+
+    def test_auto_transport_profile_uses_synthetic_default_routes(self):
+        runner = load_runner()
+        both_routes = self.synthetic_proc_routes(ipv4_default=True, ipv6_default=True)
+        ipv4_only = self.synthetic_proc_routes(ipv4_default=True, ipv6_default=False)
+
+        self.assertEqual(
+            "dual-stack",
+            runner.resolve_transport_profile({"PEERGOS_TRANSPORT_PROFILE": "auto"}, both_routes),
+        )
+        self.assertEqual(
+            "ipv4-tcp",
+            runner.resolve_transport_profile({"PEERGOS_TRANSPORT_PROFILE": "auto"}, ipv4_only),
+        )
+        self.assertEqual("ipv4-tcp", runner.resolve_transport_profile({}, ipv4_only))
+
+    def test_transport_profile_overrides_and_missing_ipv4_default_route(self):
+        runner = load_runner()
+        ipv4_only = self.synthetic_proc_routes(ipv4_default=True, ipv6_default=False)
+        no_ipv4_route = self.synthetic_proc_routes(ipv4_default=False, ipv6_default=False)
+
+        self.assertEqual(
+            "dual-stack",
+            runner.resolve_transport_profile(
+                {"PEERGOS_TRANSPORT_PROFILE": "dual-stack"},
+                ipv4_only,
+            ),
+        )
+        self.assertEqual(
+            "ipv4-tcp",
+            runner.resolve_transport_profile(
+                {"PEERGOS_TRANSPORT_PROFILE": "ipv4-tcp"},
+                self.synthetic_proc_routes(ipv4_default=True, ipv6_default=True),
+            ),
+        )
+        with self.assertRaisesRegex(runner.RunnerError, "No active default IPv4 route"):
+            runner.resolve_transport_profile({"PEERGOS_TRANSPORT_PROFILE": "auto"}, no_ipv4_route)
 
     def test_parse_size_accepts_binary_units_and_rejects_ambiguous_values(self):
         runner = load_runner()
@@ -345,7 +412,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         values = builder.parse_env(self.env_file)
         config_path = builder.build(env_file=self.env_file)
 
-        command = runner.build_run_command(values, config_path)
+        command = runner.build_run_command(values, config_path, transport_profile="dual-stack")
         self.assertEqual("1536m", command[command.index("--memory") + 1])
         self.assertEqual("2", command[command.index("--cpus") + 1])
         self.assertTrue(any(command[index:index + 2] == ["--cgroup-conf", "memory.high=1610612736"]
@@ -375,6 +442,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         ]
         self.assertIn("10.8.0.4:8888:8000/tcp", published)
         self.assertIn("10.8.0.4:3333:8000/tcp", published)
+        self.assertIn("127.0.0.1:14001:4001/udp", published)
         self.assertEqual(
             2,
             sum(value.endswith(":8000/tcp") for value in published),
@@ -386,6 +454,87 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         self.assertNotIn("S3_ACCESS_KEY", rendered)
         self.assertNotIn("S3_SECRET_KEY", rendered)
 
+    def test_ipv4_tcp_profile_uses_exact_ipv4_tcp_bootstrap_list_without_udp_publish(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        values = builder.parse_env(self.env_file)
+        config_path = builder.build(env_file=self.env_file)
+
+        ipv4_tcp = runner.build_run_command(
+            values, config_path, transport_profile="ipv4-tcp",
+        )
+        dual_stack = runner.build_run_command(
+            values, config_path, transport_profile="dual-stack",
+        )
+        ipv4_published = [
+            ipv4_tcp[index + 1]
+            for index, value in enumerate(ipv4_tcp[:-1])
+            if value == "--publish"
+        ]
+        dual_published = [
+            dual_stack[index + 1]
+            for index, value in enumerate(dual_stack[:-1])
+            if value == "--publish"
+        ]
+        self.assertIn("127.0.0.1:14001:4001/tcp", ipv4_published)
+        self.assertFalse(any(value.endswith("/udp") for value in ipv4_published))
+        self.assertIn("127.0.0.1:14001:4001/tcp", dual_published)
+        self.assertIn("127.0.0.1:14001:4001/udp", dual_published)
+
+        swarm_index = ipv4_tcp.index("-ipfs-swarm-addrs")
+        self.assertEqual("/ip4/0.0.0.0/tcp/4001", ipv4_tcp[swarm_index + 1])
+        bootstrap_index = ipv4_tcp.index("-ipfs-config-bootstrap-node-list")
+        emitted_bootstrap = ipv4_tcp[bootstrap_index + 1]
+        self.assertEqual(",".join(runner.IPV4_TCP_BOOTSTRAP_NODES), emitted_bootstrap)
+        self.assertEqual(8, len(runner.IPV4_TCP_BOOTSTRAP_NODES))
+        self.assertTrue(all(node.startswith("/ip4/") and "/tcp/" in node
+                            for node in runner.IPV4_TCP_BOOTSTRAP_NODES))
+        self.assertNotIn("-ipfs-bootstrap-nodes", ipv4_tcp)
+        self.assertNotIn("-ipfs-config-bootstrap-node-list", dual_stack)
+
+        for command in (ipv4_tcp, dual_stack):
+            self.assertEqual("1536m", command[command.index("--memory") + 1])
+            self.assertEqual("2", command[command.index("--cpus") + 1])
+            command_pairs = [command[index:index + 2] for index in range(len(command) - 1)]
+            self.assertIn(["--cgroup-conf", "memory.high=1610612736"], command_pairs)
+            self.assertIn(["--cgroup-conf", "memory.swap.max=0"], command_pairs)
+            rendered = repr(command)
+            self.assertNotIn(self.access_sentinel, rendered)
+            self.assertNotIn(self.secret_sentinel, rendered)
+            self.assertNotIn("S3_ACCESS_KEY", rendered)
+            self.assertNotIn("S3_SECRET_KEY", rendered)
+
+    def test_ipv4_tcp_collision_checks_keep_tcp_4001_and_skip_udp_4001(self):
+        runner = load_runner()
+        values = self.port_values({
+            "PUBLIC_BIND_HOST": "127.0.0.1",
+            "PEERGOS_P2P_PUBLISHED_PORT": "4001",
+        })
+        tcp_only = runner._configured_port_bindings(values, "ipv4-tcp")
+        dual_stack = runner._configured_port_bindings(values, "dual-stack")
+        self.assertIn(("127.0.0.1", 4001, "tcp"), tcp_only)
+        self.assertNotIn(("127.0.0.1", 4001, "udp"), tcp_only)
+        self.assertIn(("127.0.0.1", 4001, "tcp"), dual_stack)
+        self.assertIn(("127.0.0.1", 4001, "udp"), dual_stack)
+
+        tcp_listener = "LISTEN 0 128 127.0.0.1:4001 0.0.0.0:*\n"
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(
+                tcp_output=tcp_listener,
+                values=values,
+                runner=runner,
+                transport_profile="ipv4-tcp",
+            )
+
+        udp_listener = "UNCONN 0 0 127.0.0.1:4001 0.0.0.0:*\n"
+        calls = self.run_mocked_port_check(
+            udp_output=udp_listener,
+            values=values,
+            runner=runner,
+            transport_profile="ipv4-tcp",
+        )
+        self.assertEqual({("ss", "-H", "-ltn")}, {tuple(args) for args, _kwargs in calls})
+
     def test_container_name_override_is_used_for_run_command(self):
         runner = load_runner()
         builder = runner._load_builder()
@@ -394,7 +543,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         values = builder.parse_env(self.env_file)
         config_path = builder.build(env_file=self.env_file)
 
-        command = runner.build_run_command(values, config_path)
+        command = runner.build_run_command(values, config_path, transport_profile="dual-stack")
         self.assertEqual(selected_name, command[command.index("--name") + 1])
 
     def test_invalid_container_name_is_rejected_before_any_podman_command(self):
@@ -412,7 +561,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 command = mock.Mock(side_effect=AssertionError("invalid name must fail before Podman"))
                 stdout = io.StringIO()
                 stderr = io.StringIO()
-                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with (
+                    mock.patch.object(runner, "resolve_transport_profile", return_value="dual-stack"),
+                    contextlib.redirect_stdout(stdout),
+                    contextlib.redirect_stderr(stderr),
+                ):
                     result = runner.main(["--env-file", str(self.env_file)], command_runner=command)
 
                 self.assertEqual(2, result)
@@ -432,7 +585,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         values = builder.parse_env(self.env_file)
         config_path = builder.build(env_file=self.env_file)
 
-        command = runner.build_run_command(values, config_path)
+        command = runner.build_run_command(values, config_path, transport_profile="dual-stack")
         publications = [
             command[index + 1]
             for index, value in enumerate(command[:-1])
@@ -477,7 +630,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 values = dict(base)
                 values.update(overrides)
                 with self.assertRaises(runner.RunnerError):
-                    runner.build_run_command(values, config_path)
+                    runner.build_run_command(values, config_path, transport_profile="dual-stack")
 
     def test_distinct_ip_bindings_on_same_port_do_not_conflict(self):
         runner = load_runner()
@@ -489,7 +642,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         })
         config_path = self.make_config()
 
-        command = runner.build_run_command(values, config_path)
+        command = runner.build_run_command(values, config_path, transport_profile="dual-stack")
         self.assertIn("192.0.2.44:14001:8000/tcp", command)
         self.assertIn("127.0.0.1:14001:4001/tcp", command)
 
@@ -578,6 +731,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with (
+            mock.patch.object(runner, "resolve_transport_profile", return_value="dual-stack"),
             mock.patch.object(runner, "_assert_ports_free", side_effect=runner.RunnerError("synthetic port collision")) as port_check,
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
@@ -613,7 +767,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         command = mock.Mock(side_effect=AssertionError("dry-run must not contact Podman"))
         stdout = io.StringIO()
         stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        with (
+            mock.patch.object(runner, "resolve_transport_profile", return_value="dual-stack"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
             result = runner.main(["--env-file", str(self.env_file), "--dry-run"], command_runner=command)
         self.assertEqual(2, result)
         self.assertFalse((self.data_dir / "config").exists(), "dry-run must never create config")
@@ -627,7 +785,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         stale = config_path.read_bytes()
         stdout = io.StringIO()
         stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        with (
+            mock.patch.object(runner, "resolve_transport_profile", return_value="dual-stack"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
             result = runner.main(["--env-file", str(self.env_file), "--dry-run"], command_runner=command)
         self.assertEqual(2, result)
         self.assertEqual(stale, config_path.read_bytes(), "dry-run must report stale config without repairing it")
@@ -639,7 +801,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         values = builder.parse_env(self.env_file)
         values.pop("PEERGOS_MEMORY_SWAP_LIMIT", None)
         config_path = self.make_config()
-        command = runner.build_run_command(values, config_path)
+        command = runner.build_run_command(values, config_path, transport_profile="dual-stack")
         self.assertNotIn("--memory-swap", command)
         self.assertTrue(any(command[index:index + 2] == ["--cgroup-conf", "memory.swap.max=0"]
                             for index in range(len(command) - 1)))
@@ -650,11 +812,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         values = builder.parse_env(self.env_file)
         missing = self.data_dir / "missing-config"
         with self.assertRaisesRegex(runner.RunnerError, "missing or unsafe"):
-            runner.build_run_command(values, missing)
+            runner.build_run_command(values, missing, transport_profile="dual-stack")
 
         insecure = self.make_config(mode=0o644)
         with self.assertRaisesRegex(runner.RunnerError, "mode 0600"):
-            runner.build_run_command(values, insecure)
+            runner.build_run_command(values, insecure, transport_profile="dual-stack")
 
     def test_runner_rejects_invalid_memory_cpu_image_and_java_options(self):
         runner = load_runner()
@@ -673,7 +835,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 values = dict(base)
                 values[key] = value
                 with self.assertRaises(runner.RunnerError):
-                    runner.build_run_command(values, config_path)
+                    runner.build_run_command(values, config_path, transport_profile="dual-stack")
 
     def test_cgroup_verification_requires_fixed_memory_high_zero_swap_and_cpu_files(self):
         runner = load_runner()
@@ -1187,7 +1349,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
 
         stdout = io.StringIO()
         stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        with (
+            mock.patch.object(runner, "resolve_transport_profile", return_value="dual-stack"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
             result = runner.main(["--env-file", str(self.env_file)], command_runner=unexpected_command)
 
         output = stdout.getvalue() + stderr.getvalue()
@@ -1283,6 +1449,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with (
+            mock.patch.object(runner, "resolve_transport_profile", return_value="dual-stack"),
             mock.patch.object(runner, "check_resource_gate"),
             mock.patch.object(
                 runner,
