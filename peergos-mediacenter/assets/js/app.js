@@ -24,6 +24,7 @@
     catalogSaveBlocked: false,
     catalogSaveError: '',
     activeView: 'home',
+    detailReturnView: 'home',
     playerReturnView: 'home',
     activeCategory: 'movie',
     resumeRowDirty: false,
@@ -586,6 +587,7 @@
   }
 
   function showDetails(item) {
+    state.detailReturnView = state.activeView;
     state.selected = item;
     const type = normalizeType(item);
     $('#detail-type').textContent = type === 'series' ? 'SÉRIE' : type === 'music' ? 'MUSIQUE' : 'FILM';
@@ -2099,7 +2101,10 @@
       renderSelectedSeasonEpisodes(item, selectedKey);
     });
     $('#detail-close').addEventListener('click', () => setView('home'));
-    $('#detail-back').addEventListener('click', () => setView('home'));
+    $('#detail-back').addEventListener('click', () => {
+      const returnView = ['home', 'library'].includes(state.detailReturnView) ? state.detailReturnView : 'home';
+      setView(returnView);
+    });
     $('#player-back').addEventListener('click', () => setView(state.playerReturnView || 'home'));
     $('#fuse-mount-form').addEventListener('submit', saveFuseMountRoot);
     $('#fuse-mount-root').addEventListener('input', handleFuseMountInput);
