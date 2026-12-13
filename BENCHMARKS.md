@@ -783,3 +783,61 @@ isolé avec `python3 -m venv .venv`, puis
 L'installation reproductible et les sorties générées sont validées dans le
 rapport [QA Cycle 40](QA_CYCLE40.md). Les données restent synthétiques; aucun
 média utilisateur ni service externe n'est nécessaire.
+
+### Écarts producteurs / schéma constatés
+
+L'audit des chemins de production a démontré plusieurs valeurs que le
+validateur runtime pouvait publier mais que le schéma refuse : `seasonNumber`
+1000 (maximum 999), `episodeNumber` 10000 (maximum 9999), une langue de
+sous-titre `english` (hors motif de code accepté), plus de 32 sous-titres,
+`overview` de 20001 caractères (maximum 20000), `volumeNumber` 10000
+(maximum 9999), `pageCount` 100001 (maximum 100000) et `credits.text` de
+501 caractères (maximum 500).
+
+La correction retenue garde le schéma comme contrat : borner les nombres,
+longueurs et listes dans la validation runtime avant publication, et
+normaliser les langues de sous-titres vers une forme admise par le schéma
+(ou les refuser avec une erreur claire). Une exception cohérente est
+documentée pour `volumeNumber` : la règle runtime existante impose déjà une
+valeur positive; le minimum du schéma est donc resserré de 0 à 1, sans
+modifier les sorties valides déjà produites. Aucune dépendance `jsonschema`
+ne sera importée dans `ingest-media.py`; le validateur formel reste un outil
+de test. Les cas limites doivent vérifier qu'un sidecar invalide n'est pas
+publié et que les sorties valides restent acceptées.
+
+### Suivi distinct — fiabilité du test de surveillance mémoire
+
+L'échec du test auxiliaire
+`HostMemoryGateTests.test_runtime_headroom_drop_kills_and_confirms_scope_inactive`
+dans `tests/phase5/test_media_resource_caps.py` est un problème de séquencement
+du harnais, séparé du rapprochement de schéma. Le test ne fournit que deux
+échantillons : après le contrôle préliminaire, le second est consommé pendant
+l'attente du budget CPU initial, avant la création du processus. Sa valeur,
+536870911 octets, est déjà inférieure au besoin de plafond plus réserve de
+805306368 octets; le chemin de refus initial s'exécute donc avant le scénario
+runtime que l'assertion de message attend. Ce test ne prouve alors ni l'arrêt
+d'un processus déjà lancé ni la confirmation d'inactivité du scope.
+
+Le suivi prévu est de fournir un échantillon suffisant aussi pour l'attente
+initiale, puis de faire chuter la mémoire disponible à l'échantillon runtime,
+et de garder les assertions sur l'arrêt et l'inactivité du scope. Le test
+doit également couvrir explicitement le refus pré-lancement dans un cas
+distinct.
+
+| Amélioration évaluée | I | A | E | S = (I×A)/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Rendre déterministe le test de chute mémoire pour couvrir séparément le refus initial et l'arrêt runtime | 8 | 9 | 2 | 36 | À traiter comme correction de fiabilité du harnais, hors du résultat de conformité du schéma |
+
+### Candidat restant — couverture différentielle complète
+
+Les mêmes chemins montrent encore des contrats à rapprocher au-delà des
+écarts principaux du cycle : `durationMinutes` accepte des nombres
+non négatifs dans le schéma mais le runtime exige un entier; les longueurs
+et plafonds d'éléments des titres, genres et distributions ne sont pas tous
+réappliqués par le validateur runtime. Une vérification exhaustive des
+champs facultatifs et de leurs règles conditionnelles évitera que ces
+différences subsistent dans des chemins peu exercés.
+
+| Amélioration évaluée | I | A | E | S = (I×A)/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Comparer chaque champ facultatif et règle conditionnelle du producteur au schéma, puis couvrir les divergences restantes | 6 | 9 | 5 | 10,8 | Backlog de fiabilité après les corrections bornées du Cycle 40 |
