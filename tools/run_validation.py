@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Run the repository's hermetic validation suites in a fixed sequence.
 
-The default path is local-only: it does not load dotenv files, start services,
-or invoke media ingestion. The ingestion runner is opt-in because its isolated
-bootstrap may ask pip to contact a package index.
+The default path does not load the repository's real ``.env`` or invoke media
+ingestion. Preview tests start only short-lived synthetic HTTP listeners on
+loopback and ephemeral ports; no public request or external, long-running, or
+production service is contacted. The ingestion runner is opt-in because its
+isolated bootstrap may ask pip to contact a package index.
 """
 
 from __future__ import annotations
@@ -153,13 +155,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Run the project's local validation suites sequentially. The default "
-            "mode performs no ingestion or dependency installation."
+            "mode performs no ingestion or dependency installation. Preview tests "
+            "use only short-lived synthetic HTTP listeners on loopback and "
+            "ephemeral ports."
         ),
         epilog=(
             "--include-ingestion invokes the existing isolated Phase 5 ingestion "
             "runner. Its pip bootstrap may contact a package index over the network. "
-            "The default mode does not read .env or access Peergos, S3, media files, "
-            "services, cgroups, or ffmpeg."
+            "The Preview suite starts only short-lived synthetic HTTP test servers "
+            "on loopback and ephemeral ports; no public network or external/long-running "
+            "service is contacted. The default mode does not read "
+            "the repository's real .env or access Peergos, S3, real user media, "
+            "cgroups, or ffmpeg."
         ),
     )
     parser.add_argument(
