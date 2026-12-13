@@ -305,6 +305,208 @@ class AdaptiveCpuBudgetMathTests(unittest.TestCase):
         close_lock.assert_called_once_with(987654)
         popen.assert_not_called()
 
+    def test_run_program_interrupt_during_unbounded_initial_budget_wait_releases_lock_without_starting_child(self):
+        def interrupt_initial_wait(*_args, **kwargs):
+            self.assertIsNone(kwargs.get("timeout_seconds"))
+            raise KeyboardInterrupt
+
+        with (
+            mock.patch.object(ingest_media, "_systemd_media_command") as make_scope,
+            mock.patch.object(ingest_media, "_media_process_lock", return_value=987654) as acquire_lock,
+            mock.patch.object(ingest_media.fcntl, "flock") as unlock_fake_fd,
+            mock.patch.object(ingest_media.os, "close") as close_lock,
+            mock.patch.object(ingest_media.subprocess, "Popen") as popen,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                ingest_media.run_program(
+                    ["/mock/ffmpeg"],
+                    timeout=None,
+                    memory_limit_bytes=256 * 1024**2,
+                    cpu_quota_percent=30,
+                    host_min_available_bytes=512 * 1024**2,
+                    _headroom_checker=lambda *_args, **_kwargs: None,
+                    _initial_budget_waiter=interrupt_initial_wait,
+                )
+
+        make_scope.assert_not_called()
+        acquire_lock.assert_called_once_with()
+        unlock_fake_fd.assert_called_once_with(987654, ingest_media.fcntl.LOCK_UN)
+        close_lock.assert_called_once_with(987654)
+        popen.assert_not_called()
+
+    def test_run_program_interrupt_in_active_scope_confirms_stop_before_unlocking_lock(self):
+        events = []
+
+        class FakePipe:
+            def read(self, _limit):
+                return b""
+
+            def close(self):
+                return None
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = FakePipe()
+                self.stderr = FakePipe()
+                self.returncode = None
+                self.terminated = False
+                self.wait_count = 0
+                self.waited = False
+
+            def wait(self, timeout=None):
+                self.wait_count += 1
+                events.append(("wait", timeout))
+                if self.wait_count == 1:
+                    raise KeyboardInterrupt
+                self.waited = True
+                self.returncode = -9
+                events.append(("reaped", self.returncode))
+                return self.returncode
+
+            def kill(self):
+                events.append(("process_kill",))
+                self.terminated = True
+                self.returncode = -9
+
+        process = FakeProcess()
+
+        def confirm_scope_stopped(unit):
+            events.append(("scope_kill", unit))
+            process.terminated = True
+            process.returncode = -9
+            events.append(("scope_stop", unit))
+            events.append(("scope_is_active", unit, "inactive"))
+
+        def unlock(fd, operation):
+            self.assertTrue(process.terminated, "the mock scope must be stopped before lock release")
+            self.assertIn(("scope_is_active", "synthetic.scope", "inactive"), events)
+            self.assertTrue(process.waited, "the launcher must be reaped before lock release")
+            events.append(("unlock", fd, operation))
+
+        with (
+            mock.patch.object(ingest_media, "_systemd_media_command", return_value=(["/mock/systemd-run"], "synthetic.scope")),
+            mock.patch.object(ingest_media, "_media_process_lock", return_value=987654),
+            mock.patch.object(ingest_media.fcntl, "flock", side_effect=unlock),
+            mock.patch.object(ingest_media.os, "close", side_effect=lambda fd: events.append(("close", fd))),
+            mock.patch.object(ingest_media, "_stop_systemd_scope", side_effect=confirm_scope_stopped),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                ingest_media.run_program(
+                    ["/mock/ffmpeg"],
+                    timeout=None,
+                    memory_limit_bytes=256 * 1024**2,
+                    cpu_quota_percent=30,
+                    host_min_available_bytes=512 * 1024**2,
+                    _headroom_checker=lambda *_args, **_kwargs: None,
+                    _initial_budget_waiter=lambda *_args, **_kwargs: (30, {0: (1, 1)}),
+                    _process_factory=lambda *_args, **_kwargs: process,
+                )
+
+        self.assertIn(("scope_kill", "synthetic.scope"), events)
+        self.assertIn(("scope_stop", "synthetic.scope"), events)
+        self.assertLess(
+            events.index(("scope_is_active", "synthetic.scope", "inactive")),
+            events.index(("unlock", 987654, ingest_media.fcntl.LOCK_UN)),
+        )
+        self.assertEqual(-9, process.returncode)
+        self.assertEqual(2, process.wait_count)
+        self.assertLess(events.index(("reaped", -9)), events.index(("unlock", 987654, ingest_media.fcntl.LOCK_UN)))
+        self.assertEqual(("close", 987654), events[-1])
+
+    def test_run_program_finishes_scope_confirmation_if_second_interrupt_hits_is_active(self):
+        events = []
+        is_active_calls = 0
+
+        class FakePipe:
+            def read(self, _limit):
+                return b""
+
+            def close(self):
+                return None
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = FakePipe()
+                self.stderr = FakePipe()
+                self.returncode = None
+                self.terminated = False
+                self.wait_count = 0
+                self.waited = False
+
+            def wait(self, timeout=None):
+                self.wait_count += 1
+                events.append(("wait", self.wait_count, timeout))
+                if self.wait_count == 1:
+                    raise KeyboardInterrupt
+                self.waited = True
+                self.returncode = -9
+                events.append(("reaped", self.returncode))
+                return self.returncode
+
+            def kill(self):
+                self.terminated = True
+                self.returncode = -9
+
+        process = FakeProcess()
+
+        def fake_systemctl(argv, **_kwargs):
+            nonlocal is_active_calls
+            action = argv[2]
+            events.append((action, "start"))
+            if action == "kill":
+                process.terminated = True
+                process.returncode = -9
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            if action == "stop":
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            if action == "is-active":
+                is_active_calls += 1
+                if is_active_calls == 1:
+                    # Models a second Ctrl-C while cancellation is confirming
+                    # that systemd has stopped the scope.
+                    raise KeyboardInterrupt
+                events.append(("scope_confirmed_inactive", "synthetic.scope"))
+                return subprocess.CompletedProcess(argv, 3, stdout="inactive\n", stderr="")
+            raise AssertionError(f"unexpected synthetic systemctl operation: {action}")
+
+        def unlock(fd, operation):
+            self.assertTrue(process.terminated, "scope kill must complete before unlocking")
+            self.assertIn(("scope_confirmed_inactive", "synthetic.scope"), events)
+            self.assertTrue(process.waited, "the launcher must be reaped before unlocking")
+            events.append(("unlock", fd, operation))
+
+        with (
+            mock.patch.object(ingest_media, "_systemd_media_command", return_value=(["/mock/systemd-run"], "synthetic.scope")),
+            mock.patch.object(ingest_media, "_media_process_lock", return_value=987654),
+            mock.patch.object(ingest_media.fcntl, "flock", side_effect=unlock),
+            mock.patch.object(ingest_media.os, "close", side_effect=lambda fd: events.append(("close", fd))),
+            mock.patch.object(ingest_media.shutil, "which", return_value="/mock/systemctl"),
+            mock.patch.object(ingest_media.subprocess, "run", side_effect=fake_systemctl),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                ingest_media.run_program(
+                    ["/mock/ffmpeg"],
+                    timeout=None,
+                    memory_limit_bytes=256 * 1024**2,
+                    cpu_quota_percent=30,
+                    host_min_available_bytes=512 * 1024**2,
+                    _headroom_checker=lambda *_args, **_kwargs: None,
+                    _initial_budget_waiter=lambda *_args, **_kwargs: (30, {0: (1, 1)}),
+                    _process_factory=lambda *_args, **_kwargs: process,
+                )
+
+        self.assertEqual(2, is_active_calls, "cleanup should retry the interrupted status confirmation")
+        self.assertLess(
+            events.index(("scope_confirmed_inactive", "synthetic.scope")),
+            events.index(("unlock", 987654, ingest_media.fcntl.LOCK_UN)),
+        )
+        self.assertLess(
+            events.index(("reaped", -9)),
+            events.index(("unlock", 987654, ingest_media.fcntl.LOCK_UN)),
+        )
+        self.assertEqual(2, process.wait_count)
+        self.assertEqual(("close", 987654), events[-1])
+
     def test_run_program_applies_only_synthetic_cpu_samples_spaced_by_five_seconds(self):
         monotonic = [0.0]
         cpu_samples = iter((
@@ -635,6 +837,38 @@ class NativeClipCommandTests(unittest.TestCase):
                     ingest_media.clip_command(args, limits=limits, ffmpeg="/mock/ffmpeg")
 
             self.assertFalse(destination.exists())
+            self.assertEqual([source], list(root.iterdir()))
+
+    def test_clip_interruption_removes_temporary_output_and_preserves_source(self):
+        source_bytes = b"synthetic source that must remain unchanged"
+        limits = default_ingest_limits()
+        limits["MEDIA_MAX_OUTPUT_BYTES"] = 4096
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "input.mkv"
+            destination = root / "audio.mp3"
+            source.write_bytes(source_bytes)
+            args = self._parse_clip(source, destination, "audio-mp3")
+            temporary_outputs = []
+
+            def interrupt_after_partial_output(argv, **_kwargs):
+                temporary_output = Path(argv[-1])
+                temporary_output.write_bytes(b"partial output")
+                temporary_outputs.append(temporary_output)
+                raise KeyboardInterrupt
+
+            with (
+                mock.patch.object(ingest_media, "run_program", side_effect=interrupt_after_partial_output),
+                mock.patch("builtins.print"),
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    ingest_media.clip_command(args, limits=limits, ffmpeg="/mock/ffmpeg")
+
+            self.assertEqual(1, len(temporary_outputs))
+            self.assertFalse(temporary_outputs[0].exists())
+            self.assertFalse(destination.exists())
+            self.assertEqual(source_bytes, source.read_bytes())
             self.assertEqual([source], list(root.iterdir()))
 
     def test_fake_quota_verification_failure_fails_closed(self):
