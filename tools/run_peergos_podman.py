@@ -346,6 +346,7 @@ def build_run_command(values: Mapping[str, str], config_path: Path, budget=None)
 def verify_cgroup_limits(
     container_id: str,
     memory_limit: int,
+    memory_high_limit: int,
     cpu_limit: float,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     process_env: Mapping[str, str] | None = None,
@@ -374,7 +375,7 @@ def verify_cgroup_limits(
         raise RunnerError("The Peergos cgroup values are invalid; the container will be stopped.") from None
     if (
         actual_memory != memory_limit
-        or actual_high != memory_limit
+        or actual_high != memory_high_limit
         or actual_swap != 0
         or abs(actual_cpus - cpu_limit) > 0.001
     ):
@@ -387,6 +388,7 @@ def verify_image_cgroup_limits(
     memory: str,
     cpus: str,
     memory_limit: int,
+    memory_high_limit: int,
     cpu_limit: float,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     process_env: Mapping[str, str] | None = None,
@@ -396,7 +398,7 @@ def verify_image_cgroup_limits(
         [
             "podman", "run", "--rm", "--pull=never", "--network", "none",
             "--memory", memory, "--cpus", cpus,
-            "--cgroup-conf", f"memory.high={memory_limit}",
+            "--cgroup-conf", f"memory.high={memory_high_limit}",
             "--cgroup-conf", "memory.swap.max=0",
             "--entrypoint", "cat", image,
             *(f"/sys/fs/cgroup/{name}" for name in CGROUP_FILES),
@@ -422,7 +424,7 @@ def verify_image_cgroup_limits(
         raise RunnerError("The isolated image cgroup probe returned invalid values; Peergos will not be started.") from None
     if (
         actual_memory != memory_limit
-        or actual_high != memory_limit
+        or actual_high != memory_high_limit
         or actual_swap != 0
         or abs(actual_cpus - cpu_limit) > 0.001
     ):
@@ -988,8 +990,9 @@ def main(
             configured_cpu_cap_cpus=configured_cpu,
             minimum_memory_bytes=minimum_memory,
             minimum_cpu_cap_cpus=minimum_cpu,
-            share_percent=pressure.share_percent,
+            share_percent=share,
             cpu_share_percent=share,
+            memory_high_share_percent=pressure.share_percent,
         )
         if budget.cpu_floor_applied:
             print("Host idle CPU is below the 0.01 CPU survival floor; the 30% target is exceeded and useful throughput is not promised.", file=sys.stderr)
@@ -1003,6 +1006,7 @@ def main(
             memory_arg,
             cpu_arg,
             budget.memory_limit_bytes,
+            budget.memory_high_bytes,
             budget.cpu_limit_cpus,
             command_runner=command_runner,
             process_env=_safe_process_environment(),
@@ -1024,6 +1028,7 @@ def main(
             verify_cgroup_limits(
                 container_id,
                 budget.memory_limit_bytes,
+                budget.memory_high_bytes,
                 budget.cpu_limit_cpus,
                 command_runner=command_runner,
                 process_env=_safe_process_environment(),
