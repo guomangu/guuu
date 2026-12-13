@@ -62,7 +62,7 @@ swap du host.
 
 | Vérification | Résultat |
 |---|---|
-| `python3 -m unittest tests.phase5.test_run_peergos_podman` | PASS 68/68, dont hard/high séparés, high 150 MiB accepté sous hard 300 MiB et hard 255 MiB refusé. |
+| `python3 -m unittest tests.phase5.test_run_peergos_podman` | PASS 72/72, dont hard/high séparés, high 150 MiB accepté sous hard 300 MiB et hard 255 MiB refusé. |
 | `python3 tools/run_validation.py` | PASS 6/6 : P3 133/133; calendrier 23/23; Phase 4 157/157 sur 9 fichiers; Preview 61/61; Phase 5 safe 23/23; audit manifests 8/8. Comptes distincts. |
 | `py_compile`, `git diff --check`, runner `--dry-run` | PASS; dry-run code 0, argv non retransmis. |
 | Préflight et mesure passive | Premier gate: 1694 MiB face aux 1707 MiB requis au seuil 512 MiB/30 %, arrêté avant config/conteneur. Après 60 s: 1845 MiB, 16 CPU, swap-in 15253.2 et swap-out 50894.5 KiB/s, tier 15 %; calcul séparé hard 553/high 276 MiB. |
