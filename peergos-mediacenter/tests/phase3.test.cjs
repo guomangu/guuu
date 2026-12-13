@@ -1115,6 +1115,94 @@ test('Media Center accepts a complete empty library scan and persists an empty c
   assert.match(harness.getElement('#status-banner').textContent, /aucun média compatible/i);
 });
 
+test('Media Center renders home once per scan/progress state transition', async (t) => {
+  const createHarness = ({ progressReady, readData, scanner } = {}) => {
+    const harness = loadCatalogSaveHarness({ scanner, instrumentRenderHome: true });
+    harness.hooks.state.progressReady = progressReady;
+    const reads = [];
+    const writes = [];
+    harness.hooks.state.client = {
+      async readData(name) {
+        reads.push(name);
+        return readData(name);
+      },
+      async writeData(name, snapshot) {
+        writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+        return 200;
+      },
+    };
+    return { harness, reads, writes };
+  };
+
+  await t.test('progress already ready: one home render', async () => {
+    const { harness, reads, writes } = createHarness({ progressReady: true, readData: async () => { throw new Error('must not reload'); } });
+    await harness.hooks.scanLibrary();
+    assert.equal(harness.getRenderHomeCount(), 1);
+    assert.deepEqual(reads, [], 'a ready progress store is not loaded again during scan');
+    assert.equal(writes.length, 1, 'the completed scan still saves its catalog');
+    assert.match(harness.getElement('#recent-row').textContent, /Film synthétique de test/);
+  });
+
+  await t.test('successful progress reload: one initial render and one loaded-state render', async () => {
+    const mediaPath = 'Films/film-synthetique.mkv';
+    const { harness, reads, writes } = createHarness({
+      progressReady: false,
+      readData: async (name) => {
+        assert.equal(name, 'watch-progress.json');
+        return {
+          items: {
+            [mediaPath]: { positionSeconds: 42, durationSeconds: 120, completed: false, updatedAt: 123 },
+          },
+        };
+      },
+    });
+    await harness.hooks.scanLibrary();
+    assert.equal(harness.getRenderHomeCount(), 2, 'loadProgress renders the newly scanned catalog with the loaded resume state exactly once');
+    assert.deepEqual(reads, ['watch-progress.json']);
+    assert.equal(writes.length, 1);
+    assert.equal(harness.hooks.state.progressReady, true);
+    assert.equal(harness.getElement('#continue-row').children.length, 1);
+    assert.equal(paginationCardTitle(harness.getElement('#continue-row').children[0]), 'Film synthétique de test');
+  });
+
+  await t.test('progress reload failure: keep the one initial home render and scanned catalog', async () => {
+    const { harness, reads, writes } = createHarness({
+      progressReady: false,
+      readData: async () => { throw new Error('synthetic progress GET failure'); },
+    });
+    await harness.hooks.scanLibrary();
+    assert.equal(harness.getRenderHomeCount(), 1, 'failed loadProgress must not trigger another home render');
+    assert.deepEqual(reads, ['watch-progress.json']);
+    assert.equal(writes.length, 1, 'the catalog scan remains saveable despite the progress GET failure');
+    assert.equal(harness.hooks.state.progressReady, false);
+    assert.match(harness.getElement('#recent-row').textContent, /Film synthétique de test/);
+  });
+
+  await t.test('valid 404 progress response is accepted and rendered once after scan', async () => {
+    const { harness, reads, writes } = createHarness({ progressReady: false, readData: async () => null });
+    await harness.hooks.scanLibrary();
+    assert.equal(harness.getRenderHomeCount(), 2, 'valid absence of a progress document still completes the state transition');
+    assert.deepEqual(reads, ['watch-progress.json']);
+    assert.equal(writes.length, 1);
+    assert.equal(harness.hooks.state.progressReady, true);
+    assert.deepEqual(harness.hooks.state.progress.items, {});
+    assert.equal(harness.getElement('#continue-row').children.length, 0);
+    assert.match(harness.getElement('#recent-row').textContent, /Film synthétique de test/);
+  });
+
+  await t.test('empty catalog with a valid empty progress store has no extra home render', async () => {
+    const scanner = { async scan() { return { items: [] }; } };
+    const { harness, reads, writes } = createHarness({ progressReady: false, readData: async () => null, scanner });
+    await harness.hooks.scanLibrary();
+    assert.equal(harness.getRenderHomeCount(), 1, 'an empty catalog avoids a redundant loaded-state home render');
+    assert.deepEqual(reads, ['watch-progress.json']);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(Array.from(harness.hooks.state.items), []);
+    assert.equal(harness.hooks.state.progressReady, true);
+    assert.match(harness.getElement('#status-banner').textContent, /aucun média compatible/i);
+  });
+});
+
 test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', async () => {
   const responses = new Map([
     ['/peergos-api/v0/folder/grant-1/', { files: [], subFolders: ['Films'] }],
@@ -2480,7 +2568,16 @@ function loadCatalogSaveHarness(options = {}) {
       };
     })();
   ` : '';
+  const renderHomeInstrumentation = options.instrumentRenderHome ? [
+    '  window.__phase58RenderHomeCount = 0;',
+    '  const __phase58OriginalRenderHome = renderHome;',
+    '  renderHome = function (...args) {',
+    '    window.__phase58RenderHomeCount += 1;',
+    '    return __phase58OriginalRenderHome(...args);',
+    '  };',
+  ] : [];
   const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
+    ...renderHomeInstrumentation,
     '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch };',
     bootstrap,
   ].join('\n'));
@@ -2539,6 +2636,7 @@ function loadCatalogSaveHarness(options = {}) {
       const counts = window.__phase3ArrayOperationCounts;
       return counts ? { filter: counts.filter, sort: counts.sort } : { filter: 0, sort: 0 };
     },
+    getRenderHomeCount() { return window.__phase58RenderHomeCount ?? 0; },
     getScanCount() { return scanCount; },
     scannedItems,
   };
