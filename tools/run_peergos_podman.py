@@ -25,7 +25,8 @@ from typing import Callable, Mapping, Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
-CONTAINER_NAME = "guuu-peergos-test"
+CONTAINER_NAME = "guuu-peergos-runtime-test"
+CONTAINER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 CGROUP_FILES = ("memory.max", "memory.swap.max", "cpu.max")
 SAFE_PROCESS_ENV = (
     "PATH", "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
@@ -75,6 +76,16 @@ def _required(values: Mapping[str, str], key: str, default: str | None = None) -
     if value != value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value):
         raise RunnerError(f"Invalid non-secret setting: {key}.")
     return value
+
+
+def _container_name(values: Mapping[str, str]) -> str:
+    name = _required(values, "PEERGOS_CONTAINER_NAME", CONTAINER_NAME)
+    if not CONTAINER_NAME_RE.fullmatch(name):
+        raise RunnerError(
+            "PEERGOS_CONTAINER_NAME must be 1-63 safe ASCII letters, digits, dots, underscores or hyphens, "
+            "starting with a letter or digit."
+        )
+    return name
 
 
 def _port(values: Mapping[str, str], key: str, default: str) -> int:
@@ -161,6 +172,7 @@ def _assert_configured_bindings_do_not_overlap(
 def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]:
     """Construct an argv allowlist. S3 settings are intentionally not read here."""
     image = _required(values, "PEERGOS_IMAGE")
+    container_name = _container_name(values)
     if not IMAGE_RE.fullmatch(image) or not ("@sha256:" in image or ":" in image.rsplit("/", 1)[-1]):
         raise RunnerError("PEERGOS_IMAGE must be an explicitly tagged or digest-pinned image.")
     domain = _required(values, "PEERGOS_DOMAIN")
@@ -213,7 +225,7 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
         raise RunnerError("Peergos account defaults must be positive integers.")
 
     return [
-        "podman", "run", "--detach", "--pull=never", "--name", CONTAINER_NAME,
+        "podman", "run", "--detach", "--pull=never", "--name", container_name,
         "--memory", _required(values, "PEERGOS_MEMORY_LIMIT"),
         "--memory-swap", _required(values, "PEERGOS_MEMORY_SWAP_LIMIT"),
         "--cpus", cpu,
@@ -479,9 +491,12 @@ def _check_host(command_runner: Callable[..., subprocess.CompletedProcess[str]])
         raise RunnerError("A rootless Podman host with cgroups v2 is required.")
 
 
-def _assert_container_name_free(command_runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
+def _assert_container_name_free(
+    command_runner: Callable[..., subprocess.CompletedProcess[str]],
+    container_name: str,
+) -> None:
     result = command_runner(
-        ["podman", "container", "exists", CONTAINER_NAME],
+        ["podman", "container", "exists", container_name],
         capture_output=True,
         text=True,
         check=False,
@@ -489,7 +504,7 @@ def _assert_container_name_free(command_runner: Callable[..., subprocess.Complet
         env=_safe_process_environment(),
     )
     if result.returncode == 0:
-        raise RunnerError(f"A container named {CONTAINER_NAME} already exists; inspect it before proceeding.")
+        raise RunnerError(f"A container named {container_name} already exists; choose an unused name before proceeding.")
     if result.returncode != 1:
         raise RunnerError("Could not safely check the Peergos container name.")
 
@@ -641,9 +656,12 @@ def _assert_ports_free(
                 raise RunnerError("A required Peergos host port is unavailable; refusing to start.")
 
 
-def _stop_safely(command_runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
+def _stop_safely(
+    command_runner: Callable[..., subprocess.CompletedProcess[str]],
+    container_name: str,
+) -> None:
     command_runner(
-        ["podman", "stop", "--time", "10", CONTAINER_NAME],
+        ["podman", "stop", "--time", "10", container_name],
         capture_output=True,
         text=True,
         check=False,
@@ -676,6 +694,7 @@ def main(
         args = _parse_args(argv)
         builder = _load_builder()
         values = builder.parse_env(args.env_file)
+        container_name = _container_name(values)
         config_path = config_path_for(values)
         if args.dry_run:
             validate_existing_config(values, config_path, builder)
@@ -696,7 +715,7 @@ def main(
             if not (0 < cpu_limit <= 64):
                 raise RunnerError("PEERGOS_CPU_LIMIT must be between 0 and 64.")
             _check_host(command_runner)
-            _assert_container_name_free(command_runner)
+            _assert_container_name_free(command_runner, container_name)
             _assert_ports_free(values)
             check_resource_gate(proc_root=proc_root, sleeper=sleeper)
             # Test effective cgroups before creating/mounting the S3 config or
@@ -723,7 +742,7 @@ def main(
             return 3
         try:
             verify_cgroup_limits(
-                CONTAINER_NAME,
+                container_name,
                 parse_size(values["PEERGOS_MEMORY_LIMIT"]),
                 parse_size(values["PEERGOS_MEMORY_SWAP_LIMIT"]),
                 float(values["PEERGOS_CPU_LIMIT"]),
@@ -731,7 +750,7 @@ def main(
                 process_env=_safe_process_environment(),
             )
         except (RunnerError, OSError, subprocess.SubprocessError):
-            _stop_safely(command_runner)
+            _stop_safely(command_runner, container_name)
             raise
         print("Peergos started with verified memory, swap, and CPU cgroup limits.")
         print("The direct HTTP endpoint is available at the configured VPN host and web port; Caddy/TLS is not started by this runner.")
