@@ -1342,6 +1342,101 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         )
         self.assertNotIn("guuu-peergos-test", repr(calls))
 
+    def test_controller_marks_ready_after_hard_no_swap_readback_before_long_first_sleep(self):
+        controller = load_resource_controller()
+        budget_module = load_resource_budget()
+        events = []
+        cgroup = self.cgroup_output(self.HARD_MEMORY, self.HARD_CPU)
+        targets = budget_module.ResourceTargets(
+            memory_high_bytes=self.HARD_MEMORY // 2,
+            cpu_limit_cpus=0.5,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+
+        def fake_command(args, **kwargs):
+            events.append(("command", list(args)))
+            if args[:3] == ["podman", "inspect", "--format"]:
+                return self.completed(stdout="true\n")
+            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
+                return self.completed(stdout=cgroup)
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            ready_file = Path(temporary) / "controller.ready"
+            with (
+                mock.patch.object(controller, "allowed_cpu_ids", return_value=frozenset({0})),
+                mock.patch.object(controller, "read_cpu_snapshot", return_value={0: (100, 50)}),
+                mock.patch.object(controller, "read_mem_available_bytes", return_value=4 * self.GIB),
+                mock.patch.object(controller, "effective_resource_envelope", return_value=(4 * self.GIB, 1.0)),
+                mock.patch.object(controller, "idle_fraction_between", return_value=0.5),
+                mock.patch.object(controller, "control_iteration", return_value=targets),
+            ):
+                def sleeper(seconds):
+                    events.append(("sleep", seconds))
+                    self.assertTrue(ready_file.is_file(), "readiness must be observable before the first wait")
+                    self.assertEqual("ready\n", ready_file.read_text(encoding="ascii"))
+
+                result = controller.run_controller(
+                    self.CONTAINER_ID,
+                    self.HARD_MEMORY,
+                    self.HARD_CPU,
+                    30,
+                    300,
+                    ready_file,
+                    command_runner=fake_command,
+                    sleeper=sleeper,
+                    proc_root=Path(temporary),
+                    max_iterations=1,
+                )
+
+        self.assertEqual(0, result)
+        cgroup_read_index = next(
+            index for index, (kind, args) in enumerate(events)
+            if kind == "command" and args[:3] == ["podman", "exec", self.CONTAINER_ID]
+        )
+        sleep_index = next(index for index, (kind, _value) in enumerate(events) if kind == "sleep")
+        self.assertLess(cgroup_read_index, sleep_index, "hard/no-swap readback must precede readiness and sleep")
+        self.assertEqual(300, events[sleep_index][1], "the test passes the maximum interval without real waiting")
+
+    def test_runner_controller_readiness_timeout_is_bounded_and_stops_its_unit(self):
+        runner = load_runner()
+        calls = []
+        sleeps = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[0] == "systemd-run":
+                return self.completed()
+            if args[:3] == ["systemctl", "--user", "stop"]:
+                return self.completed()
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime_dir = Path(temporary)
+            runtime_dir.chmod(0o700)
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime_dir)}):
+                with self.assertRaisesRegex(runner.RunnerError, "did not verify its first update"):
+                    runner.start_resource_controller(
+                        self.CONTAINER_ID,
+                        self.HARD_MEMORY,
+                        self.HARD_CPU,
+                        30,
+                        300,
+                        command_runner=fake_command,
+                        sleeper=sleeps.append,
+                        readiness_timeout_seconds=3,
+                    )
+
+        unit = f"guuu-peergos-resource-controller-{self.CONTAINER_ID[:12]}"
+        start_call = next(call for call in calls if call[0] == "systemd-run")
+        stop_call = next(call for call in calls if call[:3] == ["systemctl", "--user", "stop"])
+        self.assertIn(f"--unit={unit}", start_call)
+        self.assertIn("--container-id", start_call)
+        self.assertEqual(["systemctl", "--user", "stop", unit], stop_call)
+        self.assertEqual([1, 1, 1], sleeps, "readiness timeout uses a finite mock wait count")
+
 
 class PeergosResourceGateTests(HermeticRunnerTestCase):
     PAGE_SIZE = 4096
