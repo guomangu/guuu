@@ -155,6 +155,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .progress-state-warning[hidden] { display: none; }
 .progress-state-warning p { margin: 0; }
 :root[data-theme="light"] .progress-state-warning { border-color: var(--status-error-border); background: var(--status-error-background); color: var(--status-error-text); }
+.catalog-save-warning { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 18px; padding: 11px 14px; border: 1px solid rgba(255,124,124,.3); border-radius: 8px; background: rgba(255,90,90,.08); color: #ffb1b1; font-size: 13px; }
+.catalog-save-warning[hidden] { display: none; }
+.catalog-save-warning p { margin: 0; }
+:root[data-theme="light"] .catalog-save-warning { border-color: var(--status-error-border); background: var(--status-error-background); color: var(--status-error-text); }
 .view { display: none; animation: appear .24s ease; }
 .view.is-visible { display: block; }
 @keyframes appear { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
@@ -299,6 +303,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .page-shell { padding: 20px 17px 48px; }
   .progress-state-warning { align-items: stretch; flex-direction: column; gap: 10px; }
   .progress-state-warning .button { align-self: flex-start; }
+  .catalog-save-warning { align-items: stretch; flex-direction: column; gap: 10px; }
+  .catalog-save-warning .button { align-self: flex-start; }
   .hero { min-height: 420px; margin-bottom: 39px; }
   .hero-content { padding: 30px 24px; }
   .hero h2 { font-size: 43px; }

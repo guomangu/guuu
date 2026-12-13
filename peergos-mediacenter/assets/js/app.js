@@ -19,6 +19,10 @@
     progressReadError: '',
     progressWriteError: '',
     progressRetryReadError: '',
+    catalogSavePendingSnapshot: null,
+    catalogSavePromise: null,
+    catalogSaveBlocked: false,
+    catalogSaveError: '',
     activeView: 'home',
     activeCategory: 'movie',
     selected: null,
@@ -208,6 +212,24 @@
   }
 
   function hideStatus() { showStatus(''); }
+
+  function updateCatalogSaveWarning() {
+    const warning = $('#catalog-save-warning');
+    if (!warning) return;
+    const message = $('#catalog-save-message');
+    const retry = $('#retry-catalog-save');
+    const visible = state.catalogSaveBlocked && Boolean(state.catalogSavePendingSnapshot);
+    warning.hidden = !visible;
+    if (!visible) return;
+    if (message) {
+      message.textContent = state.catalogSaveError
+        || 'Scan terminé — cache catalogue non sauvegardé. Les résultats restent affichés; réessayez sans relancer le scan.';
+    }
+    if (retry) {
+      retry.textContent = state.catalogSavePromise ? 'Sauvegarde en cours…' : 'Réessayer la sauvegarde';
+      retry.disabled = Boolean(state.catalogSavePromise || state.scanningLibrary);
+    }
+  }
 
   function setThemeAndLanguage() {
     const params = new URLSearchParams(window.location.search);
@@ -1085,12 +1107,80 @@
     }
   }
 
+  function saveCatalogSnapshot(snapshot = null) {
+    if (snapshot !== null && snapshot !== undefined) {
+      if (!snapshot || !Array.isArray(snapshot.items) || !Array.isArray(snapshot.grantIds)) {
+        state.catalogSaveBlocked = true;
+        state.catalogSaveError = 'Le catalogue n’a pas pu être préparé pour sa sauvegarde.';
+        updateCatalogSaveWarning();
+        return Promise.resolve(false);
+      }
+      // The scanner replaces state.items instead of mutating its array, so this
+      // stable document can share the items reference without copying the catalog.
+      state.catalogSavePendingSnapshot = Object.freeze({
+        items: snapshot.items,
+        grantIds: Object.freeze(snapshot.grantIds.slice()),
+        scannedAt: snapshot.scannedAt
+      });
+    }
+    if (!state.catalogSavePendingSnapshot) return Promise.resolve(false);
+    if (state.catalogSavePromise) return state.catalogSavePromise;
+    if (!state.client || typeof state.client.writeData !== 'function') {
+      state.catalogSaveBlocked = true;
+      state.catalogSaveError = 'Scan terminé — cache catalogue non sauvegardé. Le stockage est indisponible; réessayez sans relancer le scan.';
+      updateCatalogSaveWarning();
+      return Promise.resolve(false);
+    }
+
+    let request;
+    request = (async () => {
+      while (state.catalogSavePendingSnapshot) {
+        const snapshotToWrite = state.catalogSavePendingSnapshot;
+        try {
+          await state.client.writeData('catalog.json', snapshotToWrite);
+        } catch (error) {
+          state.catalogSaveBlocked = true;
+          state.catalogSaveError = 'Scan terminé — cache catalogue non sauvegardé. Les résultats restent affichés; réessayez sans relancer le scan.';
+          console.warn('Impossible de sauvegarder le catalogue', error);
+          updateCatalogSaveWarning();
+          return false;
+        }
+        if (state.catalogSavePendingSnapshot === snapshotToWrite) {
+          state.catalogSavePendingSnapshot = null;
+        }
+      }
+      state.catalogSaveBlocked = false;
+      state.catalogSaveError = '';
+      updateCatalogSaveWarning();
+      return true;
+    })().finally(() => {
+      if (state.catalogSavePromise === request) state.catalogSavePromise = null;
+      updateCatalogSaveWarning();
+      if (state.catalogSavePendingSnapshot && !state.catalogSaveBlocked) {
+        void saveCatalogSnapshot();
+      }
+    });
+    state.catalogSavePromise = request;
+    updateCatalogSaveWarning();
+    return request;
+  }
+
+  function retryCatalogSave() {
+    if (state.scanningLibrary || !state.catalogSavePendingSnapshot) return Promise.resolve(false);
+    if (state.catalogSavePromise) return state.catalogSavePromise;
+    return saveCatalogSnapshot();
+  }
+
   async function scanLibrary() {
     if (state.uploadQueue && state.uploadQueue.getState().running) {
       showStatus('La bibliothèque ne peut pas être scannée pendant un transfert.', 'info');
       return;
     }
     if (state.scanningLibrary) return;
+    if (state.catalogSavePromise) {
+      showStatus('Attendez la fin de la sauvegarde du catalogue avant de lancer un nouveau scan.', 'info');
+      return;
+    }
     if (!state.client || !window.MediaScanner || typeof window.MediaScanner.scan !== 'function') {
       showStatus('Le scanner de bibliothèque n’est pas disponible.', 'error');
       return;
@@ -1102,20 +1192,32 @@
     }
     state.scanningLibrary = true;
     renderUploadQueue();
+    updateCatalogSaveWarning();
     try {
       showStatus('Scan de vos dossiers accordés…', 'loading');
       const result = await window.MediaScanner.scan(state.client, grants);
       state.items = Array.isArray(result) ? result : Array.isArray(result?.items) ? result.items : [];
-      await state.client.writeData('catalog.json', { items: state.items, grantIds: grants.map((grant) => grant.grantId), scannedAt: Date.now() }).catch(() => {});
+      renderHome();
+      renderLibrary();
       if (!state.progressReady) await loadProgress();
       renderHome();
       renderLibrary();
-      hideStatus();
-      if (!state.items.length) showStatus('Scan terminé. Aucun média compatible n’a été trouvé dans les dossiers accordés.', 'info');
+      const saved = await saveCatalogSnapshot({
+        items: state.items,
+        grantIds: grants.map((grant) => grant.grantId),
+        scannedAt: Date.now()
+      });
+      if (saved) {
+        hideStatus();
+        if (!state.items.length) showStatus('Scan terminé. Aucun média compatible n’a été trouvé dans les dossiers accordés.', 'info');
+      } else {
+        showStatus('Scan terminé — cache catalogue non sauvegardé. Réessayez sans relancer le scan.', 'error');
+      }
     } catch (error) {
       showStatus(error.message || 'Le scan a échoué. Vérifiez le dossier accordé puis réessayez.', 'error');
     } finally {
       state.scanningLibrary = false;
+      updateCatalogSaveWarning();
       renderUploadQueue();
     }
   }
@@ -1787,6 +1889,21 @@
     }));
     $$('[data-view]').filter((button) => !button.classList.contains('nav-link')).forEach((button) => button.addEventListener('click', () => openLibrary(button.dataset.view)));
     $('#scan-button').addEventListener('click', scanLibrary);
+    $('#retry-catalog-save').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      if (button.disabled || state.catalogSavePromise || state.scanningLibrary) return;
+      button.disabled = true;
+      try {
+        const saved = await retryCatalogSave();
+        if (saved) {
+          showStatus('Le catalogue a été sauvegardé sans relancer le scan.', 'success');
+        } else if (state.catalogSaveBlocked) {
+          showStatus('Nouvelle tentative de sauvegarde échouée; résultats conservés, aucun rescan effectué.', 'error');
+        }
+      } finally {
+        updateCatalogSaveWarning();
+      }
+    });
     $('#retry-progress-state').addEventListener('click', async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
