@@ -1516,11 +1516,54 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
 
 
 def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
+    def as_json_integer(number: Any) -> int | None:
+        if isinstance(number, bool):
+            return None
+        if isinstance(number, int):
+            return number
+        if isinstance(number, float) and math.isfinite(number) and number.is_integer():
+            return int(number)
+        return None
+
+    def safe_relative_file(path: Any) -> bool:
+        if (
+            not isinstance(path, str)
+            or not path
+            or len(path) > 255
+            or "\\" in path
+            or any(unicodedata.category(char) == "Cc" for char in path)
+        ):
+            return False
+        parts = path.split("/")
+        return not PurePosixPath(path).is_absolute() and all(part not in {"", ".."} for part in parts)
+
+    def safe_https_url(url: Any) -> bool:
+        if not isinstance(url, str) or len(url) > 2048 or not url.startswith("https://"):
+            return False
+        if "\\" in url or any(char.isspace() or unicodedata.category(char) == "Cc" for char in url):
+            return False
+        try:
+            parsed_url = urllib.parse.urlsplit(url)
+            _port = parsed_url.port
+        except ValueError:
+            return False
+        return bool(parsed_url.netloc and parsed_url.hostname) and parsed_url.username is None and parsed_url.password is None
+
     allowed = {"schemaVersion", "type", "title", "originalTitle", "year", "releaseDate", "airDate", "overview", "genres", "rating", "durationMinutes", "cast",
                "videoFile", "audioFile", "comicFile", "coverFile", "posterFile", "backdropFile", "subtitles", "source",
                "seriesTitle", "seasonNumber", "episodeNumber", "artist", "album", "trackNumber", "discNumber",
                "author", "narrator", "isbn", "volumeNumber", "pageCount", "language", "credits", "chapters", "tracks"}
-    if not isinstance(value, dict) or type(value.get("schemaVersion")) is not int or value.get("schemaVersion") != 1 or value.get("type") not in {"movie", "series", "episode", "music", "audiobook", "comic"} or not isinstance(value.get("title"), str) or not value.get("title"):
+    if not isinstance(value, dict):
+        raise IngestError("Metadata did not satisfy the phase 5 schema requirements.")
+    schema_version = as_json_integer(value.get("schemaVersion"))
+    media_type = value.get("type")
+    if (
+        schema_version != 1
+        or not isinstance(media_type, str)
+        or media_type not in {"movie", "series", "episode", "music", "audiobook", "comic"}
+        or not isinstance(value.get("title"), str)
+        or not value.get("title")
+    ):
         raise IngestError("Metadata did not satisfy the phase 5 schema requirements.")
     unknown = set(value) - allowed
     if unknown:
@@ -1529,39 +1572,51 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
         if field in value and value[field] is None:
             raise IngestError(f"Metadata {field} has an invalid value.")
     normalized = {key: item for key, item in value.items() if item is not None}
+    normalized["schemaVersion"] = 1
     media_type = normalized["type"]
     required_file = {"movie": "videoFile", "episode": "videoFile", "music": "audioFile",
                      "audiobook": "audioFile", "comic": "comicFile"}.get(media_type)
     if required_file and required_file not in normalized:
         raise IngestError("Metadata is missing the media file field required by its type.")
+    if media_type == "series" and any(field in normalized for field in ("videoFile", "audioFile")):
+        raise IngestError("Series metadata must not contain a videoFile or audioFile.")
     if "tracks" in normalized:
         tracks = normalized["tracks"]
         if media_type != "music" or not isinstance(tracks, list) or not 1 <= len(tracks) <= MAX_MUSIC_TRACKS:
             raise IngestError(f"Music tracks must be a non-empty list of at most {MAX_MUSIC_TRACKS} entries.")
         seen_audio_files: set[str] = set()
+        validated_tracks: list[dict[str, Any]] = []
         for track in tracks:
             if not isinstance(track, dict) or set(track) - {"audioFile", "title", "trackNumber", "discNumber"} or not {"audioFile", "title"}.issubset(track):
                 raise IngestError("Each music track must provide only audioFile, title, and optional track/disc numbers.")
+            validated_track = dict(track)
             filename = track["audioFile"]
-            relative = PurePosixPath(filename) if isinstance(filename, str) else None
-            if relative is None or not filename or "\\" in filename or relative.is_absolute() or ".." in relative.parts or relative.name != filename:
-                raise IngestError("Music track audioFile must be a safe filename in the album directory.")
-            identity = unicodedata.normalize("NFC", filename).casefold()
+            if not safe_relative_file(filename):
+                raise IngestError("Music track audioFile must be a safe relative path of at most 255 characters.")
+            identity = unicodedata.normalize("NFC", PurePosixPath(filename).as_posix()).casefold()
             if identity in seen_audio_files:
                 raise IngestError("Music tracks must not repeat an audioFile entry.")
             seen_audio_files.add(identity)
-            track_title = track["title"]
+            track_title = validated_track["title"]
             if not isinstance(track_title, str) or not track_title.strip() or len(track_title) > 300 or any(unicodedata.category(char) == "Cc" for char in track_title):
                 raise IngestError("Music track titles must be clean text of at most 300 characters.")
             for number_field, maximum in (("trackNumber", 9999), ("discNumber", 999)):
-                if number_field in track and (isinstance(track[number_field], bool) or not isinstance(track[number_field], int) or not 1 <= track[number_field] <= maximum):
-                    raise IngestError(f"Music track {number_field} must be between 1 and {maximum}.")
+                if number_field in validated_track:
+                    normalized_number = as_json_integer(validated_track[number_field])
+                    if normalized_number is None or not 1 <= normalized_number <= maximum:
+                        raise IngestError(f"Music track {number_field} must be between 1 and {maximum}.")
+                    validated_track[number_field] = normalized_number
+            validated_tracks.append(validated_track)
         if normalized.get("audioFile") != tracks[0]["audioFile"]:
             raise IngestError("Music metadata audioFile must reference the first track for legacy readers.")
+        normalized["tracks"] = validated_tracks
     if media_type == "episode" and not all(key in normalized for key in ("seriesTitle", "seasonNumber", "episodeNumber")):
         raise IngestError("Episode metadata is missing its series, season, or episode number.")
-    if "year" in normalized and (isinstance(normalized["year"], bool) or not isinstance(normalized["year"], int) or not 1800 <= normalized["year"] <= 2200):
-        raise IngestError("Metadata year must be an integer from 1800 through 2200.")
+    if "year" in normalized:
+        normalized_year = as_json_integer(normalized["year"])
+        if normalized_year is None or not 1800 <= normalized_year <= 2200:
+            raise IngestError("Metadata year must be an integer from 1800 through 2200.")
+        normalized["year"] = normalized_year
     for field in ("releaseDate", "airDate"):
         if field in normalized and normalized_iso_date(normalized[field]) is None:
             raise IngestError(f"Metadata {field} must be a real ISO calendar date (YYYY-MM-DD).")
@@ -1572,7 +1627,6 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
     if "rating" in normalized and (isinstance(normalized["rating"], bool) or not isinstance(normalized["rating"], (int, float)) or not 0 <= normalized["rating"] <= 10):
         raise IngestError("Metadata rating must be between 0 and 10.")
     integer_bounds = {
-        "durationMinutes": (0, None),
         "seasonNumber": (0, 999),
         "episodeNumber": (0, 9999),
         "trackNumber": (1, 9999),
@@ -1583,32 +1637,55 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
     for field, (minimum, maximum) in integer_bounds.items():
         if field not in normalized:
             continue
-        number = normalized[field]
-        if (
-            isinstance(number, bool)
-            or not isinstance(number, int)
-            or number < minimum
-            or (maximum is not None and number > maximum)
-        ):
+        number = as_json_integer(normalized[field])
+        if number is None or number < minimum or (maximum is not None and number > maximum):
             raise IngestError(f"Metadata {field} has an invalid value.")
-    for field in ("title", "originalTitle", "overview", "seriesTitle", "artist", "album", "author", "narrator", "language", "isbn"):
+        normalized[field] = number
+    if "durationMinutes" in normalized:
+        duration = normalized["durationMinutes"]
+        if (
+            isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or (isinstance(duration, float) and not math.isfinite(duration))
+            or duration < 0
+        ):
+            raise IngestError("Metadata durationMinutes must be a finite non-negative number.")
+    string_max_lengths = {
+        "title": 300,
+        "originalTitle": 300,
+        "overview": 20000,
+        "seriesTitle": 300,
+        "artist": 300,
+        "album": 300,
+        "author": 300,
+        "narrator": 300,
+        "isbn": 64,
+        "language": 35,
+    }
+    for field in string_max_lengths:
         if field in normalized and not isinstance(normalized[field], str):
             raise IngestError(f"Metadata {field} must be a string.")
-    if "overview" in normalized and len(normalized["overview"]) > 20000:
-        raise IngestError("Metadata overview must be at most 20000 characters.")
+        if field in normalized and len(normalized[field]) > string_max_lengths[field]:
+            raise IngestError(f"Metadata {field} must be at most {string_max_lengths[field]} characters.")
+    if "seriesTitle" in normalized and not normalized["seriesTitle"]:
+        raise IngestError("Metadata seriesTitle must not be empty.")
+    if "isbn" in normalized:
+        compact_isbn = re.sub(r"[\s-]", "", normalized["isbn"])
+        if not re.fullmatch(r"(?:[0-9]{9}[0-9Xx]|[0-9]{13})", compact_isbn):
+            raise IngestError("ISBN must contain 10 or 13 digits (the final ISBN-10 character may be X).")
+        normalized["isbn"] = compact_isbn
     for field in ("genres", "cast"):
         if field in normalized and (not isinstance(normalized[field], list) or not all(isinstance(item, str) for item in normalized[field])):
             raise IngestError(f"Metadata {field} must be a list of strings.")
-    if "isbn" in normalized:
-        compact_isbn = re.sub(r"[\s-]", "", normalized["isbn"])
-        if not re.fullmatch(r"(?:\d{9}[\dXx]|\d{13})", compact_isbn):
-            raise IngestError("ISBN must contain 10 or 13 digits (the final ISBN-10 character may be X).")
+    genre_items = normalized.get("genres", [])
+    if len(genre_items) > 30 or any(not item or len(item) > 100 for item in genre_items) or len(set(genre_items)) != len(genre_items):
+        raise IngestError("Metadata genres must be unique non-empty strings of at most 100 characters, with at most 30 entries.")
+    cast_items = normalized.get("cast", [])
+    if len(cast_items) > 50 or any(not item or len(item) > 200 for item in cast_items):
+        raise IngestError("Metadata cast must contain at most 50 non-empty names of at most 200 characters.")
     for field in ("videoFile", "audioFile", "comicFile", "coverFile", "posterFile", "backdropFile"):
-        if field in normalized:
-            path = normalized[field]
-            relative = PurePosixPath(path) if isinstance(path, str) else None
-            if relative is None or not path or "\\" in path or relative.is_absolute() or ".." in relative.parts:
-                raise IngestError(f"Metadata {field} must be a safe relative path.")
+        if field in normalized and not safe_relative_file(normalized[field]):
+            raise IngestError(f"Metadata {field} must be a safe relative path of at most 255 characters.")
     if "subtitles" in normalized:
         subtitles = normalized["subtitles"]
         if not isinstance(subtitles, list):
@@ -1622,9 +1699,8 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
                 raise IngestError("Subtitle lang must be a lowercase two- or three-letter code with an optional uppercase region.")
             if len(item["label"]) > 100:
                 raise IngestError("Subtitle label must be at most 100 characters.")
-            path = PurePosixPath(item["file"])
-            if "\\" in item["file"] or path.is_absolute() or ".." in path.parts:
-                raise IngestError("Subtitle file path must be relative and safe.")
+            if not safe_relative_file(item["file"]):
+                raise IngestError("Subtitle file path must be a safe relative path of at most 255 characters.")
     if "chapters" in normalized:
         chapters = normalized["chapters"]
         if media_type != "audiobook" or not isinstance(chapters, list) or not 1 <= len(chapters) <= MAX_AUDIOBOOK_CHAPTERS:
@@ -1649,24 +1725,49 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
     if "source" in normalized:
         source = normalized["source"]
         source_allowed = {"provider", "id", "mediaType", "url", "retrievedAt"}
-        if not isinstance(source, dict) or set(source) - source_allowed or source.get("provider") not in {"TMDb", "manual", "other"}:
+        if (
+            not isinstance(source, dict)
+            or set(source) - source_allowed
+            or not isinstance(source.get("provider"), str)
+            or source.get("provider") not in {"TMDb", "manual", "other"}
+        ):
             raise IngestError("Metadata source did not satisfy the provenance schema.")
-        if "mediaType" in source and source["mediaType"] not in {"movie", "tv"}:
+        source = dict(source)
+        normalized["source"] = source
+        if "mediaType" in source and (
+            not isinstance(source["mediaType"], str)
+            or source["mediaType"] not in {"movie", "tv"}
+        ):
             raise IngestError("Metadata source mediaType must be movie or tv.")
-        if "id" in source and (isinstance(source["id"], bool) or not isinstance(source["id"], (int, str))):
-            raise IngestError("Metadata source id must be a string or integer.")
-        if "url" in source and (not isinstance(source["url"], str) or not source["url"].startswith("https://")):
+        if "id" in source:
+            source_id = source["id"]
+            if isinstance(source_id, str):
+                if not source_id:
+                    raise IngestError("Metadata source id must be a non-empty string or integer.")
+            else:
+                normalized_source_id = as_json_integer(source_id)
+                if normalized_source_id is None:
+                    raise IngestError("Metadata source id must be a string or integer.")
+                source["id"] = normalized_source_id
+        if "url" in source and not safe_https_url(source["url"]):
             raise IngestError("Metadata source URL must use HTTPS.")
         if "retrievedAt" in source:
+            if not isinstance(source["retrievedAt"], str):
+                raise IngestError("Metadata source retrievedAt must be an ISO 8601 timestamp string.")
             try:
-                datetime.fromisoformat(str(source["retrievedAt"]).replace("Z", "+00:00"))
+                datetime.fromisoformat(source["retrievedAt"].replace("Z", "+00:00"))
             except ValueError:
                 raise IngestError("Metadata source retrievedAt must be an ISO 8601 timestamp.") from None
-    if "credits" in normalized and (not isinstance(normalized["credits"], dict) or set(normalized["credits"]) - {"text", "url"} or not isinstance(normalized["credits"].get("text"), str)):
+    if "credits" in normalized and (
+        not isinstance(normalized["credits"], dict)
+        or set(normalized["credits"]) - {"text", "url"}
+        or "text" not in normalized["credits"]
+        or not isinstance(normalized["credits"].get("text"), str)
+    ):
         raise IngestError("Metadata credits must be an object with text and optional URL.")
     if "credits" in normalized and len(normalized["credits"]["text"]) > 500:
         raise IngestError("Metadata credits text must be at most 500 characters.")
-    if "credits" in normalized and "url" in normalized["credits"] and (not isinstance(normalized["credits"]["url"], str) or not normalized["credits"]["url"].startswith("https://")):
+    if "credits" in normalized and "url" in normalized["credits"] and not safe_https_url(normalized["credits"]["url"]):
         raise IngestError("Metadata credits URL must use HTTPS.")
     return normalized
 
@@ -1689,8 +1790,8 @@ def video_command(args: argparse.Namespace) -> None:
             raise IngestError("TV conversion requires both --season and --episode.")
         if isinstance(args.season, bool) or not isinstance(args.season, int) or not 0 <= args.season <= 999:
             raise IngestError("Season must be an integer from 0 through 999.")
-        if isinstance(args.episode, bool) or not isinstance(args.episode, int) or not 1 <= args.episode <= 9999:
-            raise IngestError("Episode must be an integer from 1 through 9999.")
+        if isinstance(args.episode, bool) or not isinstance(args.episode, int) or not 0 <= args.episode <= 9999:
+            raise IngestError("Episode must be an integer from 0 through 9999.")
     source = Path(args.input).expanduser().resolve()
     if not source.is_file():
         raise IngestError("Input must be an existing regular file.")
@@ -1738,12 +1839,40 @@ def video_command(args: argparse.Namespace) -> None:
     output_metadata_path = library_root / "metadata.json" if kind == "movie" else destination.parent / "metadata.json"
     # Fail before media work when any predictable output already exists.
     series_metadata_path = library_root / "metadata.json" if kind == "tv" else None
-    subtitle_paths = []
+    subtitle_paths: list[Path] = []
+    planned_subtitle_files: list[dict[str, str]] = []
     subtitle_streams = _subtitle_candidates(streams)
     for index, stream in enumerate(subtitle_streams):
-        lang, _label = _canonical_subtitle_language(stream.get("tags", {}).get("language") or args.subtitle_language or "und")
+        lang, label = _canonical_subtitle_language(stream.get("tags", {}).get("language") or args.subtitle_language or "und")
         prefix = f"{video_stem}." if kind == "tv" else ""
-        subtitle_paths.append(destination.parent / (f"{prefix}sub_{lang}.vtt" if index == 0 else f"{prefix}sub_{lang}_{index + 1}.vtt"))
+        filename = f"{prefix}sub_{lang}.vtt" if index == 0 else f"{prefix}sub_{lang}_{index + 1}.vtt"
+        subtitle_paths.append(destination.parent / filename)
+        planned_subtitle_files.append({"lang": lang, "label": label, "file": filename})
+    episode_metadata: dict[str, Any] | None = None
+    if kind == "movie":
+        metadata["videoFile"] = destination.name
+        metadata["subtitles"] = planned_subtitle_files
+    else:
+        episode_title = args.episode_title or f"Episode {args.episode}"
+        episode_metadata = {
+            "schemaVersion": 1,
+            "type": "episode",
+            "title": episode_title,
+            "originalTitle": episode_title,
+            "videoFile": destination.name,
+            "seriesTitle": title,
+            "seasonNumber": args.season,
+            "episodeNumber": args.episode,
+            "subtitles": planned_subtitle_files,
+            "source": metadata.get("source", {"provider": "manual"}),
+        }
+        if air_date:
+            episode_metadata["airDate"] = air_date
+
+    # Validate every sidecar before starting the expensive transcode or writing images.
+    metadata = _validated_metadata(metadata)
+    if episode_metadata is not None:
+        episode_metadata = _validated_metadata(episode_metadata)
     expected_outputs = [destination, output_metadata_path, *subtitle_paths]
     expected_outputs.extend(library_root / name for name in images if not (kind == "tv" and (library_root / name).exists()))
     if series_metadata_path is not None and not series_metadata_path.exists():
@@ -1759,18 +1888,10 @@ def video_command(args: argparse.Namespace) -> None:
         subtitle_files = extract_subtitles(source, destination.parent, streams, ffmpeg, args.subtitle_language,
                                            filename_prefix=subtitle_prefix, limits=limits)
         created.extend(destination.parent / item["file"] for item in subtitle_files)
-        if kind == "movie":
-            metadata["videoFile"] = destination.name
-            metadata["subtitles"] = subtitle_files
-        else:
-            episode_title = args.episode_title or f"Episode {args.episode}"
-            episode_metadata = {"schemaVersion": 1, "type": "episode", "title": episode_title,
-                                "originalTitle": episode_title,
-                                "videoFile": destination.name, "seriesTitle": title,
-                                "seasonNumber": args.season, "episodeNumber": args.episode,
-                                "subtitles": subtitle_files, "source": metadata.get("source", {"provider": "manual"})}
-            if air_date:
-                episode_metadata["airDate"] = air_date
+        if subtitle_files != planned_subtitle_files:
+            raise IngestError("Subtitle metadata changed after preflight validation; outputs were rolled back.")
+        if episode_metadata is not None:
+            episode_metadata["subtitles"] = subtitle_files
         for filename, image_data in images.items():
             image_destination = library_root / filename
             if kind == "tv" and image_destination.exists():
