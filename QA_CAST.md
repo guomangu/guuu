@@ -81,3 +81,13 @@ explicite avant l’implémentation.
 - Aucun navigateur/serveur, grant, média utilisateur ou service Peergos n’a été
   utilisé dans ce worker. Le test ne valide ni AirPlay, ni Cast, ni Smart View
   sur matériel.
+
+## Addendum Cycle 73 — découverte passive
+
+L’autorisation ponctuelle de découverte a été exercée uniquement par trois
+requêtes mDNS/DNS-SD multicast ciblées. Aucune annonce PTR/TXT n’a été reçue;
+aucun téléviseur n’a été associé, commandé ou utilisé pour lire/transmettre un
+média. Le protocole, le résultat nul et ses limites sont consignés dans
+[`QA_CAST_DISCOVERY.md`](QA_CAST_DISCOVERY.md). Ce résultat n’établit pas
+l’absence d’un appareil ou d’une capacité et ne change ni l’architecture ni
+l’interface Cast.
