@@ -1336,6 +1336,179 @@ class VideoCommandTests(unittest.TestCase):
 
 
 class SchemaTests(unittest.TestCase):
+    def _assert_formal_record(self, validator, sidecar_path):
+        """Validate the bytes written by the pipeline, not a reconstructed mapping."""
+        raw_text = sidecar_path.read_text(encoding="utf-8")
+        record = json.loads(raw_text)
+        errors = sorted(validator.iter_errors(record), key=lambda error: repr(list(error.absolute_path)))
+        self.assertEqual(
+            [],
+            errors,
+            f"{sidecar_path} failed Draft 2020-12 validation: "
+            + "; ".join(error.message for error in errors),
+        )
+        return record
+
+    def test_draft_2020_12_schema_and_pipeline_sidecars_validate_formally(self):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        limits = {
+            "MEDIA_FFMPEG_THREADS": 1,
+            "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 30,
+            "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60,
+            "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+            "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+            "MEDIA_MAX_INPUT_BYTES": 1024**2,
+            "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+        }
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "library"
+
+            # The video transcode/probe functions are deterministic mocks. The
+            # source is synthetic bytes and never opened by an external tool.
+            movie_source = root / "movie-source.mkv"
+            movie_source.write_bytes(b"tiny synthetic movie source")
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(ingest_media, "load_media_limits", return_value=limits))
+                for patcher in VideoCommandTests._patch_pipeline():
+                    stack.enter_context(patcher)
+                ingest_media.video_command(VideoCommandTests._args(movie_source, output))
+            movie_metadata_path = output / "Films" / "Inception (2010)" / "metadata.json"
+            movie = self._assert_formal_record(validator, movie_metadata_path)
+            self.assertEqual("movie", movie["type"])
+
+            episode_source = root / "episode-source.mkv"
+            episode_source.write_bytes(b"tiny synthetic episode source")
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(ingest_media, "load_media_limits", return_value=limits))
+                for patcher in VideoCommandTests._patch_pipeline():
+                    stack.enter_context(patcher)
+                ingest_media.video_command(VideoCommandTests._args(episode_source, output, "tv", 1, 2))
+            series_dir = output / "Series" / "Example Series (2024)"
+            series = self._assert_formal_record(validator, series_dir / "metadata.json")
+            episode_path = series_dir / "Saison 01" / "S01E02 - Pilot" / "metadata.json"
+            episode = self._assert_formal_record(validator, episode_path)
+            self.assertEqual("series", series["type"])
+            self.assertEqual("episode", episode["type"])
+
+            first_track = root / "01-first.mp3"
+            second_track = root / "02-second.mp3"
+            first_track.write_bytes(b"tiny synthetic track one")
+            second_track.write_bytes(b"tiny synthetic track two")
+            ingest_media.stage_command(StagingTests.music_args(
+                first_track, output, track_title="First", track_number=1, disc_number=1,
+            ))
+            ingest_media.stage_command(StagingTests.music_args(
+                second_track, output, track_title="Second", track_number=2, disc_number=1,
+            ))
+            album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+            album = self._assert_formal_record(validator, album_dir / "metadata.json")
+            self.assertEqual("music", album["type"])
+            self.assertEqual(2, len(album["tracks"]))
+
+            # A pre-tracks-format sidecar is a real legacy file fixture. Validate
+            # it as-is, then append via the pipeline and validate the resulting
+            # on-disk sidecar too.
+            legacy_dir = output / "Musique" / "Legacy Artist" / "Legacy Album"
+            legacy_dir.mkdir(parents=True)
+            legacy_track = legacy_dir / "01-legacy.mp3"
+            legacy_track.write_bytes(b"tiny legacy track")
+            legacy_metadata_path = legacy_dir / "metadata.json"
+            legacy_record = {
+                "schemaVersion": 1,
+                "type": "music",
+                "title": "Legacy Album",
+                "artist": "Legacy Artist",
+                "album": "Legacy Album",
+                "audioFile": legacy_track.name,
+                "trackNumber": 1,
+                "discNumber": 1,
+                "source": {"provider": "manual"},
+            }
+            legacy_metadata_path.write_text(json.dumps(legacy_record), encoding="utf-8")
+            checked_legacy = self._assert_formal_record(validator, legacy_metadata_path)
+            self.assertNotIn("tracks", checked_legacy)
+            new_legacy_track = root / "02-new.mp3"
+            new_legacy_track.write_bytes(b"tiny appended track")
+            ingest_media.stage_command(StagingTests.music_args(
+                new_legacy_track,
+                output,
+                artist="Legacy Artist",
+                album="Legacy Album",
+                track_title="Appended",
+                track_number=2,
+                disc_number=1,
+            ))
+            updated_legacy = self._assert_formal_record(validator, legacy_metadata_path)
+            self.assertEqual(2, len(updated_legacy["tracks"]))
+
+            book = root / "book.m4b"
+            book.write_bytes(b"tiny synthetic audiobook")
+            ingest_media.stage_command(StagingTests.audiobook_args(book, output))
+            book_metadata_path = output / "Podcasts" / "Example Book" / "metadata.json"
+            self.assertEqual("audiobook", self._assert_formal_record(validator, book_metadata_path)["type"])
+
+            comic = root / "issue.cbz"
+            comic.write_bytes(b"tiny synthetic comic")
+            comic_args = type("Args", (), {
+                "input": str(comic), "output_dir": str(output), "category": "comics",
+                "title": "Issue", "artist": None, "year": 2021, "overview": "Synthetic issue",
+            })()
+            ingest_media.stage_command(comic_args)
+            comic_metadata_path = output / "BD" / "Issue" / "metadata.json"
+            self.assertEqual("comic", self._assert_formal_record(validator, comic_metadata_path)["type"])
+
+            self.assertEqual(b"tiny synthetic movie source", movie_source.read_bytes())
+            self.assertEqual(b"tiny synthetic episode source", episode_source.read_bytes())
+            self.assertEqual(b"tiny synthetic track one", first_track.read_bytes())
+            self.assertEqual(b"tiny synthetic track two", second_track.read_bytes())
+
+    def test_date_format_checker_rejects_impossible_calendar_date(self):
+        from jsonschema import Draft202012Validator, FormatChecker, ValidationError
+
+        schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(schema)
+        movie = {
+            "schemaVersion": 1,
+            "type": "movie",
+            "title": "Synthetic movie",
+            "videoFile": "movie.mp4",
+            "releaseDate": "2024-02-29",
+        }
+
+        # JSON Schema treats format as an annotation unless a checker is passed.
+        # This project opts into only the stdlib-backed calendar-date check;
+        # URI and date-time remain annotation-only here.
+        annotation_only = Draft202012Validator(schema)
+        checked_dates = Draft202012Validator(
+            schema,
+            format_checker=FormatChecker(formats=["date"]),
+        )
+        annotation_only.validate({**movie, "releaseDate": "2024-02-30"})
+        checked_dates.validate(movie)
+        with self.assertRaises(ValidationError):
+            checked_dates.validate({**movie, "releaseDate": "2024-02-30"})
+        with self.assertRaises(ingest_media.IngestError):
+            ingest_media._validated_metadata({**movie, "releaseDate": "2024-02-30"})
+
+        unchecked_other_formats = {
+            **movie,
+            "source": {
+                "provider": "manual",
+                "url": "not a URI",
+                "retrievedAt": "not a date-time",
+            },
+        }
+        annotation_only.validate(unchecked_other_formats)
+        checked_dates.validate(unchecked_other_formats)
+        with self.assertRaises(ingest_media.IngestError):
+            ingest_media._validated_metadata(unchecked_other_formats)
+
     def test_schema_is_parseable_and_declares_required_media_types(self):
         schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
         self.assertEqual("object", schema["type"])
