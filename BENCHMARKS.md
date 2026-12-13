@@ -1020,7 +1020,9 @@ Le score du jalon est **I=5, A=9, E=3, S=(I×A)/E=15**. L'ambiguïté horaire af
 
 Les tests synthétiques couvrent les cas valides/refusés et un horodatage
 produit par TMDb mocké. Sur `main`, les tests ciblés timestamp + schema ont
-réussi **9/9**, et le module ingestion Phase 5 **74/74**. `py_compile`,
+réussi **9/9**, et le module ingestion Phase 5 **74/74** après rerun isolé.
+Le run parallèle initial a eu 1 échec et 1 erreur par contention du verrou
+global (sans `systemd-run`). `py_compile`,
 `pip check` et `git diff --check 32eb243..HEAD` après intégration du
 code/schema/tests passent; le diff-check final sera répété après fusion des
 présents livrables docs. Les commandes exactes et limites figurent dans

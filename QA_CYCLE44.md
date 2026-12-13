@@ -67,7 +67,10 @@ Résultat : **9/9 tests réussis**.
   -m unittest tests.phase5.test_ingest_media -v
 ```
 
-Résultat : **74/74 tests réussis** en 16,528 s.
+Le premier run lancé simultanément avec celui du worker a eu **1 échec et
+1 erreur**, tous deux dus à la contention du verrou global
+`/tmp/guuu-ffmpeg-<uid>.lock`; aucun `systemd-run` n'a été exécuté. Le rerun
+isolé sur `main` a réussi : **74/74 tests** en 16,438 s.
 
 Autres validations :
 
