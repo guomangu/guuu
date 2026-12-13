@@ -1933,3 +1933,43 @@ la Phase 4; les vérifications isolées ne s’ajoutent donc pas à ce compte. L
 test `test_project_validation_runner` passe également 7/7. Voir
 [`QA_CYCLE78.md`](QA_CYCLE78.md) pour les commandes, l’état BrowserOS et les
 limites de preuve.
+
+## Cycle 79 — contrat du préflight CLI Peergos
+
+### Audit et comparaison
+
+Le diagnostic de ressources doit pouvoir être vérifié sans déclencher le
+lanceur, interroger Podman ou divulguer sa configuration. Le cycle partage
+l’évaluation pure du budget de démarrage entre le préflight et le démarrage,
+et expose un statut borné ainsi que les mesures RAM/CPU et le palier swap
+utilisés pour la décision.
+
+| Source primaire | Pratique comparée | Décision et limite |
+|---|---|---|
+| [Podman `update`](https://docs.podman.io/en/stable/markdown/podman-update.1.html) | La réservation mémoire Podman et les contrôles cgroup ont des rôles distincts. | Le préflight reste une évaluation, sans commande Podman ni preuve d’application de limites runtime. |
+| [Linux cgroup v2, documentation noyau 6.6](https://docs.kernel.org/6.6/admin-guide/cgroup-v2.html) et [code noyau `page_counter.c`](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/%2B/6eb9466f75c175c44520954be7bf501fb5628f99/mm/page_counter.c) | Les valeurs de contrôle mémoire cgroup sont soumises à la granularité des pages; `memory.max` est distinct de `memory.high`. | Présenter les candidats RAM comme données du budget calculé; le préflight ne prétend pas avoir appliqué ces valeurs à un conteneur Peergos. |
+
+Le CLI `--preflight [--env-file PATH]` a un stdout à liste blanche et distingue
+`READY` (code 0), ressources bloquantes `BLOCKED` (code 1) et erreur de
+configuration/mesure (`Preflight: ERROR`, code 2). L’évaluation pure partagée
+est `compute_startup_assessment(...compute_startup_budget args) ->
+ResourceAssessment`; l’agrégation des mesures est
+`preflight_resources(values, proc_root, cgroup_root, sleeper) ->
+PreflightDiagnostics`. Le contrat et les champs autorisés sont détaillés dans
+[`QA_CYCLE79.md`](QA_CYCLE79.md). Les sources décrivent les interfaces
+générales; elles ne prouvent ni la capacité courante de la machine ni le
+fonctionnement d’un runtime.
+
+Le checkpoint historique du Cycle 74 était de **2 277,5 MiB** effectifs pour
+**2 560 MiB** requis, correspondant au profil qui visait un hard de **768 MiB**
+à 30 %. Une exécution réelle read-only unique de `--preflight` a évalué un autre
+profil : **2 009,9 MiB** effectifs, **853,3 MiB** requis, déficit nul, candidats
+hard/high **602/301 MiB**, CPU **2,000 cœurs** sans plancher et pression swap
+`severe`/part **15 %**. Cet écart reflète les profils/seuils évalués distincts;
+il ne signifie pas que le seuil historique a été modifié. `READY` décrit
+uniquement l’évaluation de préflight et ne démontre pas la disponibilité du
+runtime. Aucun démarrage Peergos n’a été permis; le Cycle 74 reste **BLOCKED**.
+Les tests ciblés intégrés passent **93/93**; la suite Phase 5 sûre, exécutée
+dans un périmètre séparé qui recouvre le module preflight, passe **27/27**. Ces
+comptes ne s’additionnent pas. Les commandes et limites figurent dans
+[`QA_CYCLE79.md`](QA_CYCLE79.md).
