@@ -497,7 +497,10 @@ test('nested first-PUT recovery resolves fresh ancestors and blocks ambiguous pa
           async listUploadFolder(_grant, relativePath) {
             events.push(`list:${relativePath}`);
             if (!recoveryStarted) return { files: [], subFolders: [] };
-            const result = scenario.listings[relativePath];
+            const result = scenario.listings[relativePath] || {
+              '': { files: [], subFolders: ['Films'] },
+              Films: { files: [], subFolders: ['Series'] },
+            }[relativePath];
             if (!result) throw new Error(`unexpected listing path: ${relativePath}`);
             if (result.errorStatus) {
               const error = new Error(`synthetic listing failure ${result.errorStatus}`);
