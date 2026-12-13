@@ -47,12 +47,14 @@ rangée Reprendre. Les 80 reprises synthétiques restent disponibles dans la vue
 synthétique. Le cache contenait 130 films et 80 positions de reprise; la route
 de scan a renvoyé un 503 synthétique afin de laisser le catalogue mock inchangé,
 et aucun PUT n’a été émis. Films et Recherche ont montré 48 cartes maximum par
-page : pour les films, `1–48 sur 130 · Page 1/3` puis
-`49–96 sur 130 · Page 2/3`; une nouvelle requête à 10 résultats est revenue à
-`1–10 sur 10 · Page 1/1`. « Voir toutes les reprises » a affiché les 80 titres
-sur 2 pages (48 puis 32); l’accueil en montre les 12 positions les plus
-récentes. Aux bornes, Précédent/Suivant sont masqués, retirés de l’arbre
-d’accessibilité et calculés `display:none` après la correction CSS.
+page : pour les films, `1–48 sur 130 · Page 1 sur 3` puis
+`49–96 sur 130 · Page 2 sur 3`; une nouvelle requête à 10 résultats est revenue
+à `1–10 sur 10 · Page 1 sur 1`. « Voir toutes les reprises » a affiché les 80
+titres sur 2 pages (48 puis 32); l’accueil en montre les 12 positions les plus
+récentes. Sur une grille de plusieurs pages, le bouton de direction indisponible
+à la première ou dernière page reste visible mais désactivé. Quand une seule
+page suffit, les deux boutons sont masqués, calculés `display:none` après la
+correction CSS et absents de l’arbre d’accessibilité.
 
 Le viewport mobile mesuré par CDP est de **390×844**; la media query mobile
 était active, la navigation restait visible et la grille utilisait 2 colonnes.
