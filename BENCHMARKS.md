@@ -1073,4 +1073,4 @@ setup initial avec le Python système a échoué car `jsonschema` n'y était pas
 installé; les validations finales ont été exécutées dans le venv
 `.venv-cycle43-audit`, construit selon le lock dev/test. Les commandes exactes
 figurent dans [QA_CYCLE45.md](QA_CYCLE45.md). Le checkpoint Cycle45 reste
-`IN_PROGRESS` jusqu'à la confirmation de l'orchestrateur principal.
+`DONE` dans `ROADMAP.md`, checkpoint commité sous `c90fb41`.

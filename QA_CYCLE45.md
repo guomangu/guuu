@@ -71,5 +71,5 @@ Autres validations :
 Aucun `.env`, média utilisateur, vrai FFmpeg, `systemd-run`, cgroup, service,
 réseau produit, Peergos, S3 ou bucket n'est nécessaire ou autorisé pour ces
 tests. La revue d'interface n'est pas requise : le cycle cible exclusivement
-le harnais backend. Le statut Cycle45 reste `IN_PROGRESS` jusqu'au checkpoint
-de l'orchestrateur principal.
+le harnais backend. L'orchestrateur a enregistré le checkpoint Cycle45 en
+`DONE` dans `ROADMAP.md` au commit `c90fb41`.
