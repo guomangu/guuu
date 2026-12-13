@@ -25,6 +25,7 @@
     catalogSaveError: '',
     activeView: 'home',
     activeCategory: 'movie',
+    resumeRowDirty: false,
     libraryPage: 1,
     searchPage: 1,
     searchQuery: '',
@@ -437,14 +438,24 @@
     }).sort((a, b) => Number(progressData(b).updatedAt || 0) - Number(progressData(a).updatedAt || 0));
   }
 
+  function renderResumeRow() {
+    const resumable = allResumableItems().slice(0, HOME_RESUME_LIMIT);
+    renderRow('#continue-row', null, resumable, { progress: true });
+    $('#continue-section').hidden = resumable.length === 0;
+    state.resumeRowDirty = false;
+  }
+
+  function markResumeRowDirty(renderWhenHomeIsVisible = false) {
+    state.resumeRowDirty = true;
+    if (renderWhenHomeIsVisible && state.activeView === 'home') renderResumeRow();
+  }
+
   function renderHome() {
     const movies = allMovies();
     const series = allSeries();
     const music = allMusic();
-    const resumable = allResumableItems().slice(0, HOME_RESUME_LIMIT);
     $('#library-count').textContent = String(state.items.length);
-    renderRow('#continue-row', null, resumable, { progress: true });
-    $('#continue-section').hidden = resumable.length === 0;
+    renderResumeRow();
     renderRow('#recent-row', '#recent-empty', movies.slice().sort((a, b) => Number(b.addedAt || 0) - Number(a.addedAt || 0)).slice(0, 12));
     renderRow('#series-row', '#series-empty', series.slice(0, 12));
     renderRow('#music-row', '#music-empty', music.slice(0, 12));
@@ -471,6 +482,7 @@
 
   function setView(view) {
     state.activeView = view;
+    if (view === 'home' && state.resumeRowDirty) renderResumeRow();
     $$('.view').forEach((section) => section.classList.remove('is-visible'));
     const target = view === 'library' ? $('#library-view') : view === 'details' ? $('#details-view') : view === 'player' ? $('#player-view') : $('#home-view');
     target.hidden = false;
@@ -955,6 +967,7 @@
         const localEntries = new Map(state.progressPendingLocal);
         const merged = mergeLocalProgress(remoteProgress, localEntries);
         state.progress = merged.progress;
+        markResumeRowDirty(true);
         state.progressPendingLocal.clear();
         state.progressReady = true;
         state.progressSaveBlocked = false;
@@ -962,10 +975,8 @@
         state.progressWriteError = '';
         state.progressRetryReadError = '';
         updateProgressWarning();
-        if (state.items.length) renderHome();
         if (localEntries.size) {
           reconcileActivePlayerProgress();
-          if (!state.items.length) renderHome();
           if (merged.localChangeWon) await queueProgressSave();
         }
         return true;
@@ -1032,6 +1043,7 @@
     };
     const previous = state.progress.items || {};
     state.progress = { ...state.progress, items: { ...previous, [key]: entry } };
+    markResumeRowDirty();
     if (!state.progressReady) {
       state.progressPendingLocal.set(key, entry);
       return Promise.resolve(false);
@@ -1063,12 +1075,12 @@
         const localEntries = new Map(Object.entries((state.progress && state.progress.items) || {}));
         const merged = mergeLocalProgress(remoteProgress, localEntries);
         state.progress = merged.progress;
+        markResumeRowDirty(true);
         state.progressPendingSnapshot = JSON.stringify(state.progress);
         state.progressRetryReadError = '';
         state.progressReadError = '';
         state.progressWriteError = '';
         reconcileActivePlayerProgress();
-        if (state.items.length) renderHome();
         state.progressSaveBlocked = false;
         updateProgressWarning();
         return queueProgressSave();
