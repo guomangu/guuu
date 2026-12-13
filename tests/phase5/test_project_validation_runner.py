@@ -50,7 +50,7 @@ class ProjectValidationRunnerTests(unittest.TestCase):
             path.relative_to(PROJECT_ROOT).as_posix()
             for path in sorted((PROJECT_ROOT / "peergos-phase4-tests").glob("*.test.cjs"))
         )
-        self.assertEqual(len(phase4_files), 9)
+        self.assertEqual(len(phase4_files), 10)
         self.assertEqual(suites[2].command, ("node-test", "--test", *phase4_files))
         self.assertEqual(
             suites[3].command,
