@@ -1266,7 +1266,7 @@ function loadSeasonSelectorHarness() {
   const sourcePath = path.join(appRoot, 'assets/js/app.js');
   let source = fs.readFileSync(sourcePath, 'utf8');
   const playerStart = source.indexOf('  function openPlayer(item) {');
-  const playerEnd = source.indexOf('  async function persistProgress(', playerStart);
+  const playerEnd = source.indexOf('  async function loadCatalogCache(', playerStart);
   assert.ok(playerStart >= 0 && playerEnd > playerStart, 'player function boundaries support a test-only playback spy');
   source = source.slice(0, playerStart)
     + '  function openPlayer(item) { window.__seasonPlayCalls.push(item); }\n\n'
@@ -1653,7 +1653,11 @@ function loadProgressPersistenceHarness() {
   };
   vm.createContext(context);
   vm.runInContext(source, context, { filename: 'assets/js/app.js (progress persistence harness)' });
-  return { hooks: window.__progressPersistenceTestHooks, elements };
+  return {
+    hooks: window.__progressPersistenceTestHooks,
+    elements,
+    getElement(selector) { return document.querySelector(selector); },
+  };
 }
 
 function progressSnapshot(value) {
@@ -1712,9 +1716,10 @@ test('Media Center accepts a 404 as a new empty progress store and saves its fir
 });
 
 test('Media Center retry loads remote data before writing and preserves a later checkpoint and other titles', async () => {
-  const { hooks, elements } = loadProgressPersistenceHarness();
+  const { hooks, elements, getElement } = loadProgressPersistenceHarness();
   const currentItem = { mediaPath: 'Film/current.mkv' };
-  const player = elements.get('#video-player');
+  const player = getElement('#video-player');
+  player.hidden = false;
   player.currentTime = 23;
   player.duration = 120;
   player.ended = false;
@@ -1743,15 +1748,20 @@ test('Media Center retry loads remote data before writing and preserves a later 
   assert.equal(await hooks.retryProgressState(), true);
   assert.equal(reads, 2, 'Retry must read the remote document before enabling persistence');
   assert.equal(elements.get('#progress-state-warning').hidden, true);
-  assert.equal(puts.length, 1, 'reconciling current playback after a successful Retry performs one safe PUT');
-  assert.equal(puts[0].value.items['Film/current.mkv'].positionSeconds, 45, 'the more advanced remote checkpoint wins');
-  assert.equal(puts[0].value.items['Film/other.mkv'].positionSeconds, 71, 'unrelated remote checkpoints are preserved');
+  assert.equal(puts.length, 0, 'a remote checkpoint that is already further ahead needs no replacement PUT');
+  assert.equal(hooks.state.progress.items['Film/current.mkv'].positionSeconds, 45, 'the more advanced remote checkpoint wins');
+  assert.equal(hooks.state.progress.items['Film/other.mkv'].positionSeconds, 71, 'unrelated remote checkpoints are preserved');
+  assert.equal(player.currentTime, 45, 'the active player resumes from the more advanced remote checkpoint');
 });
 
 test('Media Center retry preserves local completion recorded during a read outage', async () => {
-  const { hooks } = loadProgressPersistenceHarness();
+  const { hooks, getElement } = loadProgressPersistenceHarness();
   const currentItem = { mediaPath: 'Film/completed.mkv' };
-  const player = { currentTime: 119, duration: 120, ended: true };
+  const player = getElement('#video-player');
+  player.hidden = false;
+  player.currentTime = 119;
+  player.duration = 120;
+  player.ended = true;
   const remote = {
     items: {
       'Film/completed.mkv': { positionSeconds: 115, durationSeconds: 120, updatedAt: 12, completed: false },
@@ -1782,15 +1792,16 @@ test('Media Center retry preserves local completion recorded during a read outag
 });
 
 test('Media Center retry treats replayed active playback as incomplete after an offline completion', async () => {
-  const { hooks, elements } = loadProgressPersistenceHarness();
+  const { hooks, getElement } = loadProgressPersistenceHarness();
   const currentItem = { mediaPath: 'Film/replayed.mkv' };
-  const player = elements.get('#video-player');
+  const player = getElement('#video-player');
+  player.hidden = false;
   player.currentTime = 120;
   player.duration = 120;
   player.ended = true;
   const remote = {
     items: {
-      'Film/replayed.mkv': { positionSeconds: 0, durationSeconds: 120, updatedAt: 12, completed: true },
+      'Film/replayed.mkv': { positionSeconds: 5, durationSeconds: 120, updatedAt: 12, completed: false },
     },
   };
   let reads = 0;
@@ -1814,6 +1825,35 @@ test('Media Center retry treats replayed active playback as incomplete after an 
   assert.equal(puts.length, 1);
   assert.equal(puts[0].value.items['Film/replayed.mkv'].completed, false, 'active replay must replace the stale completion marker');
   assert.equal(puts[0].value.items['Film/replayed.mkv'].positionSeconds, 14, 'the replay checkpoint must be retained');
+});
+
+test('Media Center keeps failed PUTs visible and Retry resends the retained snapshot', async () => {
+  const { hooks, elements } = loadProgressPersistenceHarness();
+  const item = { mediaPath: 'Film/write-retry.mkv' };
+  const puts = [];
+  let reads = 0;
+  hooks.state.client = {
+    async readData() { reads += 1; return { items: {} }; },
+    async writeData(name, value) {
+      puts.push({ name, value: progressSnapshot(value) });
+      if (puts.length === 1) throw new Error('temporary write outage');
+    },
+  };
+
+  assert.equal(await hooks.loadProgress(), true);
+  await hooks.persistProgress(item, { currentTime: 26, duration: 120, ended: false });
+  assert.equal(hooks.state.progressSaveBlocked, true);
+  assert.equal(elements.get('#progress-state-warning').hidden, false, 'a failed PUT stays visible to the user');
+  assert.match(elements.get('#progress-state-message').textContent, /sauvegard/i);
+  assert.equal(elements.get('#retry-progress-state').disabled, false, 'Retry remains available after a failed PUT');
+  assert.equal(puts[0].value.items['Film/write-retry.mkv'].positionSeconds, 26);
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(reads, 1, 'a valid already-loaded store does not need another GET to retry a failed PUT');
+  assert.equal(puts.length, 2);
+  assert.deepEqual(puts[1].value, puts[0].value, 'Retry resends the retained complete snapshot');
+  assert.equal(hooks.state.progressSaveBlocked, false);
+  assert.equal(elements.get('#progress-state-warning').hidden, true);
 });
 
 test('Media Center progress PUTs are serialized and coalesce pending snapshots to the latest position', async () => {
