@@ -1074,3 +1074,43 @@ installé; les validations finales ont été exécutées dans le venv
 `.venv-cycle43-audit`, construit selon le lock dev/test. Les commandes exactes
 figurent dans [QA_CYCLE45.md](QA_CYCLE45.md). Le checkpoint Cycle45 reste
 `DONE` dans `ROADMAP.md`, checkpoint commité sous `c90fb41`.
+
+## Cycle 46 — Point d’entrée reproductible pour la suite d’ingestion
+
+### Audit et choix
+
+Cycle45 a confirmé que la suite d’ingestion passe avec le venv du lock JSON
+Schema, alors que le Python système peut échouer au setup en l’absence de
+`jsonschema`. `QA_PHASE5.md` conservait une commande `python3 -m unittest
+discover -s tests/phase5 -v` et un compte historique de 26 tests; cette
+commande n’installe pas le validateur et lance également des modules Phase 5
+hors du périmètre hermétique d’ingestion.
+
+Le choix est un point d’entrée CLI unique qui trouve la racine depuis son
+chemin, construit un venv temporaire isolé, installe uniquement le lock
+dev/test existant, exécute uniquement `tests.phase5.test_ingest_media` et
+supprime l’environnement même après erreur. L’interpréteur est appelé par
+son chemin complet, sans activation shell. Le téléchargement pip peut
+nécessiter le réseau vers l’index de paquets; il ne sert qu’au bootstrap des
+dépendances test verrouillées. Aucun paquet ni import de test n’est ajouté au
+CLI produit.
+
+| Source de comparaison | Licence / maintenance | Décision |
+|---|---|---|
+| [Documentation officielle Python — `venv`](https://docs.python.org/3/library/venv.html) | Bibliothèque standard Python; les environnements sont isolés par défaut des paquets de base, utilisent leur propre interpréteur et sont conçus comme des environnements jetables. L’activation est facultative si l’interpréteur du venv est invoqué directement. | Créer un environnement temporaire par commande puis le supprimer après le résultat; utiliser explicitement son Python pour pip et unittest, sans activation ni réutilisation d’un environnement utilisateur. |
+| Lock dev/test local `tests/requirements-schema-test.txt` (Cycle 40) | Versions directes et transitives épinglées; déjà utilisé pour les validations du JSON Schema. Ce lock est réservé au test et n’est pas une dépendance d’exécution du CLI. | Installer ce seul fichier de lock dans le venv jetable; aucune nouvelle dépendance n’est proposée. |
+
+Le score est **I=6, A=9, E=2, S=(I×A)/E=27**. Le runner élimine une
+friction reproductible du test d’ingestion et évite les erreurs dues aux
+paquets disponibles accidentellement dans l’interpréteur appelant. Le scope
+est explicitement limité à `tests.phase5.test_ingest_media`; les autres suites
+Phase 5 ne sont pas déclarées validées par cette commande.
+
+### Validation
+
+À compléter après intégration : tests de propagation et nettoyage du runner,
+exécution depuis un checkout Git propre avec installation dans un venv
+temporaire, `py_compile`, parsing JSON et `git diff --check`. La commande
+canonique et les résultats confirmés seront consignés dans
+[`QA_PHASE5.md`](QA_PHASE5.md). Le checkpoint Cycle46 reste `IN_PROGRESS` en
+attente de l’orchestrateur principal.
