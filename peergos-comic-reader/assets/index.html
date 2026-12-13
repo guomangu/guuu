@@ -40,13 +40,15 @@
         </div></div>
         <div class="navigation"><button id="previous" class="button secondary" type="button" disabled>← Précédent</button><span id="page-indicator" aria-live="polite">0 / 0</span><button id="next" class="button secondary" type="button" disabled>Suivant →</button></div>
         <div id="reader-stage" class="reader-stage" aria-label="Planches de l’archive"></div>
-        <p class="hint">Les archives sont ouvertes et décompressées dans ce navigateur. Limites : archive de 150 Mio compressés, 500 Mio décompressés estimés, 2&nbsp;000 planches, et chaque image sous 48 Mio et 16 millions de pixels.</p>
+        <p class="hint">Les archives sont ouvertes et décompressées dans ce navigateur. Le téléchargement est lu en flux borné; les navigateurs sans lecture en flux compatible sont refusés.</p>
+        <p id="resource-profile" class="resource-profile" role="note"></p>
       </section>
     </main>
     <script src="vendor/jszip.min.js" defer></script>
     <script src="js/page-resource-window.js" defer></script>
     <script src="js/progress-store.js" defer></script>
     <script src="js/image-limits.js" defer></script>
+    <script src="js/resource-budget.js" defer></script>
     <script src="js/app.js" defer></script>
       <script src="js/global-nav.js" defer></script>
 </body>

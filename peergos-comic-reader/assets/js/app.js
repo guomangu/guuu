@@ -3,13 +3,11 @@
 
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
-  const MAX_COMPRESSED = 150 * 1024 * 1024;
-  const MAX_UNCOMPRESSED = 500 * 1024 * 1024;
-  const MAX_PAGES = 2000;
+  const RESOURCE_BUDGET = window.ComicReaderResourceBudget;
+  const RESOURCE_PROFILE = RESOURCE_BUDGET
+    ? RESOURCE_BUDGET.profileFromNavigator(window.navigator || (typeof navigator !== 'undefined' ? navigator : {}))
+    : null;
   const IMAGE_LIMITS = window.ComicReaderImageLimits;
-  const MAX_IMAGE_BYTES = IMAGE_LIMITS ? IMAGE_LIMITS.MAX_ENCODED_BYTES : 48 * 1024 * 1024;
-  const MAX_VERTICAL_INFLIGHT = 2;
-  const MAX_VERTICAL_RESIDENT = 3;
   const progressStore = new window.ComicReaderProgressStore({
     url: `${API}/data/comics-progress.json`,
     fetcher: window.fetch.bind(window)
@@ -41,6 +39,11 @@
     return result;
   }
 
+  async function cancelResponseBody(result) {
+    if (!result || !result.body || typeof result.body.cancel !== 'function') return;
+    try { await result.body.cancel(); } catch (error) { /* a completed or locked body needs no further cleanup */ }
+  }
+
   async function saveProgress(options = {}) {
     const snapshot = Object.freeze({ path: state.archivePath, page: state.index });
     const quiet = Boolean(options && options.quiet);
@@ -67,13 +70,15 @@
     if (!entry) throw new Error('Planche absente de l’archive.');
     if (!IMAGE_LIMITS || typeof IMAGE_LIMITS.collectEntry !== 'function') throw new Error('Le contrôle des dimensions d’image est indisponible.');
     const result = await IMAGE_LIMITS.collectEntry(entry, extension(page.name), {
+      maxEncodedBytes: RESOURCE_PROFILE.maxImageBytes,
+      maxPixels: RESOURCE_PROFILE.maxPixels,
       onBytes(bytesRead) {
         if (zip !== state.zip) throw new Error('La lecture de cette archive a été interrompue.');
         const previous = state.actualPageBytes.get(page.name) || 0;
         const observed = Math.max(previous, bytesRead);
         const additional = observed - previous;
-        if (additional > MAX_UNCOMPRESSED - state.actualExpandedBytes) {
-          throw new Error('Les planches dépassent la limite réelle décompressée de 500 Mio.');
+        if (additional > RESOURCE_PROFILE.maxUncompressedBytes - state.actualExpandedBytes) {
+          throw new Error(`Les planches dépassent la limite réelle décompressée de ${mib(RESOURCE_PROFILE.maxUncompressedBytes)} Mio pour ce profil.`);
         }
         if (additional) {
           state.actualPageBytes.set(page.name, observed);
@@ -85,6 +90,14 @@
     const url = URL.createObjectURL(blob);
     state.urls.add(url);
     return url;
+  }
+
+  function mib(bytes) { return Math.floor(bytes / (1024 * 1024)); }
+
+  function renderResourceProfile() {
+    const note = $('#resource-profile');
+    if (!note || !RESOURCE_PROFILE) return;
+    note.textContent = `Profil ${RESOURCE_PROFILE.label} · archive ${mib(RESOURCE_PROFILE.maxArchiveBytes)} Mio max · extraction ${mib(RESOURCE_PROFILE.maxUncompressedBytes)} Mio max · ${RESOURCE_PROFILE.maxPages} planches max · image ${mib(RESOURCE_PROFILE.maxImageBytes)} Mio / ${Math.round(RESOURCE_PROFILE.maxPixels / 1_000_000)} MP max · fenêtre ${RESOURCE_PROFILE.maxInflight} chargement(s), ${RESOURCE_PROFILE.maxResident} planche(s). Assemblage de l’archive : jusqu’à ${mib(RESOURCE_PROFILE.maxArchiveWorkingBytes)} Mio temporaires. Profil indicatif : les indices navigateur ne mesurent pas la mémoire libre et n’imposent aucun quota au système.`;
   }
 
   function disposeVertical() {
@@ -107,6 +120,9 @@
   }
 
   async function loadArchive(path) {
+    if (!RESOURCE_BUDGET || typeof RESOURCE_BUDGET.readResponseLimited !== 'function' || !RESOURCE_PROFILE) {
+      throw new Error('Le contrôle des ressources du lecteur est indisponible; l’archive n’a pas été chargée.');
+    }
     if (!IMAGE_LIMITS || typeof IMAGE_LIMITS.declaredSize !== 'function') throw new Error('Le contrôle des dimensions d’image est indisponible.');
     if (!window.JSZip || typeof window.JSZip.loadAsync !== 'function') throw new Error('JSZip local est introuvable. Vérifiez assets/vendor/jszip.min.js.');
     if (!['cbz', 'zip'].includes(extension(path))) throw new Error('Sélectionnez une archive .cbz ou .zip.');
@@ -138,26 +154,23 @@
     let result;
     try { result = await response(archiveUrl(path), requestOptions); }
     catch (error) { if (loadGeneration !== state.archiveLoadGeneration) return; throw error; }
-    if (loadGeneration !== state.archiveLoadGeneration) return;
-    const declaredSize = Number(result.headers.get('Content-Length'));
-    if (Number.isFinite(declaredSize) && declaredSize > MAX_COMPRESSED) throw new Error('Archive trop volumineuse : limite compressée de 150 Mio.');
+    if (loadGeneration !== state.archiveLoadGeneration) { await cancelResponseBody(result); return; }
     let bytes;
-    try { bytes = await result.arrayBuffer(); }
+    try { bytes = await RESOURCE_BUDGET.readResponseLimited(result, RESOURCE_PROFILE.maxArchiveBytes, { signal: requestController ? requestController.signal : undefined }); }
     catch (error) { if (loadGeneration !== state.archiveLoadGeneration) return; throw error; }
     if (loadGeneration !== state.archiveLoadGeneration) return;
-    if (bytes.byteLength > MAX_COMPRESSED) throw new Error('Archive trop volumineuse : limite compressée de 150 Mio.');
     const zip = await window.JSZip.loadAsync(bytes, { checkCRC32: false, createFolders: false });
     if (loadGeneration !== state.archiveLoadGeneration) return;
     state.archiveAbortController = null;
     const pages = Object.values(zip.files).filter((entry) => !entry.dir && IMAGE_EXTENSIONS.has(extension(entry.name)) && !entry.name.split('/').some((part) => part.startsWith('.')));
     pages.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
     if (!pages.length) throw new Error('Aucune planche JPG, PNG, WebP ou GIF dans l’archive.');
-    if (pages.length > MAX_PAGES) throw new Error(`Archive trop grande : maximum ${MAX_PAGES} planches.`);
+    if (pages.length > RESOURCE_PROFILE.maxPages) throw new Error(`Archive trop grande pour ce profil : maximum ${RESOURCE_PROFILE.maxPages} planches.`);
     let expanded = 0;
     for (const entry of pages) {
       const size = IMAGE_LIMITS.declaredSize(entry);
-      if (size > MAX_IMAGE_BYTES) throw new Error('Une planche dépasse la limite de 48 Mio par image.');
-      if (size > MAX_UNCOMPRESSED - expanded) throw new Error('Les planches dépassent la limite décompressée estimée de 500 Mio.');
+      if (size > RESOURCE_PROFILE.maxImageBytes) throw new Error(`Une planche dépasse la limite de ${mib(RESOURCE_PROFILE.maxImageBytes)} Mio par image pour ce profil.`);
+      if (size > RESOURCE_PROFILE.maxUncompressedBytes - expanded) throw new Error(`Les planches dépassent la limite décompressée estimée de ${mib(RESOURCE_PROFILE.maxUncompressedBytes)} Mio pour ce profil.`);
       expanded += size;
     }
     disposeVertical();
@@ -220,8 +233,8 @@
     state.verticalSlots = slots;
     state.verticalCandidates = new Map();
     const windowed = new window.ComicReaderPageWindow({
-      maxInflight: MAX_VERTICAL_INFLIGHT,
-      maxResident: MAX_VERTICAL_RESIDENT,
+      maxInflight: RESOURCE_PROFILE.maxInflight,
+      maxResident: RESOURCE_PROFILE.maxResident,
       load: (index) => pageImage(pages[index], archive),
       release: (url, index) => {
         const slot = slots[index];
@@ -414,6 +427,7 @@
   async function initialize() {
     const params = new URLSearchParams(location.search);
     document.documentElement.lang = params.get('lang') || navigator.language || 'fr';
+    renderResourceProfile();
     bind();
     const path = params.get('path');
     if (path) {
