@@ -1121,4 +1121,4 @@ et le nettoyage du venv temporaire après succès et échec. Aucun dossier
 `guuu-phase5-ingestion-*` n'est resté après l'exécution propre. Le `py_compile`
 des quatre fichiers Python et `git diff --check 07e6aab..HEAD` passent. Les
 commandes exactes figurent dans [`QA_PHASE5.md`](QA_PHASE5.md). Le checkpoint
-Cycle46 reste `IN_PROGRESS` en attente de l’orchestrateur principal.
+Cycle46 est `DONE` dans `ROADMAP.md`, checkpoint commité sous `71e8ff4`.
