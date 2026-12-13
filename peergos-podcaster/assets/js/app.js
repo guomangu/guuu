@@ -7,7 +7,7 @@
   const MAX_CHAPTERS = 100;
   const MAX_CHAPTER_TITLE_LENGTH = 200;
   const $ = (selector) => document.querySelector(selector);
-  const state = { grants: [], tracks: [], current: null, saved: { items: {} }, timer: null, ticker: null };
+  const state = { grants: [], tracks: [], current: null, saved: { items: {} }, savedReady: false, timer: null, ticker: null };
   let pendingSaveBody = null;
   let savePump = null;
 
@@ -15,6 +15,16 @@
     const node = $('#status');
     node.textContent = message;
     node.dataset.kind = kind;
+  }
+
+  function showSavedStateWarning() {
+    $('#saved-state-message').textContent = 'Impossible de charger votre progression. La lecture reste disponible, mais aucune position ni aucun signet ne sera enregistré avant une nouvelle tentative.';
+    $('#saved-state-warning').hidden = false;
+  }
+
+  function clearSavedStateWarning() {
+    $('#saved-state-warning').hidden = true;
+    $('#saved-state-message').textContent = '';
   }
 
   function safeRelative(path) {
@@ -113,19 +123,39 @@
   }
 
   async function loadState() {
+    state.savedReady = false;
+    const retry = $('#retry-state');
+    retry.disabled = true;
+    retry.textContent = 'Chargement…';
     try {
       const response = await fetch(`${API}/data/audiobooks-state.json`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-      if (response.status === 404) { state.saved = { items: {} }; return; }
+      if (response.status === 404) {
+        state.saved = { items: {} };
+        state.savedReady = true;
+        clearSavedStateWarning();
+        return true;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = await response.json();
-      state.saved = body && body.items && typeof body.items === 'object' && !Array.isArray(body.items) ? body : { items: {} };
+      if (!body || typeof body !== 'object' || Array.isArray(body)
+        || !body.items || typeof body.items !== 'object' || Array.isArray(body.items)) {
+        throw new Error('Données de reprise invalides.');
+      }
+      state.saved = body;
+      state.savedReady = true;
+      clearSavedStateWarning();
+      return true;
     } catch (error) {
-      state.saved = { items: {} };
-      status('Les données de reprise ne sont pas disponibles pour le moment.', 'error');
+      showSavedStateWarning();
+      return false;
+    } finally {
+      retry.disabled = false;
+      retry.textContent = 'Réessayer la progression';
     }
   }
 
   function saveState() {
+    if (!state.savedReady) return Promise.resolve(false);
     try {
       pendingSaveBody = JSON.stringify(state.saved);
     } catch (error) {
@@ -262,7 +292,7 @@
   }
 
   function activeSaved(track = state.current) {
-    if (!track) return null;
+    if (!track || !state.savedReady) return null;
     const key = itemKey(track);
     if (!state.saved.items[key]) state.saved.items[key] = { positionSeconds: 0, updatedAt: 0, bookmarks: [] };
     if (!Array.isArray(state.saved.items[key].bookmarks)) state.saved.items[key].bookmarks = [];
@@ -270,7 +300,7 @@
   }
 
   async function persistPosition() {
-    if (!state.current || !Number.isFinite($('#audio').currentTime)) return;
+    if (!state.savedReady || !state.current || !Number.isFinite($('#audio').currentTime)) return;
     const saved = activeSaved();
     saved.positionSeconds = Math.floor($('#audio').currentTime);
     saved.updatedAt = Date.now();
@@ -284,6 +314,14 @@
 
   function renderBookmarks() {
     const list = $('#bookmark-list'); list.replaceChildren();
+    $('#add-bookmark').disabled = !state.current || !state.savedReady;
+    if (!state.savedReady) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'Les signets sont indisponibles tant que la progression n’a pas été chargée.';
+      list.append(empty);
+      return;
+    }
     const saved = activeSaved();
     if (!saved || !saved.bookmarks.length) { const empty = document.createElement('li'); empty.className = 'empty'; empty.textContent = 'Aucun repère sur ce livre.'; list.append(empty); return; }
     saved.bookmarks.forEach((bookmark, index) => {
@@ -314,6 +352,27 @@
     });
   }
 
+  function restoreSavedPosition(track) {
+    const audio = $('#audio');
+    if (!state.savedReady || state.current !== track || audio.currentTime > 0.5) return;
+    const saved = activeSaved(track);
+    const durationKnown = Number.isFinite(audio.duration) && audio.duration > 0;
+    if (saved && saved.positionSeconds > 0 && (!durationKnown || saved.positionSeconds < audio.duration - 2)) {
+      audio.currentTime = saved.positionSeconds;
+    }
+  }
+
+  async function retrySavedState() {
+    const loaded = await loadState();
+    if (!loaded) return;
+    if (state.current) {
+      restoreSavedPosition(state.current);
+      renderBookmarks();
+      if ($('#audio').currentTime > 0) await persistPosition();
+    }
+    status('Progression chargée.', 'success');
+  }
+
   function play(track) {
     const audio = $('#audio');
     state.current = track;
@@ -321,10 +380,9 @@
     $('#current-detail').textContent = [track.author, track.album, track.relativePath || track.directPath].filter(Boolean).join(' · ');
     audio.src = fileUrl(track);
     audio.load();
-    $('#back-15').disabled = false; $('#forward-30').disabled = false; $('#add-bookmark').disabled = false;
+    $('#back-15').disabled = false; $('#forward-30').disabled = false; $('#add-bookmark').disabled = !state.savedReady;
     audio.onloadedmetadata = () => {
-      const saved = activeSaved(track);
-      if (saved.positionSeconds > 0 && (!audio.duration || saved.positionSeconds < audio.duration - 2)) audio.currentTime = saved.positionSeconds;
+      restoreSavedPosition(track);
       renderBookmarks(); renderChapters(track);
       const result = audio.play(); if (result && typeof result.catch === 'function') result.catch(() => {});
     };
@@ -350,6 +408,7 @@
   function bind() {
     $('#choose-folder').addEventListener('click', chooseFolder);
     $('#scan-folder').addEventListener('click', scanLibrary);
+    $('#retry-state').addEventListener('click', retrySavedState);
     $('#filter').addEventListener('input', renderTracks);
     $('#back-15').addEventListener('click', () => { $('#audio').currentTime = Math.max(0, $('#audio').currentTime - 15); });
     $('#forward-30').addEventListener('click', () => { $('#audio').currentTime = Math.min(Number.isFinite($('#audio').duration) ? $('#audio').duration : Infinity, $('#audio').currentTime + 30); });
@@ -357,7 +416,7 @@
     $('#audio').addEventListener('pause', persistPosition);
     $('#audio').addEventListener('ended', async () => { const saved = activeSaved(); if (saved) { saved.positionSeconds = 0; await saveState(); } });
     $('#add-bookmark').addEventListener('click', async () => {
-      if (!state.current) return;
+      if (!state.current || !state.savedReady) return;
       const note = window.prompt('Note pour ce repère (facultative) :', '') || '';
       const saved = activeSaved(); saved.bookmarks.push({ positionSeconds: Math.floor($('#audio').currentTime), note: note.slice(0, 300) });
       renderBookmarks(); await saveState();
@@ -375,7 +434,7 @@
     const lang = new URLSearchParams(location.search).get('lang') || navigator.language || 'fr';
     document.documentElement.lang = lang;
     bind();
-    await loadState();
+    const savedLoaded = await loadState();
     const queryPath = new URLSearchParams(location.search).get('path');
     if (queryPath) {
       try { await loadContextPath(queryPath); }
@@ -387,6 +446,7 @@
       if (state.grants.length) await scanLibrary();
       else status('Aucun dossier accordé. Choisissez un dossier pour demander explicitement un accès en lecture.');
     } catch (error) { status(error.message || 'Impossible de charger les dossiers accordés.', 'error'); }
+    if (!savedLoaded) showSavedStateWarning();
   }
 
   document.addEventListener('DOMContentLoaded', initialize, { once: true });

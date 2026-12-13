@@ -36,6 +36,10 @@
         </div>
       </header>
       <p id="status" class="status" role="status" aria-live="polite">Choisissez un livre audio ou un dossier accordé.</p>
+      <div id="saved-state-warning" class="saved-state-warning" hidden>
+        <p id="saved-state-message" role="alert" aria-live="assertive"></p>
+        <button id="retry-state" class="button secondary" type="button">Réessayer la progression</button>
+      </div>
       <div class="layout">
         <section class="library card" aria-labelledby="library-title">
           <div class="section-heading"><div><p class="eyebrow">VOTRE BIBLIOTHÈQUE</p><h2 id="library-title">Livres audio</h2></div><span id="track-count" class="count">0</span></div>
