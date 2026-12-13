@@ -1770,3 +1770,33 @@ prouve pas l’absence d’appareil ou de capacité. Aucune association ni
 transmission n’a eu lieu. Le détail et les limites sont consignés dans
 [`QA_CAST_DISCOVERY.md`](QA_CAST_DISCOVERY.md); aucune découverte n’est
 généralisée à un scan réseau.
+
+## Cycle 75 — ressources adaptatives pour Peergos et les clients
+
+### Audit et comparaison
+
+Le lanceur Peergos du dépôt avait des limites fixes (1 536 MiB de mémoire,
+2 CPU et heap JVM de 768 MiB), avec une limite RAM+swap de 2 GiB qui laissait
+jusqu’à 512 MiB de swap au conteneur. À l’inverse, la file navigateur sérialise
+déjà l’upload par blocs de 1 MiB et réduit son duty cycle sous retard de boucle
+événementielle; ce signal est indirect et ne mesure pas le CPU global. La
+conversion Clip WASM reste désactivée. Le gap retenu est donc le démarrage
+statique du service et l’absence de réduction initiale du travail client pour
+les appareils aux capacités modestes.
+
+| Source | Comparaison documentaire | Idée retenue / limite |
+|---|---|---|
+| [Linux kernel — cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) | `cpu.max` définit une limite de bande passante; `cpu.weight` partage proportionnellement la capacité sous contention. `memory.high` déclenche une pression/reclaim sans OOM immédiat, alors que `memory.max` est le plafond dur et peut entraîner un OOM; `memory.swap.max=0` interdit le swap anonyme du cgroup. | Garder `memory.max` stable pendant la vie du service; utiliser seulement des contrôles v2 vérifiés pour l’adaptation et refuser le démarrage si les limites effectives diffèrent. Aucune mesure n’élimine la pression mémoire hors du conteneur. |
+| [Podman `run`](https://docs.podman.io/en/stable/markdown/podman-run.1.html) et [Podman `update`](https://docs.podman.io/en/stable/markdown/podman-update.1.html) | Podman documente le quota `--cpus`, la réservation mémoire et la mise à jour des limites; `--memory-swap` désigne le total RAM+swap et doit être supérieur à `--memory`. Les plafonds cgroup ne sont pas pris en charge en rootless cgroups v1. | Ne pas assimiler total RAM+swap à un quota RAM. Le code doit demander/valider `memory.swap.max=0` par une interface cgroup v2 prise en charge, sinon refuser le démarrage. |
+| [MDN — `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) et [`hardwareConcurrency`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/hardwareConcurrency) | La mémoire est une approximation non standard, arrondie et limitée pour confidentialité; le navigateur peut annoncer moins de processeurs que l’hôte. | Traiter ces propriétés comme des indices grossiers seulement; continuer à réduire le travail selon la pression de l’event loop; l’absence d’indice utilise un profil prudent. Cela ne donne pas une garantie de CPU ou de mémoire libre. |
+| Règles internes `upload-queue.js` et `run_peergos_podman.py` | Transfert à un seul bloc en vol, adaptation event-loop existante, préflight RAM/swap, contrôles cgroup effectifs et heap Java séparé. | Adapter le plafond d’upload à des paliers prudents de RAM/cores approximatifs, rester à un bloc en vol et conserver la réduction quand l’event loop tarde; ce duty cycle ne constitue toujours pas une limite CPU. Ne pas activer Clip WASM ni modifier le chemin lecture TV (pas de cast). |
+
+Aucun code externe ni dépendance n’est repris. Le score retenu est **I=9,
+A=9, E=6, S=(I×A)/E=13,5** : le contrôle des ressources protège la machine
+sans changer le stockage chiffré, tandis que les heuristiques navigateur
+restent volontairement approximatives.
+
+Les détails d’implémentation, seuils, tests et limitations de ce cycle sont
+consignés dans [`QA_CYCLE75.md`](QA_CYCLE75.md). Aucun service,
+compte, grant, `.env`, bucket S3, média utilisateur ou appareil TV n’est utilisé
+pour cette comparaison.
