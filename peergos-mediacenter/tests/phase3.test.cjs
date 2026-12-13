@@ -971,7 +971,7 @@ test('Media Center accepts a complete empty library scan and persists an empty c
   await harness.hooks.scanLibrary();
 
   assert.equal(harness.getScanCount(), 1);
-  assert.deepEqual(harness.hooks.state.items, [], 'a truly empty library replaces any previous state with an empty result');
+  assert.deepEqual(Array.from(harness.hooks.state.items), [], 'a truly empty library replaces any previous state with an empty result');
   assert.equal(writes.length, 1);
   assert.equal(writes[0].name, 'catalog.json');
   assert.deepEqual(writes[0].value.items, []);
