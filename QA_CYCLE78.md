@@ -23,10 +23,11 @@ Mio (MiB) :
 | (4, 8] Gio | `moderate` | 128 Mio | 192 Mio |
 | > 8 Gio | `high` | 200 Mio | 200 Mio |
 
-Le cap individuel absolu et le cap agrégé absolu sont chacun de 200 Mio; le
-helper borne également à 200 Mio toute limite qui lui est passée. Le plafond
-agrégé couvre la somme des sources retenues dans la liste; il n’est pas une
-estimation du pic de travail de `pdf-lib`.
+Les profils retournés par `getBudget()` plafonnent le cumul des sources à
+200 Mio. `readResponseLimited()` borne à 200 Mio la limite individuelle passée
+au lecteur; cela ne signifie pas qu’un objet agrégé arbitraire soit clampé. Le
+plafond agrégé couvre la somme des sources retenues dans la liste; il n’est pas
+une estimation du pic de travail de `pdf-lib`.
 
 Pour une réponse HTTP réussie, un `Content-Length` présent et décimal est
 comparé au budget avant l’ouverture du reader; s’il dépasse le cap, le corps
@@ -65,11 +66,11 @@ Peergos ni transfert réel n’a été utilisé.
 
 ## Validation automatisée
 
-- `GUUU_PDF_RESOURCE_BUDGET_MODULE=/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_frontend/peergos-pdf-studio/assets/js/resource-budget.js GUUU_PDF_APP_SOURCE=/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_frontend/peergos-pdf-studio/assets/js/app.js node --test --test-reporter=spec peergos-phase4-tests/pdf-studio-resource-budget.test.cjs` — **6/6 PASS**, zéro échec et zéro skip. Les six cas couvrent profils, limite exacte et dépassement avec annulation, rejet de `Content-Length` avant lecture, cumul, verrou en succès/échec et absence de PUT après rejet.
+- `GUUU_PDF_RESOURCE_BUDGET_MODULE=/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_frontend/peergos-pdf-studio/assets/js/resource-budget.js GUUU_PDF_APP_SOURCE=/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_frontend/peergos-pdf-studio/assets/js/app.js node --test --test-reporter=spec peergos-phase4-tests/pdf-studio-resource-budget.test.cjs` — **7/7 PASS**, zéro échec et zéro skip. Les tests couvrent les profils et plafonds, la lecture/annulation, l’admission cumulative, le verrou en succès/échec et l’absence de PUT après rejet.
 - `node --check peergos-phase4-tests/pdf-studio-resource-budget.test.cjs` — PASS.
 - `python3 -m unittest -v tests.phase5.test_project_validation_runner` — **7 tests PASS** après intégration du frontend et des tests sur `main`.
 - `git diff --check` — PASS après la dernière correction frontend.
-- `python3 tools/run_validation.py` — rerun final sur `main` après intégration du code, des tests et de cette documentation : code de sortie 0, **6/6 suites PASS** — P3 **135/135**, calendrier **23/23**, Phase 4 **163/163 sur 10 fichiers**, Preview **61/61**, Phase 5 sûre **23/23**, audit CLI **8 manifestes**. Ces comptes agrégés sont distincts des vérifications ciblées ci-dessus; le test PDF est inclus dans la Phase 4.
+- `python3 tools/run_validation.py` — rerun final sur `main` après intégration du code et des tests : code de sortie 0, **6/6 suites PASS** — P3 **135/135**, calendrier **23/23**, Phase 4 **164/164 sur 10 fichiers**, Preview **61/61**, Phase 5 sûre **23/23**, audit CLI **8 manifestes**. Ces comptes agrégés sont distincts des vérifications ciblées ci-dessus; le test PDF est inclus dans la Phase 4.
 
 ## Revue UI
 

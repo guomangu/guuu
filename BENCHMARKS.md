@@ -1903,9 +1903,11 @@ sans présenter ces caps comme un plafond global de heap.
 | (4, 8] Gio : `moderate` | 128 Mio | 192 Mio |
 | > 8 Gio : `high` | 200 Mio | 200 Mio |
 
-Le helper maintient aussi le plafond absolu de 200 Mio si un appelant demande
-une limite supérieure. Le verrou `state.busy`, local à l’IIFE et donc à cette
-instance d’application, couvre ajout/lecture, fusion, modification et export;
+`getBudget()` retourne des plafonds agrégés qui ne dépassent pas 200 Mio;
+`readResponseLimited()` clamp uniquement la limite individuelle passée au
+lecteur à 200 Mio. Il ne clamp pas un objet agrégé arbitraire. Le verrou
+`state.busy`, local à l’IIFE et donc à cette instance d’application, couvre
+ajout/lecture, fusion, modification et export;
 chaque opération libère le verrou dans `finally`. Les refus de budget
 interviennent avant `PDFDocument.load()` et tout PUT. Il n’existe pas de bouton
 ni de signal d’annulation; seul le corps de réponse est annulé si un cap est
@@ -1920,13 +1922,14 @@ document complet. Les références servent à comparer les API et alternatives;
 aucun code ni bundle n’est copié. Le détail des tests ciblés, leur statut
 synthétique et les limites UI figurent dans [`QA_CYCLE78.md`](QA_CYCLE78.md).
 
-Priorité estimée : **I=9, A=10, E=3, S=(I×A)/E=30** — bornes d’entrée et de
+Priorité confirmée : **I=8, A=9, E=4, S=(I×A)/E=18** — bornes d’entrée et de
 cumul pour réduire les risques de saturation sans revendiquer une garantie
 mémoire système.
 
 Le rerun final `python3 tools/run_validation.py` passe **6/6 suites** : P3
-135/135, calendrier 23/23, Phase 4 163/163 sur 10 fichiers, Preview 61/61,
-Phase 5 sûre 23/23 et audit CLI 8 manifestes. Le ciblé PDF 6/6 est compris dans
-la Phase 4; les vérifications isolées ne s’ajoutent donc pas à ce compte. Voir
+135/135, calendrier 23/23, Phase 4 164/164 sur 10 fichiers, Preview 61/61,
+Phase 5 sûre 23/23 et audit CLI 8 manifestes. Le ciblé PDF 7/7 est compris dans
+la Phase 4; les vérifications isolées ne s’ajoutent donc pas à ce compte. Le
+test `test_project_validation_runner` passe également 7/7. Voir
 [`QA_CYCLE78.md`](QA_CYCLE78.md) pour les commandes, l’état BrowserOS et les
 limites de preuve.
