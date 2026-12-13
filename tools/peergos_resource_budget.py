@@ -95,11 +95,12 @@ def compute_swap_pressure_share(
     max_rate_kib_per_second: float,
     total_activity_bytes: int = 0,
 ) -> SwapPressure:
-    """Turn observed host swap activity into a bounded startup-share signal.
+    """Turn observed host swap activity into an initial ``memory.high`` share.
 
-    Swap activity is not a veto by itself. The resulting share is still
-    capped at the configured value and at 30%; the startup RAM minimum remains
-    enforced by ``compute_startup_budget`` after this reduction.
+    Swap activity is not a veto by itself. The returned tier is capped at the
+    configured hard share and is used only for initial ``memory.high``. The
+    hard ``memory.max`` and its startup minimum continue to use the configured
+    share in ``compute_startup_budget``.
     """
     _validate_share(configured_share_percent)
     try:
