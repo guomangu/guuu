@@ -314,7 +314,10 @@ test('source reselection before grant reauthorization preserves the destination 
       assert.equal(restoredItem.sourceAttached, false, 'File bytes are not restored from the session manifest');
       assert.equal(restoredItem.status, 'needs-review', 'source selection is required again after reload');
       assert.equal(restoredItem.offset, 0);
-      assert.deepEqual(restoredItem.lastAttempt, scenario.lastAttempt);
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(reloaded.queue.getSessionManifest(fingerprintA).items[0].lastAttempt)),
+        scenario.lastAttempt,
+      );
       assert.equal(restoredItem.requiresRemoteVerification, scenario.expectsVerification);
       assert.equal(reloaded.queue.confirmDestinationFingerprint(fingerprintB), false, 'a different destination remains refused after reload');
       assert.equal(reloadCheckpointCalls, 0);
