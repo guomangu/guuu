@@ -6,6 +6,9 @@ import importlib.util
 import contextlib
 import io
 import json
+import multiprocessing
+import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -35,6 +38,69 @@ class Response:
 
     def read(self, _limit=-1):
         return self.payload
+
+
+def _music_stage_process_entry(
+    worker_id: int,
+    source: str,
+    output: str,
+    album: str,
+    first_lock_acquired,
+    release_first_lock,
+    second_flock_attempted,
+    second_flock_contended,
+    second_flock_acquired,
+    outcomes,
+) -> None:
+    """Run one synthetic staging command with observable lock boundaries."""
+    real_music_lock = ingest_media._music_stage_lock
+    real_flock = ingest_media.fcntl.flock
+
+    def trace_flock(lock_fd, operation):
+        if worker_id == 2 and operation & ingest_media.fcntl.LOCK_EX:
+            second_flock_attempted.set()
+            try:
+                real_flock(lock_fd, operation | ingest_media.fcntl.LOCK_NB)
+            except BlockingIOError:
+                second_flock_contended.set()
+                real_flock(lock_fd, operation)
+            else:
+                second_flock_acquired.set()
+                return None
+            second_flock_acquired.set()
+            return None
+        return real_flock(lock_fd, operation)
+
+    @contextlib.contextmanager
+    def observed_music_lock(album_dir):
+        with real_music_lock(album_dir):
+            if worker_id == 1:
+                first_lock_acquired.set()
+                if not release_first_lock.wait(10):
+                    raise TimeoutError("test did not release first music staging lock")
+            yield
+
+    ingest_media.fcntl.flock = trace_flock
+    ingest_media._music_stage_lock = observed_music_lock
+    args = type("Args", (), {
+        "input": source,
+        "output_dir": output,
+        "category": "music",
+        "title": album,
+        "album": album,
+        "artist": "Synthetic Artist",
+        "track_title": None,
+        "track_number": worker_id + 1,
+        "disc_number": 1,
+        "year": None,
+        "overview": None,
+        "extract_chapters": False,
+    })()
+    try:
+        ingest_media.stage_command(args)
+        outcomes.put((worker_id, "ok", ""))
+    except BaseException as error:
+        outcomes.put((worker_id, "error", f"{type(error).__name__}: {error}"))
 
 
 class SafePathTests(unittest.TestCase):
@@ -526,6 +592,106 @@ class StagingTests(unittest.TestCase):
                 ))
             self.assertEqual(sidecar_bytes, sidecar_path.read_bytes(), "retrying a staged track must be idempotent")
             self.assertEqual(second_bytes, (album_dir / second.name).read_bytes())
+
+    def test_music_stage_serializes_concurrent_processes_and_preserves_duplicate_safety(self):
+        if os.name != "posix" or ingest_media.fcntl is None:
+            self.skipTest("music staging uses POSIX flock")
+        try:
+            context = multiprocessing.get_context("fork")
+        except ValueError:
+            self.skipTest("fork multiprocessing context is unavailable")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "out"
+            first = root / "01-first.mp3"
+            second = root / "02-second.mp3"
+            first_bytes = b"tiny concurrent synthetic track one"
+            second_bytes = b"tiny concurrent synthetic track two"
+            first.write_bytes(first_bytes)
+            second.write_bytes(second_bytes)
+
+            first_lock_acquired = context.Event()
+            release_first_lock = context.Event()
+            second_flock_attempted = context.Event()
+            second_flock_contended = context.Event()
+            second_flock_acquired = context.Event()
+            outcomes = context.Queue()
+            processes = [
+                context.Process(
+                    target=_music_stage_process_entry,
+                    args=(1, str(first), str(output), "Synthetic Album",
+                          first_lock_acquired, release_first_lock,
+                          second_flock_attempted, second_flock_contended,
+                          second_flock_acquired, outcomes),
+                ),
+                context.Process(
+                    target=_music_stage_process_entry,
+                    args=(2, str(second), str(output), "Synthetic Album",
+                          first_lock_acquired, release_first_lock,
+                          second_flock_attempted, second_flock_contended,
+                          second_flock_acquired, outcomes),
+                ),
+            ]
+
+            try:
+                processes[0].start()
+                self.assertTrue(
+                    first_lock_acquired.wait(10),
+                    "first staging process did not acquire the album lock",
+                )
+                processes[1].start()
+                self.assertTrue(
+                    second_flock_attempted.wait(10),
+                    "second process did not attempt the same album lock",
+                )
+                self.assertTrue(
+                    second_flock_contended.wait(10),
+                    "second process was not blocked by the first process's album lock",
+                )
+                self.assertFalse(second_flock_acquired.is_set())
+            finally:
+                release_first_lock.set()
+                for process in processes:
+                    if process.pid is not None:
+                        process.join(15)
+                        if process.is_alive():
+                            process.terminate()
+                            process.join(5)
+                            self.fail("music staging child process did not exit")
+
+            self.assertEqual([0, 0], [process.exitcode for process in processes])
+            child_outcomes = sorted(
+                (outcomes.get(timeout=5) for _ in processes), key=lambda item: item[0]
+            )
+            self.assertEqual([(1, "ok", ""), (2, "ok", "")], child_outcomes)
+            self.assertTrue(second_flock_acquired.is_set())
+
+            album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+            sidecar_path = album_dir / "metadata.json"
+            sidecar_bytes = sidecar_path.read_bytes()
+            metadata = json.loads(sidecar_bytes.decode("utf-8"))
+            self.assertEqual({first.name, second.name}, {
+                track["audioFile"] for track in metadata["tracks"]
+            })
+            self.assertEqual(2, len(metadata["tracks"]))
+            self.assertEqual(first.name, metadata["audioFile"], "the legacy root reference remains stable")
+            self.assertEqual(first_bytes, first.read_bytes())
+            self.assertEqual(second_bytes, second.read_bytes())
+            self.assertEqual(first_bytes, (album_dir / first.name).read_bytes())
+            self.assertEqual(second_bytes, (album_dir / second.name).read_bytes())
+            assert_schema_record(self, metadata)
+
+            duplicate = root / first.name
+            duplicate_bytes = b"different bytes for a duplicate destination"
+            duplicate.write_bytes(duplicate_bytes)
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.stage_command(self.music_args(duplicate, output))
+            self.assertEqual(sidecar_bytes, sidecar_path.read_bytes())
+            self.assertEqual(first_bytes, (album_dir / first.name).read_bytes())
+            self.assertEqual(second_bytes, (album_dir / second.name).read_bytes())
+            self.assertEqual(duplicate_bytes, duplicate.read_bytes())
+            self.assertEqual([], list(album_dir.glob("*.part*")))
 
     def test_music_stage_appends_to_legacy_sidecar_and_preserves_legacy_position(self):
         with tempfile.TemporaryDirectory() as temporary:
