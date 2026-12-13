@@ -138,12 +138,36 @@
     };
   }
 
-  function subtitleEntries(files, metadata, folderPath) {
-    const byName = new Map(files.filter((file) => extension(file) === "vtt").map((file) => [file.toLowerCase(), file]));
+  function indexFolderFiles(files) {
+    const videoFiles = [];
+    const audioFiles = [];
+    const subtitleFiles = [];
+    const subtitlesByName = new Map();
+    let hasMetadata = false;
+    let posterFile = "";
+    let backdropFile = "";
+
+    for (const file of files) {
+      if (file === "metadata.json") hasMetadata = true;
+      const suffix = extension(file);
+      if (VIDEO.has(suffix)) videoFiles.push(file);
+      if (AUDIO.has(suffix)) audioFiles.push(file);
+      if (suffix === "vtt") {
+        subtitleFiles.push(file);
+        subtitlesByName.set(file.toLowerCase(), file);
+      }
+      if (!posterFile && /^poster\.(jpg|jpeg|png|webp)$/i.test(file)) posterFile = file;
+      if (!backdropFile && /^backdrop\.(jpg|jpeg|png|webp)$/i.test(file)) backdropFile = file;
+    }
+
+    return { hasMetadata, videoFiles, audioFiles, subtitleFiles, subtitlesByName, posterFile, backdropFile };
+  }
+
+  function subtitleEntries(fileIndex, metadata, folderPath) {
     const declared = metadata.subtitles.map((entry) => {
       const path = entry.file;
       const name = path.split("/").pop();
-      const actual = byName.get(name.toLowerCase());
+      const actual = fileIndex.subtitlesByName.get(name.toLowerCase());
       if (!actual) return null;
       return {
         lang: cleanText(entry.lang, "und"),
@@ -152,14 +176,14 @@
       };
     }).filter(Boolean);
     if (declared.length) return declared;
-    return files.filter((file) => extension(file) === "vtt").map((file) => ({
+    return fileIndex.subtitleFiles.map((file) => ({
       lang: file.match(/(?:^|[_-])([a-z]{2,3})(?:[_-]|\.)/i)?.[1]?.toLowerCase() || "und",
       label: titleFromFilename(file),
       path: joinPath(folderPath, file),
     }));
   }
 
-  function makeRecord(grantId, path, mediaFile, kind, meta, files) {
+  function makeRecord(grantId, path, mediaFile, kind, meta, folderAssets) {
     const mediaPath = joinPath(path, mediaFile);
     const safeTitle = cleanText(meta.title, titleFromFilename(mediaFile));
     const record = {
@@ -178,10 +202,10 @@
       relativePath: mediaPath,
       folderPath: path,
       mediaPath,
-      posterPath: files.find((file) => /^poster\.(jpg|jpeg|png|webp)$/i.test(file)) ? joinPath(path, files.find((file) => /^poster\.(jpg|jpeg|png|webp)$/i.test(file))) : "",
-      backdropPath: files.find((file) => /^backdrop\.(jpg|jpeg|png|webp)$/i.test(file)) ? joinPath(path, files.find((file) => /^backdrop\.(jpg|jpeg|png|webp)$/i.test(file))) : "",
+      posterPath: folderAssets.posterPath,
+      backdropPath: folderAssets.backdropPath,
       videoFile: kind === "music" ? "" : mediaFile,
-      subtitles: kind === "music" ? [] : subtitleEntries(files, meta, path),
+      subtitles: kind === "music" ? [] : folderAssets.subtitles.map((entry) => ({ ...entry })),
       children: [],
     };
     if (kind === "music") {
@@ -195,9 +219,9 @@
     return record;
   }
 
-  function metadataForAudioFile(metadata, filename) {
+  function metadataForAudioFile(metadata, filename, tracksByFilename) {
     if (metadata.type !== "music") return metadata;
-    const track = metadata.tracks.find((entry) => entry.audioFile === filename);
+    const track = tracksByFilename.get(filename);
     if (track) return { ...metadata, ...track };
     if (metadata.tracks.length || !metadata.audioFile || metadata.audioFile !== filename) {
       return { ...metadata, title: titleFromFilename(filename), trackNumber: null, discNumber: null };
@@ -206,8 +230,8 @@
     return metadata;
   }
 
-  async function readMetadata(client, grantId, path, files) {
-    if (!files.includes("metadata.json")) return emptyMetadata();
+  async function readMetadata(client, grantId, path, hasMetadata) {
+    if (!hasMetadata) return emptyMetadata();
     try {
       return normalizedMetadata(JSON.parse(await client.readFile(grantId, joinPath(path, "metadata.json"))));
     } catch (error) {
@@ -245,10 +269,16 @@
         throw folderReadError();
       }
       const files = listing.files;
-      const metadata = await readMetadata(client, grant.grantId, folderPath, files);
-      const mediaFiles = files.filter((file) => VIDEO.has(extension(file)) || AUDIO.has(extension(file)));
-      const videoFiles = mediaFiles.filter((file) => VIDEO.has(extension(file)));
-      const audioFiles = mediaFiles.filter((file) => AUDIO.has(extension(file)));
+      const fileIndex = indexFolderFiles(files);
+      const metadata = await readMetadata(client, grant.grantId, folderPath, fileIndex.hasMetadata);
+      const folderAssets = {
+        posterPath: fileIndex.posterFile ? joinPath(folderPath, fileIndex.posterFile) : "",
+        backdropPath: fileIndex.backdropFile ? joinPath(folderPath, fileIndex.backdropFile) : "",
+        subtitles: subtitleEntries(fileIndex, metadata, folderPath),
+      };
+      const tracksByFilename = new Map(metadata.tracks.map((entry) => [entry.audioFile, entry]));
+      const videoFiles = fileIndex.videoFiles;
+      const audioFiles = fileIndex.audioFiles;
       const current = [];
 
       if (metadata.type === "series") {
@@ -272,8 +302,8 @@
           relativePath: folderPath,
           folderPath,
           mediaPath: "",
-          posterPath: files.some((f) => /^poster\.(jpg|jpeg|png|webp)$/i.test(f)) ? joinPath(folderPath, files.find((f) => /^poster\.(jpg|jpeg|png|webp)$/i.test(f))) : "",
-          backdropPath: files.some((f) => /^backdrop\.(jpg|jpeg|png|webp)$/i.test(f)) ? joinPath(folderPath, files.find((f) => /^backdrop\.(jpg|jpeg|png|webp)$/i.test(f))) : "",
+          posterPath: folderAssets.posterPath,
+          backdropPath: folderAssets.backdropPath,
           videoFile: "",
           subtitles: [],
           children: [],
@@ -294,19 +324,19 @@
           selectedVideo = selectedVideo || videoFiles[0] || "";
           if (selectedVideo) {
             if (itemCount >= MAX_ITEMS) throw scanLimitError("d’éléments");
-            current.push(makeRecord(grant.grantId, folderPath, selectedVideo, metadata.type, metadata, files));
+            current.push(makeRecord(grant.grantId, folderPath, selectedVideo, metadata.type, metadata, folderAssets));
             itemCount += 1;
           }
         } else {
           for (const file of videoFiles) {
             if (itemCount >= MAX_ITEMS) throw scanLimitError("d’éléments");
-            current.push(makeRecord(grant.grantId, folderPath, file, "movie", metadata, files));
+            current.push(makeRecord(grant.grantId, folderPath, file, "movie", metadata, folderAssets));
             itemCount += 1;
           }
         }
         for (const file of audioFiles) {
           if (itemCount >= MAX_ITEMS) throw scanLimitError("d’éléments");
-          current.push(makeRecord(grant.grantId, folderPath, file, "music", metadataForAudioFile(metadata, file), files));
+          current.push(makeRecord(grant.grantId, folderPath, file, "music", metadataForAudioFile(metadata, file, tracksByFilename), folderAssets));
           itemCount += 1;
         }
         for (const subfolder of listing.subFolders) {
