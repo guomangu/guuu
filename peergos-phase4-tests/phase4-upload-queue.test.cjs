@@ -142,6 +142,23 @@ test('Media Center presents the folder uploader without changing the existing ex
     'uploads do not trigger a scan for every file');
 });
 
+test('upload introduction describes the 30% event-loop duty cycle without promising a CPU quota', () => {
+  const html = read('peergos-mediacenter/assets/index.html');
+  const match = html.match(/<p\s+class=["']upload-intro["']>([\s\S]*?)<\/p>/i);
+  assert.ok(match, 'the upload introduction is present');
+  const intro = match[1];
+
+  assert.match(intro, /au plus 30\s*%/i, 'the displayed active-time cap is 30 percent');
+  assert.doesNotMatch(intro, /50\s*%/i, 'the stale 50-percent cap is not displayed');
+  assert.match(intro, /retard de la boucle JavaScript, un signal indirect/i,
+    'the observed signal is described as indirect');
+  assert.match(intro, /ni un quota CPU/i, 'the duty cycle is not called a CPU quota');
+  assert.match(intro, /(?:ni une mesure|ne mesure pas) du CPU global/i,
+    'the copy disclaims host CPU measurement');
+  assert.match(intro, /ne garantit aucun plafond de consommation/i,
+    'the copy makes no CPU-consumption guarantee');
+});
+
 test('upload queue avoids full-file reads and range recovery uses bounded windows', () => {
   const source = fs.readFileSync(queuePath, 'utf8');
   assert.doesNotMatch(source, /(?:item|file)\.arrayBuffer\s*\(|readAsArrayBuffer|FileReader/i,
