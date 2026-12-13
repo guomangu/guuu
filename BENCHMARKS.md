@@ -1380,3 +1380,15 @@ dépendance. Le seuil de 48 cartes par page réduit le nombre de cartes et image
 à créer simultanément, tout en gardant navigation et total accessibles. Score :
 **I=9, A=10, E=4, S=(I×A)/E=22,5**. Aucun code externe n’est retenu; cette
 comparaison reste interne.
+
+## Cycle 57 — Réutiliser la liste dérivée de la bibliothèque Media Center
+
+| Source interne | Principe comparé | Apport du cycle |
+|---|---|---|
+| Cycle 55 — index par dossier du scanner | Pré-calculer les ressources du dossier pour éviter de répéter les recherches par média. | Réutiliser la liste filtrée/triée pendant la pagination pour éviter de reparcourir tout le catalogue à chaque page. |
+| Cycle 56 — pagination Media Center | Borner le rendu à 48 cartes par page, sans réduire le catalogue accessible. | Compléter la réduction du travail de rendu par la réutilisation des résultats dérivés; invalider sur changement du catalogue, catégorie, tri ou progression pertinente. |
+
+Le score est **I=7, A=10, E=2, S=(I×A)/E=35**. L’évaluation se limite aux
+besoins internes du Media Center; aucune dépendance ni implémentation externe
+n’est retenue. Les tests de comptage confirment la réutilisation sur page
+suivante et l’invalidation sur les entrées de cache pertinentes.
