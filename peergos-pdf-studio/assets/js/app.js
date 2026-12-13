@@ -3,10 +3,47 @@
   const $ = (selector) => document.querySelector(selector);
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API_BASE = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
+  const ResourceBudget = window.PdfStudioResourceBudget;
+  let deviceMemoryHint;
+  try { deviceMemoryHint = typeof navigator === 'object' ? navigator.deviceMemory : undefined; } catch (_) { deviceMemoryHint = undefined; }
+  const resourceBudget = ResourceBudget ? ResourceBudget.getBudget(deviceMemoryHint) : null;
   const state = { files: [], activeIndex: -1, busy: false };
   const status = (message, kind = 'info') => {
     const node = $('#status'); node.textContent = message; node.dataset.kind = kind;
   };
+  function updateControls() {
+    const main = $('#main');
+    if (!main) return;
+    main.dataset.busy = String(state.busy);
+    main.setAttribute('aria-busy', String(state.busy));
+    $('#signature').setAttribute('aria-disabled', String(state.busy));
+    main.querySelectorAll('button, input, select').forEach((control) => { control.disabled = state.busy; });
+    $('#add-pdf').disabled = state.busy;
+    $('#merge').disabled = state.busy || state.files.length < 2;
+    const hasActive = Boolean(activeFile());
+    $('#save-active').disabled = state.busy || !hasActive;
+    ['extract','delete-page','rotate-page','apply-signature','apply-text-signature'].forEach((id) => {
+      $('#' + id).disabled = state.busy || !hasActive;
+    });
+    $('#pdf-list').querySelectorAll('button').forEach((button) => { button.disabled = state.busy; });
+  }
+  async function runHeavyOperation(action, fallbackMessage, onError) {
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      updateControls();
+      status('Traitement PDF en cours…');
+      await action();
+    } catch (error) {
+      if (typeof onError === 'function') {
+        try { onError(error); } catch (_) { /* Preserve the operation error and always release the lock. */ }
+      }
+      status(error && error.message ? error.message : fallbackMessage, 'error');
+    } finally {
+      state.busy = false;
+      updateControls();
+    }
+  }
   const apiError = (response) => new Error(`Peergos a répondu HTTP ${response.status}.`);
   const safePickerPath = (value) => {
     if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) throw new Error('Chemin renvoyé par le sélecteur invalide.');
@@ -23,10 +60,16 @@
   }
   async function readPdf(path) {
     const safePath = safePickerPath(path);
+    if (!ResourceBudget || !resourceBudget) throw new Error('Les limites de traitement PDF ne sont pas disponibles.');
+    const currentBytes = state.files.reduce((total, file) => total + file.bytes.byteLength, 0);
+    const aggregateRemaining = resourceBudget.aggregateBytes - currentBytes;
+    if (aggregateRemaining <= 0) throw new RangeError(`La limite cumulée de ${resourceBudget.aggregateMiB} Mio pour les PDF chargés est atteinte.`);
+    const maxBytes = Math.min(200 * 1024 * 1024, resourceBudget.perFileBytes, aggregateRemaining);
     const response = await fetch(`${API_BASE}/${safePath}`, { method: 'GET' });
     if (!response.ok) throw apiError(response);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!bytes.length || bytes.length > 200 * 1024 * 1024) throw new Error('Ce PDF est vide ou dépasse la limite de 200 Mio pour le traitement en mémoire.');
+    const bytes = await ResourceBudget.readResponseLimited(response, maxBytes);
+    ResourceBudget.assertCanAdmitFileTotal(currentBytes, bytes.byteLength, resourceBudget);
+    if (!bytes.length) throw new Error('Le PDF reçu est vide.');
     return bytes;
   }
   function safeName() {
@@ -43,31 +86,50 @@
     status(`Export demandé dans Peergos : ${filename}`, 'success');
   }
   function activeFile() { return state.files[state.activeIndex] || null; }
+  function renderResourceBudget() {
+    if (!resourceBudget) {
+      $('#resource-budget-profile').textContent = 'Profil prudent — les limites de traitement ne sont pas disponibles.';
+      $('#resource-budget-file').textContent = 'non disponible';
+      $('#resource-budget-total').textContent = 'non disponible';
+      return;
+    }
+    const labels = { unknown: 'prudent, mémoire inconnue', 'very-low': 'prudent, très faible', low: 'bas', moderate: 'modéré', high: 'élevé' };
+    const hint = resourceBudget.deviceMemoryGiB === null
+      ? 'Indice mémoire de l’appareil indisponible.'
+      : `Indice mémoire approximatif du navigateur : ${resourceBudget.deviceMemoryGiB} Gio.`;
+    $('#resource-budget-profile').textContent = `Profil ${labels[resourceBudget.profile] || 'prudent'} — ${hint}`;
+    $('#resource-budget-file').textContent = `${resourceBudget.perFileMiB} Mio`;
+    $('#resource-budget-total').textContent = `${resourceBudget.aggregateMiB} Mio`;
+  }
   function renderFiles() {
     const list = $('#pdf-list'); list.replaceChildren();
     if (!state.files.length) { const empty = document.createElement('li'); empty.className = 'empty'; empty.textContent = 'Aucun document sélectionné.'; list.append(empty); }
     state.files.forEach((file, index) => {
       const row = document.createElement('li'); row.classList.toggle('selected', index === state.activeIndex);
-      const select = document.createElement('button'); select.className = 'file-select'; select.type = 'button'; select.textContent = file.name; select.title = 'Définir comme PDF actif'; select.addEventListener('click', () => { state.activeIndex = index; updateActive(); renderFiles(); });
+      const select = document.createElement('button'); select.className = 'file-select'; select.type = 'button'; select.textContent = file.name; select.title = 'Définir comme PDF actif'; select.addEventListener('click', () => { if (state.busy) return; state.activeIndex = index; updateActive(); renderFiles(); });
       const meta = document.createElement('span'); meta.className = 'file-meta'; meta.textContent = `${file.pageCount} page${file.pageCount > 1 ? 's' : ''}`;
-      const remove = document.createElement('button'); remove.className = 'button remove-file'; remove.type = 'button'; remove.textContent = 'Retirer'; remove.setAttribute('aria-label', `Retirer ${file.name}`); remove.addEventListener('click', () => { state.files.splice(index, 1); if (state.activeIndex >= state.files.length) state.activeIndex = state.files.length - 1; updateActive(); renderFiles(); });
+      const remove = document.createElement('button'); remove.className = 'button remove-file'; remove.type = 'button'; remove.textContent = 'Retirer'; remove.setAttribute('aria-label', `Retirer ${file.name}`); remove.addEventListener('click', () => { if (state.busy) return; state.files.splice(index, 1); if (state.activeIndex >= state.files.length) state.activeIndex = state.files.length - 1; updateActive(); renderFiles(); });
       row.append(select, meta, remove); list.append(row);
     });
+    updateControls();
   }
   function updateActive() {
     const file = activeFile();
     $('#active-name').textContent = file ? `${file.name} — ${file.pageCount} page${file.pageCount > 1 ? 's' : ''}` : 'Chargez un document pour activer les outils.';
-    $('#save-active').disabled = !file;
-    ['extract','delete-page','rotate-page','apply-signature','apply-text-signature'].forEach((id) => { $('#' + id).disabled = !file; });
     const count = file ? file.pageCount : 1;
     $('#from-page').max = String(count); $('#to-page').max = String(count); $('#signature-page').max = String(count);
+    updateControls();
   }
   async function addPdf() {
-    try {
+    await runHeavyOperation(async () => {
+      if (!resourceBudget) throw new Error('Les limites de traitement PDF ne sont pas disponibles.');
+      const loaded = state.files.reduce((total, file) => total + file.bytes.byteLength, 0);
+      if (resourceBudget.aggregateBytes <= loaded) throw new RangeError(`La limite cumulée de ${resourceBudget.aggregateMiB} Mio pour les PDF chargés est atteinte.`);
       status('Ouvrez le sélecteur Peergos et choisissez un PDF…');
       const path = await pickPdf();
       if (!path) { status('Sélection annulée.'); return; }
       const bytes = await readPdf(path);
+      ResourceBudget.assertCanAdmitFileTotal(loaded, bytes.byteLength, resourceBudget);
       const PDFDocument = window.PDFLib && window.PDFLib.PDFDocument;
       if (!PDFDocument) throw new Error('La bibliothèque PDF locale n’a pas pu être chargée.');
       const pdf = await PDFDocument.load(bytes);
@@ -76,11 +138,11 @@
       state.files.push({ name, path, bytes, pageCount: pdf.getPageCount() });
       state.activeIndex = state.files.length - 1;
       renderFiles(); updateActive(); status(`${name} prêt pour le traitement.`, 'success');
-    } catch (error) { status(error.message || 'Impossible de lire ce PDF.', 'error'); }
+    }, 'Impossible de lire ce PDF.');
   }
   async function mergePdfs() {
     if (state.files.length < 2) { status('Ajoutez au moins deux PDFs pour les fusionner.', 'error'); return; }
-    try {
+    await runHeavyOperation(async () => {
       const out = await window.PDFLib.PDFDocument.create();
       for (const file of state.files) {
         const source = await window.PDFLib.PDFDocument.load(file.bytes);
@@ -88,12 +150,12 @@
         pages.forEach((page) => out.addPage(page));
       }
       await exportPdf(await out.save());
-    } catch (error) { status(error.message || 'La fusion a échoué.', 'error'); }
+    }, 'La fusion a échoué.');
   }
   async function editActive(operation) {
-    const active = activeFile();
-    if (!active) return;
-    try {
+    await runHeavyOperation(async () => {
+      const active = activeFile();
+      if (!active) return;
       const pdf = await window.PDFLib.PDFDocument.load(active.bytes);
       const count = pdf.getPageCount();
       const first = Number($('#from-page').value);
@@ -151,10 +213,9 @@
       }
       active.bytes = await pdf.save(); active.pageCount = pdf.getPageCount();
       renderFiles(); updateActive(); await exportPdf(active.bytes);
-    } catch (error) {
+    }, 'Le traitement du document a échoué.', (error) => {
       if (error.signatureText === true) showSignatureTextError(error.message);
-      status(error.message || 'Le traitement du document a échoué.', 'error');
-    }
+    });
   }
   async function insertTextSignature(pdf, pageNumber, text) {
     const PDFLib = window.PDFLib;
@@ -202,15 +263,15 @@
     context.strokeStyle = '#16213b'; context.lineWidth = 3; context.lineCap = 'round'; context.lineJoin = 'round';
     let drawing = false;
     const point = (event) => { const rect = canvas.getBoundingClientRect(); return { x: (event.clientX - rect.left) * canvas.width / rect.width, y: (event.clientY - rect.top) * canvas.height / rect.height }; };
-    canvas.addEventListener('pointerdown', (event) => { drawing = true; canvas.setPointerCapture(event.pointerId); const p = point(event); context.beginPath(); context.moveTo(p.x,p.y); });
-    canvas.addEventListener('pointermove', (event) => { if (!drawing) return; const p = point(event); context.lineTo(p.x,p.y); context.stroke(); canvas.dataset.drawn = 'true'; });
+    canvas.addEventListener('pointerdown', (event) => { if (state.busy) return; drawing = true; canvas.setPointerCapture(event.pointerId); const p = point(event); context.beginPath(); context.moveTo(p.x,p.y); });
+    canvas.addEventListener('pointermove', (event) => { if (!drawing || state.busy) return; const p = point(event); context.lineTo(p.x,p.y); context.stroke(); canvas.dataset.drawn = 'true'; });
     canvas.addEventListener('pointerup', () => { drawing = false; }); canvas.addEventListener('pointercancel', () => { drawing = false; });
-    $('#clear-signature').addEventListener('click', () => { context.clearRect(0,0,canvas.width,canvas.height); delete canvas.dataset.drawn; });
+    $('#clear-signature').addEventListener('click', () => { if (state.busy) return; context.clearRect(0,0,canvas.width,canvas.height); delete canvas.dataset.drawn; });
   }
   function init() {
     $('#add-pdf').addEventListener('click', addPdf);
     $('#merge').addEventListener('click', mergePdfs);
-    $('#save-active').addEventListener('click', async () => { const file=activeFile(); if (file) await exportPdf(file.bytes); });
+    $('#save-active').addEventListener('click', () => runHeavyOperation(async () => { const file=activeFile(); if (file) await exportPdf(file.bytes); }, 'L’export a échoué.'));
     $('#extract').addEventListener('click', () => editActive('extract'));
     $('#delete-page').addEventListener('click', () => editActive('delete'));
     $('#rotate-page').addEventListener('click', () => editActive('rotate'));
@@ -218,7 +279,7 @@
     $('#apply-text-signature').addEventListener('click', () => editActive('sign-text'));
     $('#signature-text').addEventListener('input', clearSignatureTextError);
     $('#signature-page').addEventListener('input', (event) => event.target.removeAttribute('aria-invalid'));
-    setupSignature(); updateActive();
+    setupSignature(); renderResourceBudget(); renderFiles(); updateActive();
   }
   document.addEventListener('DOMContentLoaded', init, { once: true });
 })();
