@@ -288,6 +288,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         self.assertEqual("1536m", command[command.index("--memory") + 1])
         self.assertEqual("2g", command[command.index("--memory-swap") + 1])
         self.assertEqual("2", command[command.index("--cpus") + 1])
+        self.assertEqual("guuu-peergos-runtime-test", command[command.index("--name") + 1])
         env_pairs = [command[index + 1] for index, value in enumerate(command[:-1]) if value == "--env"]
         self.assertEqual(
             ["PEERGOS_PATH=/opt/peergos/data", "JAVA_TOOL_OPTIONS=-Xms128m -Xmx768m -XX:ActiveProcessorCount=2"],
@@ -319,6 +320,42 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         self.assertNotIn(self.secret_sentinel, rendered)
         self.assertNotIn("S3_ACCESS_KEY", rendered)
         self.assertNotIn("S3_SECRET_KEY", rendered)
+
+    def test_container_name_override_is_used_for_run_command(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        selected_name = "guuu-cycle74-isolated"
+        self.write_env({"PEERGOS_CONTAINER_NAME": selected_name})
+        values = builder.parse_env(self.env_file)
+        config_path = builder.build(env_file=self.env_file)
+
+        command = runner.build_run_command(values, config_path)
+        self.assertEqual(selected_name, command[command.index("--name") + 1])
+
+    def test_invalid_container_name_is_rejected_before_any_podman_command(self):
+        runner = load_runner()
+        invalid_names = (
+            "",
+            "bad/name",
+            "bad name",
+            "-leading-punctuation",
+            "x" * 64,
+        )
+        for invalid_name in invalid_names:
+            with self.subTest(invalid_name=invalid_name):
+                self.write_env({"PEERGOS_CONTAINER_NAME": invalid_name})
+                command = mock.Mock(side_effect=AssertionError("invalid name must fail before Podman"))
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    result = runner.main(["--env-file", str(self.env_file)], command_runner=command)
+
+                self.assertEqual(2, result)
+                command.assert_not_called()
+                self.assertIn("PEERGOS_CONTAINER_NAME", stderr.getvalue())
+                self.assertNotIn(self.access_sentinel, stdout.getvalue() + stderr.getvalue())
+                self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
+                self.assertFalse((self.data_dir / "config").exists())
 
     def test_api_publication_can_be_overridden_without_changing_internal_peergos_route(self):
         runner = load_runner()
@@ -730,18 +767,22 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
     def test_post_start_cgroup_mismatch_gracefully_stops_container(self):
         runner = load_runner()
         calls = []
+        selected_name = "guuu-cycle74-isolated"
+        self.write_env({"PEERGOS_CONTAINER_NAME": selected_name})
 
         def fake_command(args, **kwargs):
             calls.append(list(args))
             if args[:3] == ["podman", "info", "--format"]:
                 return self.completed(stdout="true v2\n")
             if args[:3] == ["podman", "container", "exists"]:
+                self.assertEqual(["podman", "container", "exists", selected_name], args)
                 return self.completed(returncode=1)
             if args[:3] == ["podman", "run", "--rm"]:
                 return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
             if args[:3] == ["podman", "run", "--detach"]:
+                self.assertEqual(selected_name, args[args.index("--name") + 1])
                 return self.completed(stdout="synthetic-container-id\n")
-            if args[:3] == ["podman", "exec", runner.CONTAINER_NAME]:
+            if args[:3] == ["podman", "exec", selected_name]:
                 return self.completed(stdout="1073741824\n536870912\n200000 100000\n")
             if args[:3] == ["podman", "stop", "--time"]:
                 return self.completed()
@@ -758,7 +799,15 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             result = runner.main(["--env-file", str(self.env_file)], command_runner=fake_command)
 
         self.assertEqual(2, result)
-        self.assertIn(["podman", "stop", "--time", "10", runner.CONTAINER_NAME], calls)
+        self.assertIn(["podman", "stop", "--time", "10", selected_name], calls)
+        name_free_call = next(call for call in calls if call[:3] == ["podman", "container", "exists"])
+        run_call = next(call for call in calls if call[:3] == ["podman", "run", "--detach"])
+        cgroup_call = next(call for call in calls if call[:3] == ["podman", "exec", selected_name])
+        stop_call = next(call for call in calls if call[:3] == ["podman", "stop", "--time"])
+        self.assertEqual(selected_name, name_free_call[3])
+        self.assertEqual(selected_name, run_call[run_call.index("--name") + 1])
+        self.assertEqual(selected_name, cgroup_call[2])
+        self.assertEqual(selected_name, stop_call[-1])
         self.assertNotIn(self.access_sentinel, stdout.getvalue() + stderr.getvalue())
         self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
 
