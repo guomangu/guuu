@@ -14,9 +14,29 @@ Le serveur de preview statique est distinct du runtime Peergos et utilise lui au
 
 ### Dernières preuves automatisées intégrées
 
-Les suites ont des cycles de provenance distincts; leurs comptes ne sont pas une réexécution commune. Après correction du fallback, au Cycle 23 sur `main`, Phase 4 passe **100/100**; les tests ciblés du Comic Reader passent **15/15** et sont également inclus dans la Phase 4. `node --check` des scripts JavaScript touchés et `git diff --check` passent ([`QA_CYCLE23.md`](QA_CYCLE23.md)). Au Cycle 22, Phase 3 passe **32/32**, preview **44/44**, file d’upload **21/21**, navigation d’upload **4/4**; Phase 5 filtrée passe **103/103**, les deux tests d’intégration FFmpeg synthétique et de stress mémoire ayant été exclus explicitement ([`QA_CYCLE22.md`](QA_CYCLE22.md)). Le dernier compte complet Phase 5 connu est **105/105** au Cycle 20. Les tests de mocks et les comptes de suites ne valident pas un stockage réel.
+Les comptes ci-dessous proviennent de rapports et d’exécutions distincts; ils ne
+s’additionnent pas et ne constituent pas une exécution commune.
 
-Les rapports historiques de preview mock (Cycles 6, 8 et 11 : huit routes parcourues) restent des preuves de ces exécutions simulées uniquement. Ils ne décrivent pas l'état courant de `guuu.fr`/Peergos. Aucun accès à une session Peergos authentifiée, à un grant réel, à S3 ou au stockage média n'a été effectué dans les revues des Cycles 22–23.
+- **Phase 3 — Media Center : 34/34; Phase 4 : 112/112.** Les deux suites ont
+  passé séparément sur l’export Git propre `480cf132f2f583f6c07e77a0fd81795d5f078b50`
+  et sur `main` au même code. Le rapport Cycle 28 décrit les harnesses locaux
+  et simulés ([`QA_CYCLE28.md`](QA_CYCLE28.md)).
+- **Phase 5 — ingestion : 76/76.** Cycle 46 a lancé uniquement
+  `tests.phase5.test_ingest_media` avec le runner depuis une archive Git propre
+  (`24da7be`); les **7/7** tests du runner sont une vérification distincte.
+  Les commandes, résultats et limites sont dans
+  [`QA_PHASE5.md`](QA_PHASE5.md). Ce compte couvre ce seul module, pas toute
+  la Phase 5.
+
+Les autres modules Phase 5 et les tests `CgroupIntegrationTests` ont des
+périmètres séparés et ne sont pas inclus dans le compte d’ingestion ci-dessus;
+voir leurs rapports respectifs, notamment [`QA_CYCLE41.md`](QA_CYCLE41.md) pour
+la suite hermétique de ressources. Les tests simulés ne valident pas un
+stockage réel.
+
+Les rapports de preview mock restent des preuves de leurs scénarios simulés,
+pas de l’état courant de `guuu.fr`/Peergos. Aucun test cité ici ne prouve une
+session Peergos authentifiée, un grant réel, S3 ou le stockage média.
 
 ## Navigation globale — Cycle 11
 
