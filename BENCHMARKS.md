@@ -877,4 +877,40 @@ synthétique qui injecte ces erreurs et vérifie la fermeture.
 
 | Amélioration évaluée | I | A | E | S = (I×A)/E | Décision |
 |---|---:|---:|---:|---:|---|
-| Fermer le descripteur acquis dans chaque échec post-`open` du verrou média, avec régressions pour `fstat`, `fchmod` et `flock` | 3 | 8 | 1 | 24 | Candidat de fiabilité à faible fréquence; priorité moindre que les garanties du garde runtime |
+| Fermer le descripteur acquis dans chaque échec post-`open` du verrou média, avec régressions pour `fstat`, `fchmod` et `flock` | 3 | 8 | 1 | 24 | Retenue et réalisée au Cycle 42; détails dans [QA_CYCLE42.md](QA_CYCLE42.md) |
+
+## Cycle 42 — Fermeture sûre du descripteur de verrou média
+
+### Audit et correction
+
+`_media_process_lock` ouvrait le fichier de verrou, mais les erreurs génériques
+de `fstat`, `fchmod` ou `flock` après `open` pouvaient remonter sans fermer le
+descripteur. Le chemin de contention (`BlockingIOError`) et celui des
+métadonnées non sûres avaient déjà un traitement spécifique. Le risque
+principal est une fuite de descripteur lors d'appels répétés dans un processus
+long-vivant; dans le CLI court, la fin du processus ferme le descripteur.
+
+Le commit backend `f920dec` sépare l'échec de `open` des erreurs post-open,
+centralise la fermeture des verrous non acquis et marque le fd comme consommé
+avant de tenter `close`, afin de ne pas tenter une seconde fermeture si
+`close` lui-même échoue. La cause de l'erreur principale est conservée; une
+erreur de fermeture secondaire est ajoutée comme note quand l'interpréteur
+le permet. `BlockingIOError` garde son message de conflit, les métadonnées
+invalides sont fermées avant le refus, et une acquisition réussie conserve le
+descripteur jusqu'à la libération normale par l'appelant.
+
+### Validation et limites
+
+Le commit test `d245454` couvre six chemins entièrement synthétiques :
+`fstat`/`fchmod`/`flock` génériques, échec de fermeture secondaire,
+`BlockingIOError`, métadonnées non sûres, acquisition/libération normale et
+erreur d'ouverture avant l'obtention d'un fd. Les appels au système de
+fichiers sont mockés; aucun vrai verrou, `systemd-run`, cgroup, FFmpeg ou
+service n'est utilisé. Aucun changement UI n'est nécessaire, le verrou est
+entièrement géré par le CLI.
+
+Résultats intégrés : tests ciblés **6/6**, module resource caps filtré
+**44/44**, et `tests.phase5.test_ingest_media` **59/59**. `py_compile` et
+`git diff --check` passent. La QA complète, les commandes et les limites
+figurent dans [QA_CYCLE42.md](QA_CYCLE42.md). Le jalon reste `IN_PROGRESS`
+jusqu'au checkpoint de l'orchestrateur.
