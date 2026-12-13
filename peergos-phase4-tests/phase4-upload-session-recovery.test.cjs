@@ -308,7 +308,7 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       probe: { state: 'missing', remoteSize: 0 },
       targetExists: false,
       expectedStatus: 'done',
-      expectedEvents: ['range-probe', 'remote-list', 'remote-list', 'PUT'],
+      expectedEvents: ['range-probe', 'remote-list', 'PUT'],
       expectedPuts: 1,
     },
     {
@@ -316,7 +316,7 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       probe: { state: 'unwritten', remoteSize: 0 },
       targetExists: false,
       expectedStatus: 'done',
-      expectedEvents: ['range-probe', 'remote-list', 'remote-list', 'PUT'],
+      expectedEvents: ['range-probe', 'remote-list', 'PUT'],
       expectedPuts: 1,
     },
     {
@@ -351,15 +351,37 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       expectedEvents: ['range-probe'],
       expectedPuts: 0,
     },
+    {
+      name: 'a failed fresh listing after an unwritten Range blocks PUT',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      targetExists: false,
+      listingFails: true,
+      expectedStatus: 'failed',
+      expectedEvents: ['range-probe', 'remote-list'],
+      expectedPuts: 0,
+    },
   ];
 
   for (const scenario of scenarios) {
     await t.test(scenario.name, async () => {
       const events = [];
-      const { queue, source, item } = restoreOffsetZeroAttemptQueue({
-        checkRemote: async () => {
-          events.push('remote-list');
-          return scenario.targetExists;
+      let retryStarted = false;
+      const { queue } = createQueue({
+        checkRemote: null,
+        client: {
+          uploadFileUrl(grant, relativePath) {
+            return `/mock/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
+          },
+          async listUploadFolder(_grant, relativePath) {
+            assert.equal(relativePath, 'Films');
+            events.push('remote-list');
+            if (!retryStarted) return { files: [], subFolders: [] };
+            if (scenario.listingFails) throw new Error('synthetic listing failure');
+            return {
+              files: scenario.targetExists ? ['first-put.mkv'] : [],
+              subFolders: [],
+            };
+          },
         },
         rangeProbe: async (_grant, observedItem, attempt) => {
           events.push('range-probe');
@@ -374,6 +396,23 @@ test('an uncertain first PUT stays review-only until verification proves it safe
         },
       });
 
+      // Seed the folder listing cache in this session. Recovery must invalidate it
+      // and read Peergos again before it decides that a first PUT is safe.
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      queue.enqueue([makeFile('Films/cache-primer.mkv', [1, 2])]);
+      await queue.start(grantA);
+      assert.deepEqual(events, ['remote-list', 'PUT']);
+      assert.equal(queue.remove(queue.getItems()[0].id), true);
+      events.length = 0;
+
+      restore(queue, makeOffsetZeroAttemptManifest());
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      const source = makeFile('Films/first-put.mkv', [41, 42]);
+      const attached = queue.attachReselectedFiles([source]);
+      assert.equal(attached.matched, 1);
+      const item = queue.getItems()[0];
+      retryStarted = true;
+
       assert.equal(item.status, 'needs-review', 'reselection must preserve uncertainty from the first PUT');
       assert.deepEqual(events, []);
       await queue.start(grantA);
@@ -381,7 +420,7 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       assert.equal(queue.getItems()[0].status, 'needs-review');
 
       await queue.retry(item.id, grantA);
-      assert.deepEqual(events, scenario.expectedEvents, 'remote state is checked before any write');
+      assert.deepEqual(events, scenario.expectedEvents, 'Range probe, fresh folder listing, and any PUT happen in order');
       assert.equal(events.filter((method) => method === 'PUT').length, scenario.expectedPuts);
       assert.equal(events.filter((method) => method === 'PATCH').length, 0);
       assert.equal(queue.getItems()[0].status, scenario.expectedStatus);
