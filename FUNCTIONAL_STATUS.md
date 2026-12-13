@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 58 — Media Center : ciblé rendu unique 6/6; Phase 3 96/96; Phase 4 agrégée 155/155**, tous sans échec ni skip sur `main` intégré. Ces comptes sont séparés et non additionnés. `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs`, ainsi que `git diff --check 8f9112d..HEAD`, passent. Voir [`QA_CYCLE58.md`](QA_CYCLE58.md) pour les parcours et limites.
 - **Cycle 57 — Media Center : ciblé cache 1/1; Phase 3 90/90; Phase 4 agrégée 155/155**, tous sans échec ni skip. Les trois comptes sont rapportés séparément et ne sont pas additionnés. `node --check` sur `scanner.js`, `app.js` et `phase3.test.cjs`, ainsi que `git diff --check 6b25690..HEAD`, passent. Voir [`QA_CYCLE57.md`](QA_CYCLE57.md) pour les tests d’invalidation et la revue BrowserOS.
 - **Cycle 56 — Media Center Phase 3 : 89/89 résultats**; **Phase 4 : 155/155 sur 9 fichiers**. Les deux périmètres sont rapportés séparément et ne sont pas additionnés. Les vérifications ciblées pagination/CSS passent 2/2 (incluses dans P3); `node --check` sur `scanner.js`, `app.js` et `phase3.test.cjs`, ainsi que `git diff --check 7fa639a..HEAD`, passent. Voir [`QA_CYCLE56.md`](QA_CYCLE56.md) pour le rapport BrowserOS et les limites.
 - **Cycle 55 — Media Center Phase 3 : 87/87 résultats**; **Phase 4 : 155/155 sur 9 fichiers**. Les commandes ont été relancées sur `main` intégré. Les comptes P3 ciblé et P4 agrégé restent séparés et ne sont pas additionnés. `node --check` sur `scanner.js`, `app.js` et `phase3.test.cjs`, ainsi que `git diff --check cfa6859..HEAD`, passent. Un tableau `files` instrumenté par Proxy compte une seule passe pour un dossier de 1 et de 12 films, et pour un album de 3 pistes. Les sorties de films avec poster/backdrop/VTT déclaré et les métadonnées/ordre musique restent identiques. Voir [`QA_CYCLE55.md`](QA_CYCLE55.md).
@@ -58,21 +59,18 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-Le contrôle BrowserOS applicatif le plus récent est le Cycle 57 Media Center,
-sur un onglet local réutilisé `http://127.0.0.1:18892/` avec données/API mock
-(130 films et 80 reprises). Les deux premières pages de films ont chacune
-48 cartes; la recherche a été parcourue jusqu’à sa seconde page. Le tri Titre
-commence par « Synthetic Media 001 » et le tri Récents par « 130 ». Accueil
-montre 12 reprises; la vue paginée donne accès aux 80, sur 48 puis 32 éléments.
-Le viewport CDP 390×844 garde `documentWidth=390`. Console error/warning et
-exceptions : zéro. Les statistiques mock sont `writes: 0`,
-`grants/catalog/progress: 2/1/1`; le scan a renvoyé un 503 synthétique pour
-préserver le cache. Aucun Peergos réel, grant, média, secret ou bucket S3 n’a
-été utilisé. Voir [`QA_CYCLE57.md`](QA_CYCLE57.md). Les preuves Cycle56 de la
-pagination, du texte des contrôles et des limites sont conservées dans
-[`QA_CYCLE56.md`](QA_CYCLE56.md). La preuve Cycle55 du refus de scan partiel
-reste dans [`QA_CYCLE55.md`](QA_CYCLE55.md); Retry Cycle53 reste documenté dans
-[`QA_CYCLE53.md`](QA_CYCLE53.md).
+Le contrôle BrowserOS applicatif le plus récent est le Cycle 58 Media Center,
+sur l’onglet local réutilisé `http://127.0.0.1:18892/` avec API synthétique.
+Le premier GET de progression a renvoyé 503, puis le second 200 avec une
+position de reprise. Les résultats du scan et le titre à reprendre sont restés
+visibles; deux scans de dossiers synthétiques ont été observés (chargement
+initial et clic de rescan), ainsi que deux PUT locaux du catalogue. Aucun
+service Peergos, grant, média, secret ou bucket S3 n’a été utilisé. Ces PUT ne
+valident pas la persistance distante. Détails et limites dans
+[`QA_CYCLE58.md`](QA_CYCLE58.md). Les preuves Cycle57 de cache de liste restent
+dans [`QA_CYCLE57.md`](QA_CYCLE57.md); pagination Cycle56 dans
+[`QA_CYCLE56.md`](QA_CYCLE56.md); refus de scan partiel Cycle55 dans
+[`QA_CYCLE55.md`](QA_CYCLE55.md); Retry Cycle53 dans [`QA_CYCLE53.md`](QA_CYCLE53.md).
 
 La revue précédente du Media Center, Cycle 48, utilisait le preview local
 `http://127.0.0.1:18890/assets/index.html`. Avec un fichier synthétique de type

@@ -1392,3 +1392,13 @@ Le score est **I=7, A=10, E=2, S=(I×A)/E=35**. L’évaluation se limite aux
 besoins internes du Media Center; aucune dépendance ni implémentation externe
 n’est retenue. Les tests de comptage confirment la réutilisation sur page
 suivante et l’invalidation sur les entrées de cache pertinentes.
+
+## Cycle 58 — Éviter le rendu d’accueil redondant
+
+| Source interne | Principe comparé | Apport du cycle |
+|---|---|---|
+| Cycle 57 — cache de la liste dérivée | Réutiliser la liste filtrée/triée lors du changement de page et la recalculer sur invalidation pertinente. | Appliquer une réduction similaire au rendu d’accueil : éviter un second `renderHome` après le chargement des données pour une même transition d’état. |
+
+Le score est **I=6, A=10, E=2, S=(I×A)/E=30**. Cette comparaison est
+interne au Media Center; aucune dépendance ni code externe n’est retenu. Le test
+ciblé vérifie qu’un seul rendu a lieu par transition de progression ou de scan.
