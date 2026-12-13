@@ -7,6 +7,7 @@
   <title>PDF Studio — Peergos</title>
   <link rel="stylesheet" href="css/app.css">
   <script defer src="vendor/pdf-lib.min.js"></script>
+  <script defer src="js/resource-budget.js"></script>
   <script defer src="js/app.js"></script>
 </head>
 <body>
@@ -35,6 +36,15 @@
     <div id="status" class="status" role="status" aria-live="polite"></div>
     <section class="panel">
       <div class="panel-head"><div><h2>Documents sélectionnés</h2><p>Ajoutez chaque fichier séparément. Le sélecteur documenté retourne un fichier à la fois.</p></div><button id="add-pdf" class="button primary" type="button">＋ Ajouter un PDF</button></div>
+      <aside class="resource-budget" aria-labelledby="resource-budget-title">
+        <h3 id="resource-budget-title">Limites mémoire indicatives</h3>
+        <p id="resource-budget-profile"></p>
+        <ul>
+          <li>Plafond par PDF : <strong id="resource-budget-file"></strong></li>
+          <li>Plafond cumulé des PDF chargés : <strong id="resource-budget-total"></strong></li>
+        </ul>
+        <p class="hint">Le profil utilise l’indice approximatif de mémoire de l’appareil fourni par le navigateur, quand il existe. Cet indice ne mesure pas la mémoire libre, ne garantit pas les allocations du système ou du navigateur, et ne prédit pas la mémoire réellement utilisée pendant le traitement. Un PDF ne peut jamais dépasser le plafond absolu de 200 Mio.</p>
+      </aside>
       <ol id="pdf-list" class="file-list"><li class="empty">Aucun document sélectionné.</li></ol>
       <div class="form-row"><label for="output-name">Nom du fichier exporté</label><input id="output-name" type="text" value="document-modifie.pdf" maxlength="120"></div>
       <div class="actions"><button id="merge" class="button primary" type="button">Fusionner les PDF</button><button id="save-active" class="button" type="button">Exporter le PDF actif</button></div>

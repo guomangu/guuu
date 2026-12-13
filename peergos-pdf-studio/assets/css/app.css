@@ -2,6 +2,8 @@
 @media(prefers-color-scheme:dark){:root{--bg:#11141c;--paper:#191e29;--ink:#edf0f7;--muted:#a3adbf;--line:#30394a;--accent:#9aa7ff;--accent-ink:#15182a;--soft:#252a44;--danger:#ff8b92}.tool-card canvas{background:#fff}}
 @media(max-width:720px){.topbar{height:auto;min-height:64px;gap:12px;flex-wrap:wrap;padding:14px 18px}.privacy{font-size:.8rem}.shell{margin-top:28px}.panel-head{align-items:flex-start;flex-direction:column}.tool-grid{grid-template-columns:1fr}.form-row:not(.compact){align-items:flex-start;flex-direction:column}.form-row input{width:100%}.actions{gap:8px}.actions .button{flex:1}}
 
+.resource-budget{margin:20px 0;padding:16px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;background:var(--soft)}.resource-budget h3{margin:0 0 6px;font-size:1rem}.resource-budget p{margin:6px 0;color:var(--muted)}.resource-budget ul{margin:8px 0;padding-left:1.35rem}.resource-budget li{padding:2px 0}.resource-budget strong{font-variant-numeric:tabular-nums}#main[data-busy="true"] #signature{pointer-events:none;opacity:.65}
+
 .signature-text-entry{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}.signature-text-entry .form-row{margin:8px 0}.signature-text-entry input[aria-invalid="true"],#signature-page[aria-invalid="true"]{border-color:var(--danger)}.field-error{margin:6px 0;color:var(--danger);font-size:.9rem}
 
 /* Shared, accessible navigation for the eight Peergos applications. */
