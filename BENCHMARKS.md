@@ -1635,3 +1635,34 @@ Les scores sont des estimations relatives de l’équipe, sur 10.
 Les tests automatisés portent sur le markup local seulement. Aucun navigateur
 Safari, téléviseur Apple, Chromecast, Android TV ou Samsung TV réel n’a été
 utilisé; la compatibilité hardware reste à établir par modèle/version.
+
+## Cycle 70 — sondes minimales des serveurs Preview
+
+### Audit et comparaison
+
+Les outils internes `tools/preview_server.py` et `tools/preview_api.py` sont
+deux processus Preview indépendants de Compose et ne proposaient pas de route
+de santé dédiée. Les tests de `tests/preview/` démarrent déjà ces handlers sur
+loopback et des ports éphémères, un modèle adapté à une validation locale
+hermétique.
+
+| Source | Comparaison documentaire | Idée retenue / limite |
+|---|---|---|
+| [Docker Compose — `healthcheck`](https://docs.docker.com/reference/compose-file/services/#healthcheck) et [ordre de démarrage `service_healthy`](https://docs.docker.com/compose/how-tos/startup-order/) | Compose décrit une vérification d'état de service et peut attendre `healthy` pour l'ordre de démarrage. | Les processus Preview restent lancés séparément; aucun Compose ou dépendance n'est ajouté. Fournir seulement une route de processus constante et un vérificateur local à délai borné. |
+| [Kubernetes — liveness, readiness et startup probes](https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/) | Kubernetes sépare le besoin de redémarrer un processus de la disponibilité à recevoir du trafic. | Le présent endpoint est une sonde minimale de réponse du processus, sans prétention de readiness Peergos, grant, S3 ou production. |
+| Code et tests internes : `tools/preview_server.py`, `tools/preview_api.py`, `tools/preview_config.py`, `tests/preview/` | Contrats locaux des deux handlers, sans lecture de secret nécessaire aux sondes. | Réutiliser les handlers testés et le parseur d'environnement allowlisté; réponses identiques et sans état, service worker, Origin/CORS ou accès réseau externe. |
+
+Aucun code externe n'a été copié, aucune dépendance ajoutée et aucun fichier
+Compose/Kubernetes modifié. Les documentations officielles servent à comparer
+la pratique et ses limites, pas à affirmer une intégration avec ces plateformes.
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Ajouter une réponse health GET/HEAD constante aux deux processus Preview et un checker local à IP privée avec délai court | 7 | 8 | 2 | 28 | Retenue; mesure l'état des seuls processus Preview et refuse les domaines/IP publics. |
+
+Le checker n'a pas été exécuté contre les destinations de l'environnement
+utilisateur; les tests hermétiques utilisent seulement les serveurs éphémères
+sur loopback. Aucune disponibilité publique ni état Peergos/production n'est
+déduit de ce benchmark.

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import http.client
 import importlib.util
+import io
 import sys
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
@@ -140,11 +142,15 @@ class PreviewHealthProbeTests(unittest.TestCase):
             self.assert_probe_response(self.api_server, "GET", origin="https://attacker.example.test")
 
     def test_health_route_is_exact_and_other_paths_remain_not_found(self):
-        for server in (self.static_server, self.api_server):
+        for server, expected_status in (
+            (self.static_server, 404),
+            # The API simulator treats paths outside its configured prefix as malformed requests.
+            (self.api_server, 400),
+        ):
             for target in ("/__health/", "/__health?check=1", "/__health-extra"):
                 with self.subTest(server=type(server).__name__, target=target):
                     status, _headers, _payload = request(server, "GET", target)
-                    self.assertEqual(404, status)
+                    self.assertEqual(expected_status, status)
 
     def test_health_route_rejects_mutating_and_preflight_methods(self):
         for server in (self.static_server, self.api_server):
@@ -239,6 +245,26 @@ class PreviewHealthProbeTests(unittest.TestCase):
         with mock.patch.object(self.check_preview, "_probe", return_value=False) as probe:
             self.assertEqual((1, (False, False)), self.check_preview.check(values))
         self.assertEqual(2, probe.call_count)
+
+    def test_local_smoke_checker_reads_only_the_resolved_preview_config(self):
+        values = {
+            "PREVIEW_STATIC_HOST": "127.0.0.1",
+            "PREVIEW_STATIC_PORT": str(self.static_server.server_port),
+            "PREVIEW_API_HOST": "127.0.0.1",
+            "PREVIEW_API_PORT": str(self.api_server.server_port),
+        }
+        output = io.StringIO()
+        with (
+            mock.patch.object(self.check_preview, "resolve_preview_values", return_value=values) as resolve,
+            redirect_stdout(output),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(0, self.check_preview.main())
+        resolve.assert_called_once_with()
+        self.assertEqual(
+            "Static Preview: ok\nAPI Preview: ok\n",
+            output.getvalue(),
+        )
 
 
 if __name__ == "__main__":
