@@ -308,7 +308,7 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       probe: { state: 'missing', remoteSize: 0 },
       targetExists: false,
       expectedStatus: 'done',
-      expectedEvents: ['range-probe', 'remote-list', 'PUT'],
+      expectedEvents: ['range-probe', 'list:', 'list:Films', 'PUT'],
       expectedPuts: 1,
     },
     {
@@ -316,7 +316,7 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       probe: { state: 'unwritten', remoteSize: 0 },
       targetExists: false,
       expectedStatus: 'done',
-      expectedEvents: ['range-probe', 'remote-list', 'PUT'],
+      expectedEvents: ['range-probe', 'list:', 'list:Films', 'PUT'],
       expectedPuts: 1,
     },
     {
@@ -324,7 +324,7 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       probe: { state: 'unwritten', remoteSize: 0 },
       targetExists: true,
       expectedStatus: 'duplicate',
-      expectedEvents: ['range-probe', 'remote-list'],
+      expectedEvents: ['range-probe', 'list:', 'list:Films'],
       expectedPuts: 0,
     },
     {
@@ -357,7 +357,7 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       targetExists: false,
       listingFails: true,
       expectedStatus: 'failed',
-      expectedEvents: ['range-probe', 'remote-list'],
+      expectedEvents: ['range-probe', 'list:', 'list:Films'],
       expectedPuts: 0,
     },
   ];
@@ -373,9 +373,14 @@ test('an uncertain first PUT stays review-only until verification proves it safe
             return `/mock/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
           },
           async listUploadFolder(_grant, relativePath) {
-            assert.equal(relativePath, 'Films');
-            events.push('remote-list');
-            if (!retryStarted) return { files: [], subFolders: [] };
+            events.push(`list:${relativePath}`);
+            if (!retryStarted) {
+              if (relativePath === '') return { files: [], subFolders: ['Films'] };
+              if (relativePath === 'Films') return { files: [], subFolders: [] };
+              throw new Error(`unexpected prime listing path: ${relativePath}`);
+            }
+            if (relativePath === '') return { files: [], subFolders: ['Films'] };
+            if (relativePath !== 'Films') throw new Error(`unexpected recovery listing path: ${relativePath}`);
             if (scenario.listingFails) throw new Error('synthetic listing failure');
             return {
               files: scenario.targetExists ? ['first-put.mkv'] : [],
@@ -401,7 +406,7 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
       queue.enqueue([makeFile('Films/cache-primer.mkv', [1, 2])]);
       await queue.start(grantA);
-      assert.deepEqual(events, ['remote-list', 'PUT']);
+      assert.deepEqual(events, ['list:', 'list:Films', 'PUT']);
       assert.equal(queue.remove(queue.getItems()[0].id), true);
       events.length = 0;
 
@@ -427,6 +432,67 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       assert.deepEqual(Array.from(source.bytes), [41, 42], 'verification and retry leave source bytes intact');
     });
   }
+});
+
+test('a duplicate terminal row does not require verification or block later queue items', async () => {
+  const firstSource = makeFile('Films/uncertain.mkv', [41, 42]);
+  const nextSource = makeFile('Films/next.mkv', [51, 52]);
+  const manifest = makeOffsetZeroAttemptManifest(firstSource.webkitRelativePath.slice('Selected folder/'.length));
+  manifest.items.push({
+    relativePath: 'Films/next.mkv',
+    size: nextSource.size,
+    lastModified: nextSource.lastModified,
+    mimeType: nextSource.type,
+    status: 'queued',
+    offset: 0,
+    lastAttempt: null,
+  });
+  const events = [];
+  const putUrls = [];
+  const { queue } = createQueue({
+    checkRemote: null,
+    client: {
+      uploadFileUrl(grant, relativePath) {
+        return `/mock/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
+      },
+      async listUploadFolder(_grant, relativePath) {
+        events.push(`list:${relativePath}`);
+        if (relativePath === '') return { files: [], subFolders: ['Films'] };
+        assert.equal(relativePath, 'Films');
+        return { files: ['uncertain.mkv'], subFolders: [] };
+      },
+    },
+    rangeProbe: async (_grant, observedItem, attempt) => {
+      events.push('range-probe');
+      assert.equal(observedItem.relativePath, 'Films/uncertain.mkv');
+      assert.deepEqual(JSON.parse(JSON.stringify(attempt)), { start: 0, end: 2 });
+      return { state: 'unwritten', remoteSize: 0 };
+    },
+    fetchImpl: async (url, request = {}) => {
+      events.push(request.method ?? 'GET');
+      if (request.method === 'PUT') putUrls.push(url);
+      return response(request.method === 'PATCH' ? 204 : 201);
+    },
+  });
+
+  restore(queue, manifest);
+  assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+  assert.equal(queue.attachReselectedFiles([firstSource, nextSource]).matched, 2);
+  const [uncertain] = queue.getItems();
+  await queue.retry(uncertain.id, grantA);
+  assert.equal(queue.getItems()[0].status, 'duplicate');
+  assert.equal(queue.getItems()[0].requiresRemoteVerification, false, 'terminal duplicates do not need a range probe');
+  assert.deepEqual(events, ['range-probe', 'list:', 'list:Films']);
+  assert.deepEqual(putUrls, [], 'an existing remote target is never replaced');
+
+  events.length = 0;
+  await queue.start(grantA);
+  assert.deepEqual(events, ['PUT'], 'the remaining queued source is still processed');
+  assert.deepEqual(putUrls, [`/mock/folder/${encodeURIComponent(grantA.grantId)}/Films/next.mkv`]);
+  assert.equal(queue.getItems()[0].requiresRemoteVerification, false);
+  assert.equal(queue.getItems()[1].status, 'done');
+  assert.deepEqual(Array.from(firstSource.bytes), [41, 42]);
+  assert.deepEqual(Array.from(nextSource.bytes), [51, 52]);
 });
 
 test('nested first-PUT recovery resolves fresh ancestors and blocks ambiguous paths', async (t) => {
