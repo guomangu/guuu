@@ -1575,3 +1575,23 @@ puis les activations clic/Entrée/Espace basculent le seul `aria-pressed=true`
 en cohérence avec `.is-active`; les ordres alpha/récents sont ceux attendus.
 Le mock mémoire read-only compte **PUT=0 et autres writes=0**. Preview/mock
 arrêtés. Aucun Peergos réel, grant, média, secret ou stockage distant utilisé.
+
+## Cycle 68 — Cohérence du plafond d’import annoncé
+
+| Source de comparaison | Portée | Principe retenu |
+|---|---|---|
+| `peergos-mediacenter/assets/js/upload-queue.js` — constantes et clamp du duty cycle | Code interne; aucune dépendance ajoutée. | Le plafond public de l’upload navigateur est de 30 % de temps actif après les blocs confirmés; il ne représente pas une mesure du CPU de l’appareil. |
+| `peergos-mediacenter/assets/js/app.js` — état et aide de la file | Code interne; aucune modification de contrôleur visée. | Expliquer que l’adaptation au retard de la boucle JavaScript donne un signal indirect, sans garantir un plafond CPU, une part du CPU libre ou une absence de ralentissement. |
+| Cycle 32 — limite adaptative d’upload | Travail interne : duty cycle borné à 30 % et adaptation événementielle déjà mise en place. | Garder les paramètres et le comportement de la file stables; corriger seulement la formulation statique qui annonce toujours 50 %. |
+
+Constat d’audit : l’introduction visible dans `peergos-mediacenter/assets/index.html`
+annonce encore un maximum de 50 % de temps actif, ce qui contredit le plafond
+de 30 % appliqué par `upload-queue.js` et la précision du message dynamique. La
+correction priorisée remplace cette valeur par 30 % et qualifie explicitement
+la pause comme une approximation basée sur le retard event-loop, non comme un
+quota CPU. Aucun code externe, paquet ou changement de comportement n’est
+retenu. Score : **I=7, A=10, E=1, S=(I×A)/E=70**.
+
+Les validations intégrées et la revue BrowserOS de cette correction sont
+consignées dans [`QA_CYCLE68.md`](QA_CYCLE68.md) et dans la matrice
+fonctionnelle; leurs périmètres et limites restent distincts.
