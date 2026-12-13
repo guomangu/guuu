@@ -520,7 +520,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         with (
             mock_adaptive_host_metrics(runner),
             mock.patch.object(runner, "_assert_ports_free"),
-            mock.patch.object(runner, "check_resource_gate") as resource_gate,
+            mock.patch.object(
+                runner,
+                "check_resource_gate",
+                return_value=load_resource_budget().compute_swap_pressure_share(30, 0),
+            ) as resource_gate,
             mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit") as start_controller,
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
@@ -744,7 +748,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         with (
             mock_adaptive_host_metrics(runner),
             mock.patch.object(runner, "_assert_ports_free"),
-            mock.patch.object(runner, "check_resource_gate"),
+            mock.patch.object(
+                runner,
+                "check_resource_gate",
+                return_value=load_resource_budget().compute_swap_pressure_share(30, 0),
+            ),
             mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit") as start_controller,
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
@@ -804,7 +812,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         with (
             mock_adaptive_host_metrics(runner),
             mock.patch.object(runner, "_assert_ports_free"),
-            mock.patch.object(runner, "check_resource_gate"),
+            mock.patch.object(
+                runner,
+                "check_resource_gate",
+                return_value=load_resource_budget().compute_swap_pressure_share(30, 0),
+            ),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
@@ -911,7 +923,11 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         stderr = io.StringIO()
         with (
             mock_adaptive_host_metrics(runner),
-            mock.patch.object(runner, "check_resource_gate"),
+            mock.patch.object(
+                runner,
+                "check_resource_gate",
+                return_value=load_resource_budget().compute_swap_pressure_share(30, 0),
+            ),
             mock.patch.object(runner, "_assert_ports_free"),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
@@ -985,7 +1001,10 @@ class PeergosAdaptiveResourceBudgetTests(unittest.TestCase):
             "minimum_memory_bytes": 768 * self.MIB,
             "minimum_cpu_cap_cpus": 0.01,
         }
-        with self.assertRaisesRegex(budget_module.ResourceBudgetError, "RAM budget is below"):
+        with self.assertRaisesRegex(
+            budget_module.ResourceBudgetError,
+            r"RAM budget at .* is .* MiB, below PEERGOS_RESOURCE_MEMORY_MIN",
+        ):
             budget_module.compute_startup_budget(**case)
 
     def test_startup_cpu_floor_is_flagged_but_does_not_claim_useful_service(self):
