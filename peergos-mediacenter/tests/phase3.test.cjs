@@ -2827,6 +2827,43 @@ test('fallback controls are named, announced, manually copyable, and keep native
   assert.match(app, /kind === ['"]unsupported['"]|MEDIA_ERR_SRC_NOT_SUPPORTED/);
 });
 
+test('Peergos player blocks remote playback and explains the private-grant boundary', () => {
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  const castButton = html.match(/<button\b(?=[^>]*\bid\s*=\s*(["'])player-cast\1)[^>]*>/i)?.[0];
+  assert.ok(castButton, 'the player exposes a Cast status control');
+  assert.match(castButton, /\bdisabled(?:\s|>)/i, 'remote playback stays disabled for the current Peergos source');
+  assert.match(castButton, /\baria-describedby\s*=\s*(["'])player-cast-help\1/i, 'the control points to its explanation');
+
+  const castHelp = html.match(/<p\b(?=[^>]*\bid\s*=\s*(["'])player-cast-help\1)[^>]*>([\s\S]*?)<\/p\s*>/i);
+  assert.ok(castHelp, 'the explanation is present and visible in the player');
+  const helpText = castHelp[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  assert.match(helpText, /route privée du grant Peergos/i);
+  assert.match(helpText, /n’est pas accessible au récepteur/i);
+  assert.match(helpText, /ne partage ni grant ni URL privée/i);
+  assert.match(helpText, /lecture locale reste disponible/i);
+
+  const video = pageElementOpeningTag('video-player');
+  const audio = pageElementOpeningTag('audio-player');
+  for (const tag of [video, audio]) {
+    assert.match(tag, /\bcontrols(?:\s|>)/i, 'media keeps native controls');
+    assert.match(tag, /\bdisableRemotePlayback(?:\s|>)/i, 'media disables native remote playback');
+    assert.equal(pageElementAttribute(tag, 'controlslist'), 'noremoteplayback');
+    assert.equal(pageElementAttribute(tag, 'x-webkit-airplay'), 'deny');
+    assert.equal(pageElementAttribute(tag, 'preload'), 'metadata');
+  }
+  assert.match(video, /\bplaysinline(?:\s|>)/i, 'video retains inline playback');
+  assert.doesNotMatch(audio, /\bplaysinline(?:\s|>)/i, 'audio does not gain an inapplicable video-only attribute');
+
+  const scriptSources = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*(["'])(.*?)\1/gi)].map((match) => match[2]);
+  assert.ok(scriptSources.every((src) => !/^https?:\/\//i.test(src)), 'the app loads no remote scripts or SDKs');
+  assert.doesNotMatch(html, /gstatic\.com|cast_sender\.js|smartview|msf-2\.0/i, 'Google and Samsung SDKs are not embedded');
+  assert.doesNotMatch(app, /webkitShowPlaybackTargetPicker|chrome\.cast|cast\.framework|msf\.search|\.remote\.prompt/i, 'no picker or SDK handler can transmit the grant route');
+  assert.match(app, /player\.onpause\s*=/, 'local pause continues to checkpoint progress');
+  assert.match(app, /player\.ontimeupdate\s*=/, 'local playback continues periodic progress updates');
+  assert.match(app, /player\.append\(track\)/, 'VTT subtitles remain attached to local video playback');
+});
+
 test('scanner indexes only the named synthetic unsupported-codec fixture for playback error testing', async () => {
   const fixture = 'synthetic-unsupported-codec.mkv';
   const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
