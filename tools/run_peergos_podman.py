@@ -487,8 +487,12 @@ def check_resource_gate(
 ) -> None:
     """Gate launch on RAM and swap over ``samples`` intervals (default 10 s).
 
-    Each direction allows at most 64 KiB/s per interval and at most 1 MiB
-    cumulatively over the window. MemAvailable must stay at or above 2 GiB.
+    ``minimum_available_bytes`` is the RAM threshold at every sample. Its
+    2 GiB default preserves the legacy direct-call/test behavior; the runner
+    supplies ceil(PEERGOS_RESOURCE_MEMORY_MIN * 100 / share_percent) so its
+    computed 30% startup budget can meet the configured service minimum.
+    Each swap direction allows at most 64 KiB/s per interval and at most 1 MiB
+    cumulatively over the window.
     ``pswpin``/``pswpout`` are page counts, converted using the host page size.
     Small background swap-out is tolerated within those same strict bounds;
     sustained pressure or counter anomalies still block startup.
