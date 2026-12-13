@@ -1,0 +1,192 @@
+"""Pure, deterministic resource-budget calculations for the Peergos runner.
+
+This module intentionally has no environment, filesystem, Podman, or process
+side effects. Runtime I/O and cgroup updates live in
+``peergos_resource_controller.py``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+
+MIB = 1024**2
+MAX_SHARE_PERCENT = 30
+MIN_RUNTIME_MEMORY_BYTES = 768 * MIB
+MIN_RUNTIME_CPU_CPUS = 0.01
+
+
+class ResourceBudgetError(ValueError):
+    """Invalid resource measurements or an unmet startup minimum."""
+
+
+@dataclass(frozen=True)
+class ResourceBudget:
+    memory_limit_bytes: int
+    memory_high_bytes: int
+    cpu_limit_cpus: float
+    cpu_floor_applied: bool
+    java_heap_bytes: int
+    java_active_processors: int
+
+
+@dataclass(frozen=True)
+class ResourceTargets:
+    memory_high_bytes: int
+    cpu_limit_cpus: float
+    cpu_floor_applied: bool
+    memory_high_below_startup_minimum: bool
+    memory_high_below_current: bool
+
+
+def _validate_share(share_percent: int) -> None:
+    if isinstance(share_percent, bool) or not isinstance(share_percent, int):
+        raise ResourceBudgetError("Resource share must be an integer percentage.")
+    if not 1 <= share_percent <= MAX_SHARE_PERCENT:
+        raise ResourceBudgetError(f"Resource share must be between 1 and {MAX_SHARE_PERCENT} percent.")
+
+
+def _validate_fraction(value: float, name: str) -> float:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        raise ResourceBudgetError(f"{name} must be a finite value between 0 and 1.") from None
+    if not math.isfinite(numeric) or not 0 <= numeric <= 1:
+        raise ResourceBudgetError(f"{name} must be a finite value between 0 and 1.")
+    return numeric
+
+
+def _positive_number(value: float, name: str) -> float:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        raise ResourceBudgetError(f"{name} must be positive.") from None
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ResourceBudgetError(f"{name} must be positive.")
+    return numeric
+
+
+def _positive_bytes(value: int, name: str, *, allow_zero: bool = False) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < (0 if allow_zero else 1):
+        qualifier = "non-negative" if allow_zero else "positive"
+        raise ResourceBudgetError(f"{name} must be a {qualifier} byte count.")
+    return value
+
+
+def _round_down_mib(value: int) -> int:
+    return value // MIB * MIB
+
+
+def _round_down_cpu(value: float) -> float:
+    return math.floor(value * 1000) / 1000
+
+
+def compute_startup_budget(
+    mem_available_bytes: int,
+    idle_fraction: float,
+    available_cpus: float,
+    configured_memory_cap_bytes: int,
+    configured_cpu_cap_cpus: float,
+    minimum_memory_bytes: int,
+    minimum_cpu_cap_cpus: float,
+    share_percent: int = 30,
+) -> ResourceBudget:
+    """Calculate a safe launch budget from current free host resources.
+
+    Memory is rounded down to MiB and CPU to 0.001 core so neither rounded
+    limit exceeds the configured share. RAM below its configured startup
+    minimum fails closed. CPU uses an explicit minimum survival quota and marks
+    when that quota exceeds 30% of measured idle CPU; that floor does not imply
+    useful service.
+    """
+    _validate_share(share_percent)
+    mem_available = _positive_bytes(mem_available_bytes, "MemAvailable")
+    memory_cap = _positive_bytes(configured_memory_cap_bytes, "Configured memory cap")
+    memory_min = _positive_bytes(minimum_memory_bytes, "Minimum memory")
+    idle = _validate_fraction(idle_fraction, "CPU idle fraction")
+    cpus_available = _positive_number(available_cpus, "Available CPUs")
+    cpu_cap = _positive_number(configured_cpu_cap_cpus, "Configured CPU cap")
+    cpu_min = _positive_number(minimum_cpu_cap_cpus, "Minimum CPU cap")
+    if cpu_min > cpu_cap:
+        raise ResourceBudgetError("Minimum CPU cap exceeds the configured hard CPU cap.")
+
+    memory_limit = _round_down_mib(min(memory_cap, mem_available * share_percent // 100))
+    raw_cpu_limit = min(cpu_cap, idle * cpus_available * share_percent / 100)
+    cpu_floor_applied = raw_cpu_limit < cpu_min
+    cpu_limit = max(cpu_min, _round_down_cpu(raw_cpu_limit))
+    if memory_limit < memory_min:
+        raise ResourceBudgetError(
+            "Adaptive Peergos RAM budget is below PEERGOS_RESOURCE_MEMORY_MIN; "
+            "wait for more MemAvailable before starting."
+        )
+
+    # Startup hard and soft limits share the same conservative budget. Runtime
+    # adaptation may lower only memory.high while keeping memory.max unchanged.
+    memory_high = memory_limit
+    java_heap = _round_down_mib(memory_limit // 2)
+    if java_heap < 64 * MIB:
+        raise ResourceBudgetError("Adaptive Peergos RAM budget cannot provide a safe minimum JVM heap.")
+    active_processors = max(1, math.floor(cpu_limit))
+    return ResourceBudget(
+        memory_limit_bytes=memory_limit,
+        memory_high_bytes=memory_high,
+        cpu_limit_cpus=cpu_limit,
+        cpu_floor_applied=cpu_floor_applied,
+        java_heap_bytes=java_heap,
+        java_active_processors=active_processors,
+    )
+
+
+def compute_runtime_targets(
+    mem_available_bytes: int,
+    memory_current_bytes: int,
+    idle_fraction: float,
+    effective_cpus: float,
+    memory_hard_limit_bytes: int,
+    cpu_hard_limit_cpus: float,
+    share_percent: int = 30,
+    minimum_runtime_cpu_cpus: float = MIN_RUNTIME_CPU_CPUS,
+    minimum_runtime_memory_bytes: int = MIN_RUNTIME_MEMORY_BYTES,
+) -> ResourceTargets:
+    """Return runtime ``memory.high`` and CPU targets from current pressure.
+
+    ``memory.high`` is at most 30% of MemAvailable (and the fixed hard cap),
+    even when that is below the 768 MiB startup minimum or current usage. The
+    former is reported for operators; the latter triggers reclaim/throttling
+    without changing ``memory.max``. CPU uses an explicit 0.01-core survival
+    floor; when that exceeds the 30% idle target, the caller must report that
+    the target could not be met and useful service is not guaranteed.
+    """
+    _validate_share(share_percent)
+    available = _positive_bytes(mem_available_bytes, "MemAvailable", allow_zero=True)
+    current = _positive_bytes(memory_current_bytes, "Current cgroup memory", allow_zero=True)
+    memory_hard = _positive_bytes(memory_hard_limit_bytes, "Hard memory cap")
+    idle = _validate_fraction(idle_fraction, "CPU idle fraction")
+    cpus = _positive_number(effective_cpus, "Effective CPUs")
+    cpu_hard = _positive_number(cpu_hard_limit_cpus, "Hard CPU cap")
+    memory_minimum = _positive_bytes(minimum_runtime_memory_bytes, "Runtime startup minimum")
+    cpu_floor = _positive_number(minimum_runtime_cpu_cpus, "Runtime CPU floor")
+    if memory_minimum > memory_hard:
+        raise ResourceBudgetError("Runtime startup minimum exceeds the hard memory cap.")
+    if cpu_floor > cpu_hard:
+        raise ResourceBudgetError("Runtime CPU floor exceeds the hard CPU cap.")
+    if current > memory_hard:
+        raise ResourceBudgetError("Current Peergos memory exceeds its verified hard cap.")
+
+    memory_high = min(memory_hard, available * share_percent // 100)
+    memory_high_below_startup_minimum = memory_high < memory_minimum
+    memory_high = min(memory_high, memory_hard)
+    memory_high_below_current = memory_high < current
+
+    raw_cpu = min(cpu_hard, idle * cpus * share_percent / 100)
+    cpu_floor_applied = raw_cpu < cpu_floor
+    cpu_limit = max(cpu_floor, _round_down_cpu(raw_cpu))
+    cpu_limit = min(cpu_limit, cpu_hard)
+    return ResourceTargets(
+        memory_high_bytes=memory_high,
+        cpu_limit_cpus=cpu_limit,
+        cpu_floor_applied=cpu_floor_applied,
+        memory_high_below_startup_minimum=memory_high_below_startup_minimum,
+        memory_high_below_current=memory_high_below_current,
+    )

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import importlib.util
+import math
 import os
 import re
 import shlex
@@ -27,7 +28,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
 CONTAINER_NAME = "guuu-peergos-runtime-test"
 CONTAINER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
-CGROUP_FILES = ("memory.max", "memory.swap.max", "cpu.max")
+CONTAINER_ID_RE = re.compile(r"^[A-Fa-f0-9]{12,64}$")
+CGROUP_FILES = ("memory.max", "memory.high", "memory.swap.max", "cpu.max")
 SAFE_PROCESS_ENV = (
     "PATH", "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS", "TMPDIR", "LANG", "LC_ALL",
@@ -52,6 +54,25 @@ def _load_builder():
         raise RunnerError("The secure Peergos config builder is unavailable.")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def _load_local_module(module_name: str):
+    """Load a sibling tool module in both script and importlib test contexts."""
+    existing = sys.modules.get(module_name)
+    if existing is not None:
+        return existing
+    path = PROJECT_ROOT / "tools" / f"{module_name}.py"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise RunnerError(f"The {module_name} helper is unavailable.")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 
@@ -169,7 +190,60 @@ def _assert_configured_bindings_do_not_overlap(
                 raise RunnerError("Configured Peergos host ports overlap; refusing to start.")
 
 
-def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]:
+def _resource_settings(values: Mapping[str, str], memory_cap_bytes: int, cpu_cap_cpus: float) -> tuple[int, int, float, int, int]:
+    raw_share = _required(values, "PEERGOS_RESOURCE_SHARE_PERCENT", "30")
+    if not raw_share.isdecimal() or not 1 <= int(raw_share) <= 30:
+        raise RunnerError("PEERGOS_RESOURCE_SHARE_PERCENT must be an integer from 1 to 30.")
+    share = int(raw_share)
+    minimum_memory = parse_size(_required(values, "PEERGOS_RESOURCE_MEMORY_MIN", "768m"))
+    raw_cpu_min = _required(values, "PEERGOS_RESOURCE_CPU_MIN", "0.01")
+    try:
+        minimum_cpu = float(raw_cpu_min)
+    except ValueError:
+        raise RunnerError("PEERGOS_RESOURCE_CPU_MIN must be a positive number.") from None
+    if not math.isfinite(minimum_cpu) or minimum_cpu < 0.01 or minimum_cpu > cpu_cap_cpus:
+        raise RunnerError("PEERGOS_RESOURCE_CPU_MIN must be at least 0.01 and no greater than PEERGOS_CPU_LIMIT.")
+    raw_sample = _required(values, "PEERGOS_RESOURCE_SAMPLE_SECONDS", "10")
+    raw_update = _required(values, "PEERGOS_RESOURCE_UPDATE_SECONDS", "15")
+    if not raw_sample.isdecimal() or not 5 <= int(raw_sample) <= 60:
+        raise RunnerError("PEERGOS_RESOURCE_SAMPLE_SECONDS must be between 5 and 60.")
+    if not raw_update.isdecimal() or not 5 <= int(raw_update) <= 300:
+        raise RunnerError("PEERGOS_RESOURCE_UPDATE_SECONDS must be between 5 and 300.")
+    if memory_cap_bytes < minimum_memory:
+        raise RunnerError("PEERGOS_MEMORY_LIMIT is below PEERGOS_RESOURCE_MEMORY_MIN.")
+    return share, minimum_memory, minimum_cpu, int(raw_sample), int(raw_update)
+
+
+def _java_option_size(option: str, prefix: str) -> int | None:
+    raw = option[len(prefix) :]
+    if not raw:
+        return None
+    return parse_size(raw)
+
+
+def _java_options_for_budget(configured: str, budget) -> str:
+    options = shlex.split(_safe_java_options(configured), posix=True)
+    xms_values = [value for option in options if option.startswith("-Xms")
+                  if (value := _java_option_size(option, "-Xms")) is not None]
+    xmx_values = [value for option in options if option.startswith("-Xmx")
+                  if (value := _java_option_size(option, "-Xmx")) is not None]
+    processors = [int(option.split("=", 1)[1]) for option in options
+                  if option.startswith("-XX:ActiveProcessorCount=")]
+    if any(value <= 0 for value in processors):
+        raise RunnerError("JAVA_TOOL_OPTIONS contains an invalid processor count.")
+    configured_xmx = min(xmx_values) if xmx_values else budget.java_heap_bytes
+    heap_bytes = min(configured_xmx, budget.java_heap_bytes)
+    heap_mib = heap_bytes // (1024**2)
+    if heap_mib < 64:
+        raise RunnerError("Adaptive RAM budget cannot provide at least 64 MiB of JVM heap.")
+    configured_xms = min(xms_values) if xms_values else 128 * 1024**2
+    xms_mib = min(heap_mib, max(64, configured_xms // (1024**2)))
+    active_processors = min(processors) if processors else budget.java_active_processors
+    active_processors = max(1, min(active_processors, budget.java_active_processors))
+    return f"-Xms{xms_mib}m -Xmx{heap_mib}m -XX:ActiveProcessorCount={active_processors}"
+
+
+def build_run_command(values: Mapping[str, str], config_path: Path, budget=None) -> list[str]:
     """Construct an argv allowlist. S3 settings are intentionally not read here."""
     image = _required(values, "PEERGOS_IMAGE")
     container_name = _container_name(values)
@@ -180,9 +254,6 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
         raise RunnerError("PEERGOS_DOMAIN must be a hostname without a scheme.")
 
     ram = parse_size(_required(values, "PEERGOS_MEMORY_LIMIT"))
-    total = parse_size(_required(values, "PEERGOS_MEMORY_SWAP_LIMIT"))
-    if total < ram:
-        raise RunnerError("PEERGOS_MEMORY_SWAP_LIMIT must be at least PEERGOS_MEMORY_LIMIT.")
     cpu = _required(values, "PEERGOS_CPU_LIMIT")
     try:
         cpus = float(cpu)
@@ -190,6 +261,17 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
         raise RunnerError("PEERGOS_CPU_LIMIT must be a positive number.") from None
     if not (0 < cpus <= 64):
         raise RunnerError("PEERGOS_CPU_LIMIT must be between 0 and 64.")
+    if budget is not None:
+        ram = budget.memory_limit_bytes
+        cpus = budget.cpu_limit_cpus
+        cpu = f"{cpus:.3f}"
+        memory_arg = f"{ram}b"
+        memory_high = budget.memory_high_bytes
+        java_options = _java_options_for_budget(_required(values, "JAVA_TOOL_OPTIONS"), budget)
+    else:
+        memory_arg = _required(values, "PEERGOS_MEMORY_LIMIT")
+        memory_high = ram
+        java_options = _safe_java_options(_required(values, "JAVA_TOOL_OPTIONS"))
 
     data_path = Path(values.get("PEERGOS_DATA_DIR", "./peergos-data"))
     if not data_path.is_absolute():
@@ -218,7 +300,6 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
         raise RunnerError("PUBLIC_BIND_HOST must be an IP address or hostname.")
     p2p_port = _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001")
     _assert_configured_bindings_do_not_overlap(_configured_port_bindings(values))
-    java_options = _safe_java_options(_required(values, "JAVA_TOOL_OPTIONS"))
     max_users = _required(values, "PEERGOS_MAX_USERS", "5")
     quota = _required(values, "PEERGOS_DEFAULT_QUOTA", "2199023255552")
     if not max_users.isdecimal() or int(max_users) < 1 or not quota.isdecimal() or int(quota) < 1:
@@ -226,9 +307,10 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
 
     return [
         "podman", "run", "--detach", "--pull=never", "--name", container_name,
-        "--memory", _required(values, "PEERGOS_MEMORY_LIMIT"),
-        "--memory-swap", _required(values, "PEERGOS_MEMORY_SWAP_LIMIT"),
+        "--memory", memory_arg,
         "--cpus", cpu,
+        "--cgroup-conf", f"memory.high={memory_high}",
+        "--cgroup-conf", "memory.swap.max=0",
         "--env", "PEERGOS_PATH=/opt/peergos/data",
         "--env", f"JAVA_TOOL_OPTIONS={java_options}",
         # `:Z` assigns a private SELinux MCS label for this container's volume.
@@ -247,16 +329,15 @@ def build_run_command(values: Mapping[str, str], config_path: Path) -> list[str]
 
 
 def verify_cgroup_limits(
-    container_name: str,
+    container_id: str,
     memory_limit: int,
-    swap_total: int,
     cpu_limit: float,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     process_env: Mapping[str, str] | None = None,
 ) -> bool:
     """Read and compare the effective v2 cgroup controls from inside the container."""
     result = command_runner(
-        ["podman", "exec", container_name, "cat", *(f"/sys/fs/cgroup/{name}" for name in CGROUP_FILES)],
+        ["podman", "exec", container_id, "cat", *(f"/sys/fs/cgroup/{name}" for name in CGROUP_FILES)],
         capture_output=True,
         text=True,
         check=False,
@@ -266,17 +347,22 @@ def verify_cgroup_limits(
     if result.returncode != 0:
         raise RunnerError("Could not read the Peergos cgroup limits; the container will be stopped.")
     lines = result.stdout.splitlines()
-    if len(lines) != 3:
+    if len(lines) != 4:
         raise RunnerError("The Peergos cgroup response is incomplete; the container will be stopped.")
     try:
         actual_memory = int(lines[0])
-        actual_swap = int(lines[1])
-        quota_text, period_text = lines[2].split()
+        actual_high = int(lines[1])
+        actual_swap = int(lines[2])
+        quota_text, period_text = lines[3].split()
         actual_cpus = int(quota_text) / int(period_text) if quota_text != "max" else float("inf")
     except (ValueError, ZeroDivisionError):
         raise RunnerError("The Peergos cgroup values are invalid; the container will be stopped.") from None
-    expected_swap = swap_total - memory_limit
-    if actual_memory != memory_limit or actual_swap != expected_swap or abs(actual_cpus - cpu_limit) > 0.001:
+    if (
+        actual_memory != memory_limit
+        or actual_high != memory_limit
+        or actual_swap != 0
+        or abs(actual_cpus - cpu_limit) > 0.001
+    ):
         raise RunnerError("Effective Peergos cgroup limits do not match configuration; the container will be stopped.")
     return True
 
@@ -284,10 +370,8 @@ def verify_cgroup_limits(
 def verify_image_cgroup_limits(
     image: str,
     memory: str,
-    memory_swap: str,
     cpus: str,
     memory_limit: int,
-    swap_total: int,
     cpu_limit: float,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     process_env: Mapping[str, str] | None = None,
@@ -296,7 +380,9 @@ def verify_image_cgroup_limits(
     result = command_runner(
         [
             "podman", "run", "--rm", "--pull=never", "--network", "none",
-            "--memory", memory, "--memory-swap", memory_swap, "--cpus", cpus,
+            "--memory", memory, "--cpus", cpus,
+            "--cgroup-conf", f"memory.high={memory_limit}",
+            "--cgroup-conf", "memory.swap.max=0",
             "--entrypoint", "cat", image,
             *(f"/sys/fs/cgroup/{name}" for name in CGROUP_FILES),
         ],
@@ -309,18 +395,20 @@ def verify_image_cgroup_limits(
     if result.returncode != 0:
         raise RunnerError("The isolated image cgroup probe failed; Peergos will not be started.")
     lines = result.stdout.splitlines()
-    if len(lines) != 3:
+    if len(lines) != 4:
         raise RunnerError("The isolated image cgroup probe returned incomplete values; Peergos will not be started.")
     try:
         actual_memory = int(lines[0])
-        actual_swap = int(lines[1])
-        quota_text, period_text = lines[2].split()
+        actual_high = int(lines[1])
+        actual_swap = int(lines[2])
+        quota_text, period_text = lines[3].split()
         actual_cpus = int(quota_text) / int(period_text) if quota_text != "max" else float("inf")
     except (ValueError, ZeroDivisionError):
         raise RunnerError("The isolated image cgroup probe returned invalid values; Peergos will not be started.") from None
     if (
         actual_memory != memory_limit
-        or actual_swap != swap_total - memory_limit
+        or actual_high != memory_limit
+        or actual_swap != 0
         or abs(actual_cpus - cpu_limit) > 0.001
     ):
         raise RunnerError("The isolated image does not enforce the requested cgroup limits; Peergos will not be started.")
@@ -395,6 +483,7 @@ def check_resource_gate(
     sleeper: Callable[[float], None] = time.sleep,
     samples: int = 5,
     interval: float = 2.0,
+    minimum_available_bytes: int = MIN_AVAILABLE_MEMORY_BYTES,
 ) -> None:
     """Gate launch on RAM and swap over ``samples`` intervals (default 10 s).
 
@@ -404,7 +493,7 @@ def check_resource_gate(
     Small background swap-out is tolerated within those same strict bounds;
     sustained pressure or counter anomalies still block startup.
     """
-    if samples < 1 or interval <= 0:
+    if samples < 1 or interval <= 0 or minimum_available_bytes <= 0:
         raise RunnerError("The resource preflight window must have positive intervals.")
     try:
         page_size = int(os.sysconf("SC_PAGE_SIZE"))
@@ -429,8 +518,8 @@ def check_resource_gate(
     # `samples` counts intervals, not readings: five 2 s intervals means six
     # observations spanning a real 10 s window, including both endpoints.
     for _ in range(samples):
-        if previous_mem < MIN_AVAILABLE_MEMORY_BYTES:
-            raise RunnerError("MemAvailable fell below 2 GiB; refusing to start Peergos.")
+        if previous_mem < minimum_available_bytes:
+            raise RunnerError("MemAvailable fell below the calculated minimum for the Peergos RAM budget; refusing to start.")
         sleeper(interval)
         try:
             current_mem = _read_meminfo(meminfo)
@@ -439,8 +528,8 @@ def check_resource_gate(
             raise
         except (OSError, ValueError):
             raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
-        if current_mem < MIN_AVAILABLE_MEMORY_BYTES:
-            raise RunnerError("MemAvailable fell below 2 GiB; refusing to start Peergos.")
+        if current_mem < minimum_available_bytes:
+            raise RunnerError("MemAvailable fell below the calculated minimum for the Peergos RAM budget; refusing to start.")
 
         swap_in_pages = current_swap[0] - previous_swap[0]
         swap_out_pages = current_swap[1] - previous_swap[1]
@@ -658,16 +747,130 @@ def _assert_ports_free(
 
 def _stop_safely(
     command_runner: Callable[..., subprocess.CompletedProcess[str]],
-    container_name: str,
+    container_id: str,
 ) -> None:
+    if not CONTAINER_ID_RE.fullmatch(container_id):
+        return
     command_runner(
-        ["podman", "stop", "--time", "10", container_name],
+        ["podman", "stop", "--time", "10", container_id],
         capture_output=True,
         text=True,
         check=False,
         timeout=20,
         env=_safe_process_environment(),
     )
+
+
+def _controller_runtime_paths(container_id: str) -> tuple[str, Path, str]:
+    if not CONTAINER_ID_RE.fullmatch(container_id):
+        raise RunnerError("Podman did not return a valid immutable container ID.")
+    runtime_raw = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not runtime_raw:
+        raise RunnerError("XDG_RUNTIME_DIR is required to supervise the adaptive resource controller.")
+    runtime_dir = Path(runtime_raw)
+    if not runtime_dir.is_absolute():
+        raise RunnerError("XDG_RUNTIME_DIR must be an absolute private directory.")
+    try:
+        info = runtime_dir.lstat()
+    except OSError:
+        raise RunnerError("The user runtime directory is unavailable; Peergos will not be left uncontrolled.") from None
+    if runtime_dir.is_symlink() or not runtime_dir.is_dir() or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise RunnerError("The user runtime directory is not private and owned by this user.")
+    ready_file = runtime_dir / f"guuu-peergos-resource-{container_id}.ready"
+    unit = f"guuu-peergos-resource-controller-{container_id[:12]}"
+    return unit, ready_file, runtime_raw
+
+
+def _remove_own_ready_file(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise RunnerError("Could not inspect the adaptive controller readiness file safely.") from None
+    if path.is_symlink() or not path.is_file() or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise RunnerError("The adaptive controller readiness path is occupied by an unsafe file.")
+    try:
+        path.unlink()
+    except OSError:
+        raise RunnerError("Could not clear the adaptive controller readiness file safely.") from None
+
+
+def stop_resource_controller_unit(
+    unit: str,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> None:
+    if not re.fullmatch(r"guuu-peergos-resource-controller-[A-Fa-f0-9]{12}", unit):
+        return
+    try:
+        command_runner(
+            ["systemctl", "--user", "stop", unit],
+            capture_output=True, text=True, check=False, timeout=15,
+            env=_safe_process_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def start_resource_controller(
+    container_id: str,
+    memory_hard_limit_bytes: int,
+    cpu_hard_limit_cpus: float,
+    share_percent: int,
+    update_interval_seconds: int,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    sleeper: Callable[[float], None] = time.sleep,
+    readiness_timeout_seconds: int = 45,
+) -> str:
+    """Start an ID-bound controller under systemd and wait for its first update."""
+    unit, ready_file, _runtime = _controller_runtime_paths(container_id)
+    _remove_own_ready_file(ready_file)
+    controller_path = PROJECT_ROOT / "tools" / "peergos_resource_controller.py"
+    command = [
+        "systemd-run", "--user", f"--unit={unit}", "--collect",
+        "--property=Restart=on-failure", "--property=RestartSec=10s",
+        sys.executable, str(controller_path),
+        "--container-id", container_id,
+        "--memory-hard-bytes", str(memory_hard_limit_bytes),
+        "--cpu-hard-cpus", f"{cpu_hard_limit_cpus:.3f}",
+        "--share-percent", str(share_percent),
+        "--interval-seconds", str(update_interval_seconds),
+        "--ready-file", str(ready_file),
+    ]
+    try:
+        started = command_runner(
+            command, capture_output=True, text=True, check=False, timeout=20,
+            env=_safe_process_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        stop_resource_controller_unit(unit, command_runner)
+        raise RunnerError("Could not supervise the adaptive resource controller; Peergos will be stopped.") from None
+    if started.returncode != 0:
+        stop_resource_controller_unit(unit, command_runner)
+        raise RunnerError("systemd could not start the adaptive resource controller; Peergos will be stopped.")
+
+    for _ in range(max(1, readiness_timeout_seconds)):
+        try:
+            info = ready_file.lstat()
+            ready = (
+                ready_file.is_file()
+                and not ready_file.is_symlink()
+                and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600
+                and ready_file.read_text(encoding="ascii") == "ready\n"
+            )
+        except FileNotFoundError:
+            ready = False
+        except (OSError, UnicodeDecodeError):
+            stop_resource_controller_unit(unit, command_runner)
+            _remove_own_ready_file(ready_file)
+            raise RunnerError("The adaptive resource controller readiness check failed; Peergos will be stopped.") from None
+        if ready:
+            return unit
+        sleeper(1)
+    stop_resource_controller_unit(unit, command_runner)
+    _remove_own_ready_file(ready_file)
+    raise RunnerError("The adaptive resource controller did not verify its first update; Peergos will be stopped.")
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -702,57 +905,108 @@ def main(
             command = build_run_command(values, config_path)
             print(shlex.join(command))
             return 0
-        else:
-            # Validate the cgroup quantities before any container is created.
-            ram_bytes = parse_size(_required(values, "PEERGOS_MEMORY_LIMIT"))
-            swap_total_bytes = parse_size(_required(values, "PEERGOS_MEMORY_SWAP_LIMIT"))
-            try:
-                cpu_limit = float(_required(values, "PEERGOS_CPU_LIMIT"))
-            except ValueError:
-                raise RunnerError("PEERGOS_CPU_LIMIT must be a positive number.") from None
-            if swap_total_bytes < ram_bytes:
-                raise RunnerError("PEERGOS_MEMORY_SWAP_LIMIT must be at least PEERGOS_MEMORY_LIMIT.")
-            if not (0 < cpu_limit <= 64):
-                raise RunnerError("PEERGOS_CPU_LIMIT must be between 0 and 64.")
-            _check_host(command_runner)
-            _assert_container_name_free(command_runner, container_name)
-            _assert_ports_free(values)
-            check_resource_gate(proc_root=proc_root, sleeper=sleeper)
-            # Test effective cgroups before creating/mounting the S3 config or
-            # starting the Peergos server; this ephemeral container has no
-            # network, env, config, or data volume.
-            verify_image_cgroup_limits(
-                _required(values, "PEERGOS_IMAGE"),
-                _required(values, "PEERGOS_MEMORY_LIMIT"),
-                _required(values, "PEERGOS_MEMORY_SWAP_LIMIT"),
-                _required(values, "PEERGOS_CPU_LIMIT"),
-                ram_bytes,
-                swap_total_bytes,
-                cpu_limit,
-                command_runner=command_runner,
-                process_env=_safe_process_environment(),
-            )
-            config_path = ensure_config(values, builder, args.env_file)
-        command = build_run_command(values, config_path)
+        # Validate all configured hard bounds and adaptive defaults without
+        # requiring new .env keys during upgrade.
+        configured_memory = parse_size(_required(values, "PEERGOS_MEMORY_LIMIT"))
+        try:
+            configured_cpu = float(_required(values, "PEERGOS_CPU_LIMIT"))
+        except ValueError:
+            raise RunnerError("PEERGOS_CPU_LIMIT must be a positive number.") from None
+        if not math.isfinite(configured_cpu) or not (0 < configured_cpu <= 64):
+            raise RunnerError("PEERGOS_CPU_LIMIT must be between 0 and 64.")
+        share, minimum_memory, minimum_cpu, sample_seconds, update_seconds = _resource_settings(
+            values, configured_memory, configured_cpu,
+        )
+        minimum_available = (minimum_memory * 100 + share - 1) // share
 
-        started = command_runner(command, capture_output=True, text=True, check=False, timeout=60,
-                                 env=_safe_process_environment())
+        _check_host(command_runner)
+        _assert_container_name_free(command_runner, container_name)
+        _assert_ports_free(values)
+        budget_module = _load_local_module("peergos_resource_budget")
+        controller = _load_local_module("peergos_resource_controller")
+        allowed_cpus = controller.allowed_cpu_ids()
+        cpu_before = controller.read_cpu_snapshot(proc_root, allowed_cpus)
+        initial_host_memory = _read_meminfo(proc_root / "meminfo")
+        initial_memory, initial_cpus = controller.effective_resource_envelope(
+            initial_host_memory, allowed_cpus, proc_root=proc_root,
+        )
+        if initial_memory < minimum_available:
+            raise RunnerError("Effective host/cgroup memory is below the calculated minimum for Peergos startup.")
+        if initial_cpus < minimum_cpu:
+            raise RunnerError("Parent cgroup CPU capacity is below PEERGOS_RESOURCE_CPU_MIN; refusing to exceed it.")
+        check_resource_gate(
+            proc_root=proc_root,
+            sleeper=sleeper,
+            samples=5,
+            interval=sample_seconds / 5,
+            minimum_available_bytes=minimum_available,
+        )
+        cpu_after = controller.read_cpu_snapshot(proc_root, allowed_cpus)
+        idle_fraction = controller.idle_fraction_between(cpu_before, cpu_after)
+        host_memory_available = _read_meminfo(proc_root / "meminfo")
+        mem_available, effective_cpus = controller.effective_resource_envelope(
+            host_memory_available, allowed_cpus, proc_root=proc_root,
+        )
+        budget = budget_module.compute_startup_budget(
+            mem_available_bytes=mem_available,
+            idle_fraction=idle_fraction,
+            available_cpus=effective_cpus,
+            configured_memory_cap_bytes=configured_memory,
+            configured_cpu_cap_cpus=configured_cpu,
+            minimum_memory_bytes=minimum_memory,
+            minimum_cpu_cap_cpus=minimum_cpu,
+            share_percent=share,
+        )
+        if budget.cpu_floor_applied:
+            print("Host idle CPU is below the 0.01 CPU survival floor; the 30% target is exceeded and useful throughput is not promised.", file=sys.stderr)
+
+        memory_arg = f"{budget.memory_limit_bytes}b"
+        cpu_arg = f"{budget.cpu_limit_cpus:.3f}"
+        # Verify the image enforces v2 memory/CPU and no-swap limits before
+        # creating config or starting the service; probe has no network/data.
+        verify_image_cgroup_limits(
+            _required(values, "PEERGOS_IMAGE"),
+            memory_arg,
+            cpu_arg,
+            budget.memory_limit_bytes,
+            budget.cpu_limit_cpus,
+            command_runner=command_runner,
+            process_env=_safe_process_environment(),
+        )
+        config_path = ensure_config(values, builder, args.env_file)
+        command = build_run_command(values, config_path, budget=budget)
+
+        started = command_runner(
+            command, capture_output=True, text=True, check=False, timeout=60,
+            env=_safe_process_environment(),
+        )
         if started.returncode != 0:
             print("Podman failed to start Peergos; command diagnostics suppressed for config safety.", file=sys.stderr)
             return 3
+        container_id = (started.stdout or "").strip()
+        if not CONTAINER_ID_RE.fullmatch(container_id):
+            raise RunnerError("Podman did not return a valid immutable container ID; no name-based cleanup was attempted.")
         try:
             verify_cgroup_limits(
-                container_name,
-                parse_size(values["PEERGOS_MEMORY_LIMIT"]),
-                parse_size(values["PEERGOS_MEMORY_SWAP_LIMIT"]),
-                float(values["PEERGOS_CPU_LIMIT"]),
+                container_id,
+                budget.memory_limit_bytes,
+                budget.cpu_limit_cpus,
                 command_runner=command_runner,
                 process_env=_safe_process_environment(),
             )
+            unit = start_resource_controller(
+                container_id,
+                budget.memory_limit_bytes,
+                budget.cpu_limit_cpus,
+                share,
+                update_seconds,
+                command_runner=command_runner,
+                sleeper=sleeper,
+            )
         except (RunnerError, OSError, subprocess.SubprocessError):
-            _stop_safely(command_runner, container_name)
+            _stop_safely(command_runner, container_id)
             raise
-        print("Peergos started with verified memory, swap, and CPU cgroup limits.")
+        print("Peergos started with verified hard limits, zero swap, and an active adaptive resource controller.")
         print("The direct HTTP endpoint is available at the configured VPN host and web port; Caddy/TLS is not started by this runner.")
         return 0
     except (RunnerError, OSError, subprocess.SubprocessError) as error:
