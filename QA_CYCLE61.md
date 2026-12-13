@@ -31,12 +31,39 @@ Score : **I=7, A=10, E=2, S=(I×A)/E=35**.
 
 ## Vérifications
 
-- Tests ciblés, Phase 3 et agrégat Phase 4 : en attente des résultats intégrés.
-- Vérifications de syntaxe et `git diff --check` : en attente.
-- Revue BrowserOS Neo : en attente.
+| Périmètre | Commande | Résultat |
+|---|---|---|
+| Test ciblé Details Back | `node --test --test-name-pattern='Details Back restores' peergos-mediacenter/tests/phase3.test.cjs` | PASS, **6/6** |
+| Tests Media Center Phase 3 | `node --test peergos-mediacenter/tests/phase3.test.cjs` | PASS, **110/110** |
+| Agrégat Phase 4 | `node --test peergos-phase4-tests/*.test.cjs` | PASS, **155/155 sur 9 fichiers**, 0 échec/skip |
+| Vérifications de syntaxe | `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs` | PASS |
+| Patch intégré depuis le checkpoint | `git diff --check ce01be2..HEAD` | PASS |
 
-## Limites en attente
+Les comptes ciblé, P3 et agrégat P4 sont des périmètres séparés et ne
+s’additionnent pas; l’agrégat P4 peut recouvrir des tests ciblés.
 
-Aucune validation du correctif n’est revendiquée à ce stade. La revue devra
-utiliser un aperçu local et des données synthétiques; aucun essai sur Peergos
-réel, grant, média utilisateur ou service distant n’est prévu pour ce parcours.
+## Revue BrowserOS Neo
+
+**PASS — onglet 17 réutilisé**, `http://127.0.0.1:18892/`, avec API locale
+mock de 53 éléments (`real_service=false`). Parcours observés :
+
+- Accueil → Détails → Retour revient à Accueil.
+- Films, page 2 → Détails → Retour revient à Films, page 2 :
+  `49–52 sur 52 · Page 2 sur 2`.
+- Recherche, page 2 → Détails → Retour restaure le contexte Accueil/Recherche,
+  la requête `Cycle61 Fixture` et `49–53 sur 53 · Page 2 sur 2`.
+- Série → « Episode One » → Retour lecteur → Détails → Retour revient à la
+  bibliothèque Séries.
+- Le snapshot accessible confirme le nom « Retour » dans Détails et le lecteur.
+
+Statistiques du mock : catalogue GET/PUT `1/0`, progression GET/PUT `1/0`,
+grants `2`, dossiers `2`, média `1`, aucun write. Aucun service réel ni donnée
+Peergos n’a été utilisé. L’API et les previews ont été arrêtées et le script
+temporaire supprimé.
+
+## Limites
+
+Aucune capture visuelle n’est archivée; la revue s’appuie sur les snapshots
+textuels et l’état DOM observé. L’API était un mock local de 53 éléments : ces
+parcours ne valident pas une session Peergos réelle, les grants réels ni des
+médias utilisateur.
