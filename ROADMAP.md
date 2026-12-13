@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-13T03:20:00+01:00_
+_Dernière mise à jour : 2026-12-13T03:20:31+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -112,3 +112,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Dépendance de test verrouillée dans tests/requirements-schema-test.txt (`jsonschema` 4.26.0 + transitives); CLI production sans import. Draft202012Validator.check_schema et sidecars générés film, série/épisode, musique multi/legacy+append, audiobook et comic passent. FormatChecker activé seulement pour `date`; uri/date-time restent annotations. Producteurs alignés sur les bornes season/episode, overview/credits, sous-titres 32/lang tags, volume/pages; aucun média réel. Phase5 ingestion 59/59; py_compile, pip check, diff-check PASS. QA_CYCLE40.md/BENCHMARKS intégrés; 4 worktrees propres. Suite auxiliaire Phase5: 146 tests, 2 skips, 1 anomalie préexistante du harness mémoire documentée séparément; CgroupIntegrationTests exclus sans exécuter FFmpeg réel. Aucun .env, média utilisateur, Peergos, S3 ou réseau produit.
 - [x] **Cycle 41 — Test déterministe du garde mémoire runtime** (`DONE` — 2026-12-13T03:20:00+01:00)
   - Test runtime de chute mémoire corrigé avec 3 mesures ordonnées; mocks vérifient scope kill/stop/inactive, reap et unlock dans cet ordre. Test séparé prouve le refus préflight sans lock ni spawn. 2/2 tests ciblés, module mémoire hermétique 38/38; Phase5 complète avec CgroupIntegrationTests exclue : 147 tests, 0 échec/erreur, 2 ignorés. py_compile et git diff --check PASS; QA_CYCLE41.md et BENCHMARKS intégrés; aucun changement production, systemd-run, cgroup ou FFmpeg réel. Fuite de FD rare dans _media_process_lock évaluée comme candidat suivant (I3/A8/E1/S24).
+- [ ] **Cycle 42 — Fermeture sûre du descripteur de verrou média** (`IN_PROGRESS` — 2026-12-13T03:20:31+01:00)
+  - Audit Cycle41 : `_media_process_lock` acquiert un fd puis peut lever sur fstat, fchmod ou flock générique sans le fermer; les chemins BlockingIOError/métadonnées invalides le ferment déjà. Corriger la libération exactement une fois sur tous les échecs post-open, préserver l’erreur IngestError et la sécurité fail-closed. Tests synthétiques injectent chaque erreur et vérifient os.close; aucun cgroup/FFmpeg/service réel. Score I3/A8/E1/S=24.
