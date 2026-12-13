@@ -43,6 +43,29 @@ def _process_environment() -> dict[str, str]:
     return env
 
 
+def _system_page_size_bytes() -> int:
+    try:
+        value = os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        raise ResourceBudgetError("Host page size is unavailable; adaptive Peergos control failed closed.") from None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ResourceBudgetError("Host page size is invalid; adaptive Peergos control failed closed.")
+    return value
+
+
+def align_memory_high_to_page(memory_high_bytes: int, page_size_bytes: int) -> int:
+    """Floor a positive byte target to cgroup v2 page granularity.
+
+    ``memory.high`` is stored as a page counter by the kernel. Rounding down
+    ensures the effective value remains within the requested resource budget.
+    """
+    if isinstance(memory_high_bytes, bool) or not isinstance(memory_high_bytes, int) or memory_high_bytes < 0:
+        raise ResourceBudgetError("Adaptive memory.high target is invalid; controller failed closed.")
+    if isinstance(page_size_bytes, bool) or not isinstance(page_size_bytes, int) or page_size_bytes <= 0:
+        raise ResourceBudgetError("Host page size is invalid; adaptive Peergos control failed closed.")
+    return memory_high_bytes // page_size_bytes * page_size_bytes
+
+
 def _run(
     args: Sequence[str],
     command_runner: Callable[..., subprocess.CompletedProcess[str]],
@@ -270,6 +293,8 @@ def apply_runtime_targets(
     memory_hard_limit_bytes: int,
     cpu_hard_limit_cpus: float,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    *,
+    page_size_bytes: int | None = None,
 ) -> CgroupSample:
     if not CONTAINER_ID_RE.fullmatch(container_id):
         raise ResourceBudgetError("The resource controller received an invalid container ID.")
@@ -277,20 +302,38 @@ def apply_runtime_targets(
         raise ResourceBudgetError("Adaptive target exceeds the fixed Peergos hard cap.")
     if targets.memory_high_bytes <= 0:
         raise ResourceBudgetError("No safe positive memory.high target is available; controller failed closed.")
+    page_size = _system_page_size_bytes() if page_size_bytes is None else page_size_bytes
+    effective_memory_high_bytes = align_memory_high_to_page(targets.memory_high_bytes, page_size)
+    if effective_memory_high_bytes <= 0:
+        raise ResourceBudgetError("No safe positive page-aligned memory.high target is available; controller failed closed.")
+    if effective_memory_high_bytes > memory_hard_limit_bytes:
+        raise ResourceBudgetError("Page-aligned memory.high exceeds the fixed Peergos hard cap; controller failed closed.")
     _run([
         "podman", "update",
-        "--memory-reservation", f"{targets.memory_high_bytes}b",
+        "--memory-reservation", f"{effective_memory_high_bytes}b",
         "--cpus", f"{targets.cpu_limit_cpus:.3f}",
         container_id,
     ], command_runner)
     actual = read_cgroup_sample(
         container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus, command_runner,
     )
-    if (
-        actual.memory_high_bytes != targets.memory_high_bytes
-        or abs(actual.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001
-    ):
-        raise ResourceBudgetError("Effective Peergos adaptive limits did not match; controller failed closed.")
+    mismatches = []
+    if actual.memory_high_bytes != effective_memory_high_bytes:
+        mismatches.append(
+            f"memory.high requested={effective_memory_high_bytes} bytes, "
+            f"observed={actual.memory_high_bytes} bytes"
+        )
+    if abs(actual.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001:
+        mismatches.append(
+            f"cpu.max requested={targets.cpu_limit_cpus:.3f} CPUs, "
+            f"observed={actual.cpu_limit_cpus:.6f} CPUs"
+        )
+    if mismatches:
+        raise ResourceBudgetError(
+            "Effective Peergos adaptive limits did not match; controller failed closed: "
+            + "; ".join(mismatches)
+            + "."
+        )
     return actual
 
 
@@ -304,6 +347,8 @@ def control_iteration(
     cpu_hard_limit_cpus: float,
     share_percent: int = 30,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    *,
+    page_size_bytes: int | None = None,
 ) -> ResourceTargets:
     targets = compute_runtime_targets(
         mem_available_bytes=mem_available_bytes,
@@ -316,13 +361,18 @@ def control_iteration(
     )
     if targets.memory_high_bytes <= 0:
         raise ResourceBudgetError("MemAvailable produced a zero-byte memory.high target; controller failed closed.")
+    page_size = _system_page_size_bytes() if page_size_bytes is None else page_size_bytes
+    effective_memory_high_bytes = align_memory_high_to_page(targets.memory_high_bytes, page_size)
+    if effective_memory_high_bytes <= 0:
+        raise ResourceBudgetError("MemAvailable produced a zero-byte page-aligned memory.high target; controller failed closed.")
     if (
-        sample.memory_high_bytes != targets.memory_high_bytes
+        sample.memory_high_bytes != effective_memory_high_bytes
         or abs(sample.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001
     ):
         apply_runtime_targets(
             container_id, targets, memory_hard_limit_bytes, cpu_hard_limit_cpus,
             command_runner=command_runner,
+            page_size_bytes=page_size,
         )
     return targets
 
