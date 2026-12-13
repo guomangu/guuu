@@ -118,29 +118,68 @@ interfaces et ports côté hôte. Les ports dans les conteneurs restent fixes
 service. Les chemins `PEERGOS_DATA_DIR`, `CADDY_DATA_DIR` et
 `CADDY_CONFIG_DIR` sont des chemins hôte relatifs à la racine Compose par
 défaut; les points de montage dans les conteneurs restent fixes.
-Le conteneur Peergos a trois plafonds cgroup configurables :
-`PEERGOS_MEMORY_LIMIT` (RAM, défaut `1536m`),
-`PEERGOS_MEMORY_SWAP_LIMIT` (RAM + swap, défaut `2g`) et
-`PEERGOS_CPU_LIMIT` (défaut `2.0`). Compose `memswap_limit` représente le total
-RAM plus swap, tandis que `mem_limit` représente la RAM seule; avec `1536m` de
-RAM et `2g` de total, le conteneur peut utiliser au plus `512m` de swap. Cette
-sémantique est celle de [Docker Compose](https://docs.docker.com/reference/compose-file/container-spec/#memswap_limit)
-et de [Podman `--memory-swap`](https://docs.podman.io/en/stable/markdown/podman-run.1.html#memory-swap-limit).
-Le support du plafond swap rootless requiert cgroups v2; Podman ne prend pas
-cette option en charge en rootless sur cgroups v1. Le poste indique cgroups v2
-avec le gestionnaire systemd, mais l’application effective de la limite n’a
-pas encore été vérifiée sur un conteneur Peergos réel.
+Le lanceur Peergos a des plafonds durs absolus configurables :
+`PEERGOS_MEMORY_LIMIT` (RAM, défaut `1536m`) et `PEERGOS_CPU_LIMIT` (défaut
+`2.0`). Il demande `memory.swap.max=0` directement en cgroup v2 et vérifie le
+readback effectif; si la fonctionnalité manque ou si la valeur diffère, il
+refuse le démarrage. `PEERGOS_MEMORY_SWAP_LIMIT` reste dans `.env.example`
+uniquement pour la voie Docker Compose historique, où `2g` avec `1536m` RAM
+permet jusqu’à `512m` de swap; cette voie est statique et ne garantit ni
+adaptation ni zéro swap. Le runner Podman adaptatif ignore cette variable et
+exige le readback `memory.swap.max=0`. Les contrôles de ressources rootless
+exigent cgroups v2.
+
+Au démarrage, `PEERGOS_RESOURCE_SHARE_PERCENT` (défaut `30`) sert de plafond
+pour une fraction de la mémoire `MemAvailable` et de la capacité CPU idle
+mesurée, sous les plafonds durs ci-dessus. Le budget RAM initial est le plus
+petit entre ce calcul et `PEERGOS_MEMORY_LIMIT`; si le résultat est inférieur
+à `PEERGOS_RESOURCE_MEMORY_MIN` (768 MiB), le runner refuse de démarrer et
+indique la réserve manquante. À 30 %, ce seuil exige au moins 2,5 GiB
+`MemAvailable`, avant le hard cap. Pour le CPU, le quota initial est le plus
+petit entre `PEERGOS_CPU_LIMIT` et le plus élevé de 30 % du CPU idle mesuré et
+`PEERGOS_RESOURCE_CPU_MIN` (0,01 CPU). Ce plancher est un seuil de survie,
+non une condition de performance; il peut dépasser 30 % de la capacité idle
+quand presque rien n’est disponible. Le contrôleur expose explicitement ce cas
+au lieu de présenter le quota comme une garantie de CPU libre.
+`memory.high` est initialisé au budget RAM de démarrage, qui est lui-même borné
+à 30 % de `MemAvailable` et au hard cap configuré.
+`PEERGOS_RESOURCE_SAMPLE_SECONDS` règle la fenêtre de mesure de démarrage
+(10 secondes par défaut); ce n’est pas un échantillonnage continu.
+
+Après la readiness HTTP, le runner lance
+`tools/peergos_resource_controller.py` dans l’unité transitoire
+`guuu-peergos-resource-controller-<12 premiers caractères de l’ID Podman>` via
+`systemd-run --user`.
+Un marqueur de readiness mode 0600 dans `XDG_RUNTIME_DIR` lie le runner au
+contrôleur. Si l’installation ou la readiness échoue, il arrête uniquement le
+conteneur fraîchement créé; le contrôleur s’arrête quand le conteneur n’est
+plus `running`. À chaque
+`PEERGOS_RESOURCE_UPDATE_SECONDS` (15 secondes par défaut), le contrôleur
+recalcule `memory.high=min(memory.max, 30 % MemAvailable)` sans plancher; cette
+cible peut descendre sous le minimum de démarrage de 768 MiB. Il recalcule
+également le quota CPU à `max(0,01 CPU, 30 % du CPU idle)` sous le plafond dur.
+Il applique `memory.high` via la réservation mémoire Podman et `cpu.max` via
+`podman update`, puis relit les contrôles cgroup effectifs. Il ne réduit
+jamais `memory.max` sous un processus vivant. Si le quota de survie CPU
+dépasse la cible de 30 %, `cpu_floor_applied` le rend visible. Les états
+`memory_high_below_startup_minimum` et `memory_high_below_current` signalent
+que le quota soft est sous le seuil initial ou l’usage présent; reclaim et
+throttling peuvent ralentir Peergos au point qu’aucune opération utile ne soit
+garantie.
+Ces contrôles ne limitent pas les processus hors du conteneur et les délais de
+réaction dépendent de l’hôte.
 
 Pour un essai Peergos rootless, `tools/run_peergos_podman.py` utilise Podman
-directement; il ne lance ni Compose ni Caddy. Avant le démarrage du serveur, le
-lanceur utilise la même image épinglée avec `--pull=never --network none`,
-`--memory`, `--memory-swap`, `--cpus` et `--entrypoint cat` pour lire les trois
+directement; il ne lance ni Compose ni Caddy. Avant le démarrage, le lanceur
+utilise la même image épinglée avec `--pull=never --network none`, les plafonds
+calculés, `--cgroup-conf=memory.swap.max=0` et `--entrypoint cat` pour lire les
 fichiers cgroup. Cette sonde éphémère ne monte aucun volume, ne reçoit aucun
 environnement ni fichier de configuration et ne peut pas joindre S3. Si les
-valeurs `memory.max`, `memory.swap.max` et `cpu.max` ne correspondent pas aux
-plafonds demandés, le serveur Peergos n’est jamais lancé. Après son démarrage,
-le lanceur relit aussi les limites effectives du conteneur Peergos et l’arrête
-gracieusement si elles diffèrent.
+valeurs effectives de `memory.max`, `memory.high`, `memory.swap.max` ou
+`cpu.max` ne correspondent pas aux plafonds/budgets calculés, le serveur
+Peergos n’est jamais lancé. Après son démarrage, le lanceur relit les mêmes
+valeurs et s’arrête gracieusement si les limites effectives diffèrent. Le
+contrôleur runtime s’arrête fermé si Podman ou un readback cgroup échoue.
 
 Le lanceur transmet à Peergos seulement l’image, le domaine, les options
 non secrètes, le chemin de données et les plafonds. Les paramètres S3 ne sont
@@ -148,11 +187,13 @@ jamais passés en arguments ou variables d’environnement : ils sont générés
 `PEERGOS_DATA_DIR/config` en mode `0600` juste avant le serveur. Le mode normal
 refuse un fichier de config existant non régulier ou qui n’appartient pas à
 l’utilisateur en mode `0600`, un nom de conteneur ou port déjà pris, un hôte
-qui n’est pas rootless/cgroups v2, moins de 2 GiB disponibles ou une activité
-swap-out. Le préflight dure dix secondes : cinq intervalles de deux secondes,
-avec au moins 2 GiB disponibles à chaque lecture. Il tolère un swap-in jusqu’à
-64 KiB/s par intervalle et 1 MiB au total. Les compteurs swap décroissants sont
-également refusés.
+qui n’est pas rootless/cgroups v2, une pression swap persistante ou un budget
+RAM inférieur à `PEERGOS_RESOURCE_MEMORY_MIN`. Le préflight observe la mémoire
+disponible et les compteurs CPU/swap sur la fenêtre définie par
+`PEERGOS_RESOURCE_SAMPLE_SECONDS`;
+chaque lecture doit respecter le gate historique de 2 GiB `MemAvailable`, et
+les pics soutenus de swap-in/out restent refusés. Une mesure CPU absente ou
+invalide ne constitue pas de capacité idle disponible.
 
 Générer d’abord le fichier privé (cette commande n’affiche pas son contenu),
 puis faire un `--dry-run` strictement en lecture seule. Celui-ci exige une
@@ -219,32 +260,38 @@ champ. Utiliser le lanceur Podman direct ci-dessus pour cet essai, puis vérifie
 les trois fichiers cgroup effectifs avant tout transfert média. Aucun objet
 S3 partiel ne doit être effacé en cas d’arrêt.
 
-Avant tout upload de média volumineux, vérifier depuis le conteneur les limites
-cgroup v2 attendues (`memory.max=1610612736` et
-`memory.swap.max=536870912` avec les valeurs par défaut) :
+Avant tout upload de média volumineux, vérifier dans le conteneur la limite
+cgroup v2 de swap et consulter ses budgets mémoire/CPU effectifs. Les valeurs
+de `memory.max`/`cpu.max` dépendent désormais du budget initial mesuré et ne
+doivent pas être comparées aux plafonds fixes plutôt qu’au calcul du runner.
+La valeur effective exigée de `memory.swap.max` reste `0` :
 
 ```sh
-podman exec <conteneur-peergos> sh -c 'cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max'
+podman exec <conteneur-peergos> sh -c 'cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.high /sys/fs/cgroup/memory.swap.max /sys/fs/cgroup/cpu.max'
 ```
 
-Si ces fichiers sont absents, indiquent `max` ou diffèrent des plafonds
-configurés, arrêter Peergos et refuser le test média jusqu’à ce que le runtime
-applique les limites. Le réglage JVM utilise `JAVA_TOOL_OPTIONS`
-(`-Xms128m -Xmx768m
--XX:ActiveProcessorCount=2` par défaut) : le lanceur Java lit cette variable
-automatiquement, tandis que l’image Peergos épinglée ne consomme pas
-`JAVA_OPTS`. Garder `-Xmx` nettement sous `PEERGOS_MEMORY_LIMIT` réserve de la
-mémoire aux allocations natives de la JVM, au chiffrement et aux buffers
-réseau; si la limite hôte est modifiée, ajuster ces deux valeurs ensemble.
+Si ces fichiers sont absents, indiquent `max`, `memory.swap.max` n’est pas `0`
+ou leur valeur ne correspond pas au budget/controller reporté, arrêter
+Peergos et refuser le test média jusqu’à ce que le runtime applique les
+limites. Le réglage JVM utilise `JAVA_TOOL_OPTIONS`; le runner dérive
+`-Xmx` à la moitié du hard budget mémoire de démarrage (arrondi vers le bas au
+Mio), sous la valeur maximale demandée dans `.env.example`; il dérive aussi
+`-XX:ActiveProcessorCount` du quota CPU retenu (au moins 1 processeur Java).
+Le heap reste ainsi sous `memory.max` pour réserver de la mémoire aux
+allocations natives JVM, au chiffrement et aux buffers réseau. L’image Peergos
+lit `JAVA_TOOL_OPTIONS`, pas `JAVA_OPTS`.
 
-Ces limites empêchent le conteneur de consommer sans borne RAM et swap de
-l’hôte, mais ne garantissent pas qu’un transfert survive à une pression mémoire
-sur le reste du système. Si le plafond est atteint, la JVM ou le runtime peut
-interrompre le transfert et Peergos peut redémarrer; les données partielles
-chiffrées dans S3 doivent alors être vérifiées avant toute reprise, jamais
-supprimées automatiquement. Contrôler la mémoire disponible et la pression
-swap avant les essais sur de gros fichiers. `JAVA_TOOL_OPTIONS` est visible
-dans la configuration du conteneur; ne jamais y placer de secret.
+Le hard cap, l’absence de swap et l’adaptation restent des garde-fous du seul
+conteneur; ils ne garantissent pas qu’un transfert survive à une pression
+mémoire du reste du système ni qu’un budget soft assure un temps de réponse
+utile. `memory.high` peut descendre sous 768 MiB et ralentir Peergos par
+reclaim; il ne remplace pas `memory.max`, qui demeure stable pendant le
+service. Si le plafond dur est
+atteint, la JVM ou le runtime peut interrompre le transfert et Peergos peut
+redémarrer; les données partielles chiffrées dans S3 doivent alors être
+vérifiées avant toute reprise, jamais supprimées automatiquement. Contrôler
+les mesures et les readbacks cgroup avant un essai média. `JAVA_TOOL_OPTIONS`
+est visible dans la configuration du conteneur; ne jamais y placer de secret.
 
 Les valeurs de `.env` peuvent remplacer temporairement celles du fichier lors
 de l’appel à Compose. Le plafond de ressources s’applique uniquement au
@@ -287,11 +334,15 @@ ni l’utilisation CPU réelle de l’onglet. Elle peut aussi réagir au throttl
 d’arrière-plan ou à la charge de l’event loop; elle ne constitue pas un
 plafond OS ni une garantie de partage CPU.
 
-Le téléverseur natif intégré de Peergos s’exécute dans le Chrome de
+Le téléverseur natif intégré de Peergos s’exécute dans le navigateur de
 l’utilisateur et ne passe pas par la file Media Center : ni son `.env`, ni le
 contrôleur de duty cycle de nos onglets, ni les cgroups du CLI ne le contrôlent.
-L’adaptation du navigateur est locale à chaque onglet et n’observe pas la
-charge d’autres onglets/processus.
+Les indices `navigator.deviceMemory` et `navigator.hardwareConcurrency` sont
+approximatifs, limités ou choisis par le navigateur; l’event-loop lag reste
+le seul signal d’activité locale mesuré par la file. Ces valeurs ne mesurent
+pas la charge d’autres onglets ou processus et ne constituent pas une limite
+CPU/RAM OS. Le téléverseur natif Peergos n’est donc pas plafonné par ces
+changements.
 
 L’exécution FFmpeg WASM de Clip Studio reste suspendue fail-closed jusqu’à ce
 qu’un budget adaptatif soit conçu et testé. Les plafonds existants d’entrée /
