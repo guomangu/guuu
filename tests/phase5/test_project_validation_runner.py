@@ -78,6 +78,7 @@ class ProjectValidationRunnerTests(unittest.TestCase):
                 "tests.phase5.test_phase5_ingestion_runner",
                 "tests.phase5.test_public_media_config",
                 "tests.phase5.test_peergos_secure_config",
+                "tests.phase5.test_peergos_resource_preflight",
             ),
         )
         self.assertEqual(
