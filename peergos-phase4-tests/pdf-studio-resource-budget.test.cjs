@@ -285,6 +285,19 @@ test('Content-Length above the cap is rejected before the response body is read'
   assert.equal(response.metrics.pulls, 0, 'no bytes are pulled from a known oversized body');
 });
 
+test('the absolute 200 MiB file cap overrides a larger requested stream limit', async () => {
+  const absoluteCap = PdfStudioResourceBudget.ABSOLUTE_FILE_LIMIT;
+  const response = streamedResponse([], { 'Content-Length': String(absoluteCap + 1) });
+
+  await assert.rejects(
+    PdfStudioResourceBudget.readResponseLimited(response, absoluteCap + 64 * MIB),
+    /200\s*Mio/i,
+  );
+  assert.equal(response.metrics.getReaderCalls, 0, 'the clamped header preflight rejects before acquiring a reader');
+  assert.equal(response.metrics.pulls, 0, 'the oversized response is rejected without pulling any body bytes');
+  assert.ok(response.metrics.cancelCalls >= 1, 'the unused oversized response body is cancelled');
+});
+
 test('cumulative admission includes every loaded file and rejects the first byte over aggregate capacity', () => {
   const budget = { aggregateBytes: 100 };
   assert.equal(PdfStudioResourceBudget.canAdmitFileTotal(0, 40, budget), true);
