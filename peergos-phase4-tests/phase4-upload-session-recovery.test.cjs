@@ -118,13 +118,13 @@ function checkpointedManifest(queue) {
   return queue.getSessionManifest(fingerprintA);
 }
 
-function makeOffsetZeroAttemptManifest() {
+function makeOffsetZeroAttemptManifest(relativePath = 'Films/first-put.mkv') {
   return {
     version: 1,
     updatedAt: 1_800_000_000_000,
     destinationFingerprint: fingerprintA,
     items: [{
-      relativePath: 'Films/first-put.mkv',
+      relativePath,
       size: 2,
       lastModified: 1_800_000_000_000,
       mimeType: 'video/x-matroska',
@@ -425,6 +425,140 @@ test('an uncertain first PUT stays review-only until verification proves it safe
       assert.equal(events.filter((method) => method === 'PATCH').length, 0);
       assert.equal(queue.getItems()[0].status, scenario.expectedStatus);
       assert.deepEqual(Array.from(source.bytes), [41, 42], 'verification and retry leave source bytes intact');
+    });
+  }
+});
+
+test('nested first-PUT recovery resolves fresh ancestors and blocks ambiguous paths', async (t) => {
+  const scenarios = [
+    {
+      name: 'missing intermediate subfolder allows nested creation after a missing probe',
+      relativePath: 'Films/Series/NewSeason/first-put.mkv',
+      probe: { state: 'missing', remoteSize: 0 },
+      listings: {
+        'Films/Series/NewSeason': { errorStatus: 404 },
+        'Films/Series': { files: [], subFolders: [] },
+      },
+      expectPut: true,
+    },
+    {
+      name: 'missing intermediate subfolder allows nested creation after an unwritten probe',
+      relativePath: 'Films/Series/NewSeason/first-put.mkv',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      listings: {
+        'Films/Series/NewSeason': { errorStatus: 404 },
+        'Films/Series': { files: [], subFolders: [] },
+      },
+      expectPut: true,
+    },
+    {
+      name: 'a path segment listed as a file blocks nested creation',
+      relativePath: 'Films/Series/NewSeason/first-put.mkv',
+      probe: { state: 'missing', remoteSize: 0 },
+      listings: {
+        'Films/Series/NewSeason': { errorStatus: 404 },
+        'Films/Series': { files: ['NewSeason'], subFolders: [] },
+      },
+      expectPut: false,
+    },
+    {
+      name: 'an advertised folder whose own listing returns 404 blocks nested creation',
+      relativePath: 'Films/Series/Season1/first-put.mkv',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      listings: {
+        'Films/Series/Season1': { errorStatus: 404 },
+        'Films/Series': { files: [], subFolders: ['Season1'] },
+      },
+      expectPut: false,
+    },
+    {
+      name: 'an advertised folder whose own listing errors blocks nested creation',
+      relativePath: 'Films/Series/Season1/first-put.mkv',
+      probe: { state: 'missing', remoteSize: 0 },
+      listings: {
+        'Films/Series/Season1': { errorStatus: 503 },
+        'Films/Series': { files: [], subFolders: ['Season1'] },
+      },
+      expectPut: false,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async () => {
+      const events = [];
+      const putUrls = [];
+      let recoveryStarted = false;
+      const { queue } = createQueue({
+        checkRemote: null,
+        client: {
+          uploadFileUrl(grant, relativePath) {
+            return `/mock/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
+          },
+          async listUploadFolder(_grant, relativePath) {
+            events.push(`list:${relativePath}`);
+            if (!recoveryStarted) return { files: [], subFolders: [] };
+            const result = scenario.listings[relativePath];
+            if (!result) throw new Error(`unexpected listing path: ${relativePath}`);
+            if (result.errorStatus) {
+              const error = new Error(`synthetic listing failure ${result.errorStatus}`);
+              error.status = result.errorStatus;
+              throw error;
+            }
+            return { files: result.files, subFolders: result.subFolders };
+          },
+        },
+        rangeProbe: async (_grant, observedItem, attempt) => {
+          events.push('range-probe');
+          assert.equal(observedItem.relativePath, scenario.relativePath);
+          assert.deepEqual(JSON.parse(JSON.stringify(attempt)), { start: 0, end: 2 });
+          return scenario.probe;
+        },
+        fetchImpl: async (url, request = {}) => {
+          const method = request.method ?? 'GET';
+          events.push(method);
+          if (method === 'PUT') putUrls.push(url);
+          return response(method === 'PATCH' ? 204 : 201);
+        },
+      });
+
+      // Cache the existing ancestor before recovery. The recovery probe must
+      // invalidate stale path knowledge and consult the ancestor after Range.
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      queue.enqueue([makeFile('Films/Series/cache-primer.mkv', [1, 2])]);
+      await queue.start(grantA);
+      assert.deepEqual(events, ['list:Films/Series', 'PUT']);
+      assert.equal(queue.remove(queue.getItems()[0].id), true);
+      events.length = 0;
+      putUrls.length = 0;
+
+      restore(queue, makeOffsetZeroAttemptManifest(scenario.relativePath));
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      const source = makeFile(scenario.relativePath, [41, 42]);
+      assert.equal(queue.attachReselectedFiles([source]).matched, 1);
+      const item = queue.getItems()[0];
+      recoveryStarted = true;
+
+      assert.equal(item.status, 'needs-review');
+      await queue.start(grantA);
+      assert.deepEqual(events, [], 'ordinary Start makes no request for an uncertain PUT');
+      await queue.retry(item.id, grantA);
+
+      const probeIndex = events.indexOf('range-probe');
+      const ancestorIndex = events.indexOf('list:Films/Series');
+      const putIndex = events.indexOf('PUT');
+      assert.equal(probeIndex, 0, 'Range verification happens before path resolution');
+      assert.ok(ancestorIndex > probeIndex, 'a fresh ancestor listing follows the Range probe');
+      assert.equal(putIndex >= 0, scenario.expectPut, 'ambiguous or conflicting paths never send a PUT');
+      assert.ok(events.slice(probeIndex + 1).every((event) => event.startsWith('list:') || event === 'PUT'));
+      if (scenario.expectPut) {
+        assert.ok(putIndex > ancestorIndex, 'PUT is issued only after the missing segment is confirmed');
+        assert.deepEqual(putUrls, [`/mock/folder/${encodeURIComponent(grantA.grantId)}/${scenario.relativePath.split('/').map(encodeURIComponent).join('/')}`]);
+        assert.equal(queue.getItems()[0].status, 'done');
+      } else {
+        assert.deepEqual(putUrls, []);
+        assert.notEqual(queue.getItems()[0].status, 'done');
+      }
+      assert.deepEqual(Array.from(source.bytes), [41, 42], 'nested recovery does not mutate source bytes');
     });
   }
 });
