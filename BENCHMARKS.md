@@ -1367,3 +1367,16 @@ spécifique au scanner local; aucune dépendance ni implémentation externe n’
 retenue. La comparaison et l’évaluation restent internes. Le Proxy de régression
 compte une passe par dossier à 1 et 12 films, et pour un album de 3 pistes; les
 sorties catalogue de film, artwork, VTT et musique restent identiques.
+
+## Cycle 56 — Pagination des cartes Media Center
+
+| Source interne | Principe comparé | Apport de ce cycle |
+|---|---|---|
+| Cycle 12 — file d’import paginée | La file présente 100 lignes par page pour limiter les cartes simultanées tout en gardant la sélection complète. | Appliquer une pagination accessible aux grilles de médias et plafonner « Reprendre » à 12 éléments récents. |
+| Limite Media Center actuelle | La bibliothèque/recherche affiche tous les résultats d’un coup (jusqu’à la limite catalogue) et « Reprendre » peut afficher chaque entrée. | Garder les résultats et le catalogue complets tout en limitant les cartes DOM visibles à 48 par grille. |
+
+Le choix reprend un mécanisme déjà utilisé par la file d’import, sans ajouter de
+dépendance. Le seuil de 48 cartes par page réduit le nombre de cartes et images
+à créer simultanément, tout en gardant navigation et total accessibles. Score :
+**I=9, A=10, E=4, S=(I×A)/E=22,5**. Aucun code externe n’est retenu; cette
+comparaison reste interne.
