@@ -1122,3 +1122,36 @@ et le nettoyage du venv temporaire après succès et échec. Aucun dossier
 des quatre fichiers Python et `git diff --check 07e6aab..HEAD` passent. Les
 commandes exactes figurent dans [`QA_PHASE5.md`](QA_PHASE5.md). Le checkpoint
 Cycle46 est `DONE` dans `ROADMAP.md`, checkpoint commité sous `71e8ff4`.
+
+## Cycle 47 — Actualisation des preuves fonctionnelles
+
+### Audit et choix
+
+`FUNCTIONAL_STATUS.md` conserve dans son résumé des nombres plus anciens que
+les rapports intégrés. Cela rend difficile de retrouver quelle exécution et
+quel périmètre justifient chaque compte. La correction consiste à relier chaque
+affirmation à son rapport source, son cycle et sa suite précise, sans addition
+ni présentation comme une exécution commune.
+
+Le principe de vérifiabilité et de simplicité de `CULTURE.md` favorise une
+synthèse courte avec des preuves datées par leur rapport, plutôt qu'un nouveau
+résumé de résultats sans provenance. `QA_CYCLE28.md` fournit les résultats P3
+**34/34** et P4 **112/112** sur l'export `480cf132f2f583f6c07e77a0fd81795d5f078b50`
+et sur `main` au même code. `QA_PHASE5.md` fournit séparément le résultat
+**76/76** de `tests.phase5.test_ingest_media` depuis une archive propre via le
+runner du Cycle 46, et **7/7** pour ses tests de régression. Ces comptes ont
+des suites, commits et exécutions distincts; ils ne doivent pas être sommés.
+Le compte d'ingestion n'est pas le total de Phase 5, dont les modules de
+ressources, configuration, Peergos/Podman et preview ont leurs propres
+périmètres et rapports. Les tests automatisés ne démontrent ni session
+Peergos authentifiée ni possession d'un grant réel.
+
+| Source de preuve | Périmètre | Usage retenu |
+|---|---|---|
+| `CULTURE.md` (principes de vérifiabilité et de simplicité) | Référence interne au projet; aucun paquet externe | Garder seulement les comptes vérifiables et leurs limites, sans agréger des exécutions séparées. |
+| [`QA_CYCLE28.md`](QA_CYCLE28.md) | P3 **34/34** et P4 **112/112**, chacune documentée sur un export propre et sur `main` au même code | Citer ces résultats comme preuves distinctes du Cycle 28, pas comme une suite combinée. |
+| [`QA_PHASE5.md`](QA_PHASE5.md) | Cycle 46 : suite d'ingestion **76/76** via runner depuis une archive propre; tests du runner **7/7** | Présenter le module ingestion à part, sans le qualifier de totalité Phase 5. |
+
+Le score est **I=5, A=10, E=1, S=(I×A)/E=50**. Cette actualisation
+améliore la traçabilité et la précision des preuves sans changement produit,
+dépendance ou nouvelle validation runtime.
