@@ -1969,6 +1969,57 @@ test('Media Center completed-state conflicts use timestamps and favor completion
   }
 });
 
+test('Media Center local completion conflicts use timestamps and favor completion on ties or invalid times', async (t) => {
+  const scenarios = [
+    ['newer remote incomplete state wins over local completion', 'newer', false],
+    ['equal timestamps keep local completion', 'equal', true],
+    ['invalid remote timestamp keeps local completion', 'invalid', true],
+    ['older remote incomplete state yields to local completion', 'older', true],
+  ];
+
+  for (const [label, remoteTimestamp, expectedCompleted] of scenarios) {
+    await t.test(label, async () => {
+      const { hooks, getElement } = loadProgressPersistenceHarness();
+      const item = { mediaPath: `Film/local-complete-${remoteTimestamp}.mkv` };
+      const player = getElement('#video-player');
+      player.hidden = false;
+      player.currentTime = 120;
+      player.duration = 120;
+      player.ended = true;
+      const key = item.mediaPath;
+      const writes = [];
+      let reads = 0;
+      hooks.state.client = {
+        async readData() {
+          reads += 1;
+          if (reads === 1) throw new Error('initial read unavailable');
+          const localUpdatedAt = hooks.state.progress.items[key].updatedAt;
+          const updatedAt = remoteTimestamp === 'newer' ? localUpdatedAt + 1
+            : remoteTimestamp === 'equal' ? localUpdatedAt
+              : remoteTimestamp === 'older' ? localUpdatedAt - 1 : 'invalid';
+          return { items: {
+            [key]: { positionSeconds: 35, durationSeconds: 120, updatedAt, completed: false },
+          } };
+        },
+        async writeData(name, value) { writes.push({ name, value: progressSnapshot(value) }); },
+      };
+
+      assert.equal(await hooks.loadProgress(), false);
+      hooks.state.activeMedia = item;
+      await hooks.persistProgress(item, player, true);
+      assert.equal(await hooks.retryProgressState(), true);
+      assert.equal(reads, 2);
+      assert.equal(hooks.state.progress.items[key].completed, expectedCompleted);
+      assert.equal(hooks.state.progress.items[key].positionSeconds, expectedCompleted ? 0 : 35);
+      assert.equal(writes.length, expectedCompleted ? 1 : 0);
+      if (expectedCompleted) {
+        assert.equal(writes[0].value.items[key].completed, true);
+        assert.equal(writes[0].value.items[key].positionSeconds, 0);
+      }
+    });
+  }
+});
+
 test('Media Center progress PUTs are serialized and coalesce pending snapshots to the latest position', async () => {
   const { hooks } = loadProgressPersistenceHarness();
   const writes = [];
