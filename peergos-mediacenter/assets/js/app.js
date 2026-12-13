@@ -961,7 +961,12 @@
       if (missingSources) {
         return `File restaurée pour cet onglet : ${items.length} entrée(s). Resélectionnez explicitement le même dossier local pour associer les sources (${missingSources} à retrouver). Aucun transfert ne démarre automatiquement.`;
       }
+      const needsRemoteVerification = items.some((item) => item.status !== 'done'
+        && (item.requiresRemoteVerification === true || Number(item.offset) > 0));
       if (!state.uploadGrant) {
+        if (needsRemoteVerification) {
+          return 'Choisissez à nouveau le dossier de destination Peergos, puis utilisez « Vérifier et réessayer » pour contrôler l’état incertain (y compris une première tentative restée à 0) avant tout nouvel envoi.';
+        }
         return 'Les sources correspondent à la file restaurée. Choisissez à nouveau le dossier de destination Peergos; aucune reprise ne démarre automatiquement.';
       }
       const uncertainFirstAttempt = items.some((item) =>
@@ -1174,9 +1179,13 @@
       if (parts.retry.disabled !== retryDisabled) parts.retry.disabled = retryDisabled;
       const retryText = item.status === 'paused' ? 'Reprendre' : 'Vérifier et réessayer';
       if (parts.retry.textContent !== retryText) parts.retry.textContent = retryText;
-      const errorText = item.error || (sourceMissing
+      const verificationError = item.requiresRemoteVerification === true && item.status !== 'done'
+        ? 'Une première tentative a pu atteindre Peergos même si la progression reste à 0. Vérifiez l’état distant avant tout nouvel envoi.'
+        : '';
+      const sourceError = sourceMissing
         ? 'Resélectionnez le même fichier : chemin, taille et métadonnées disponibles doivent correspondre.'
-        : '');
+        : '';
+      const errorText = [item.error, sourceError, verificationError].filter(Boolean).join(' ');
       if (parts.error.textContent !== errorText) parts.error.textContent = errorText;
       if (parts.error.hidden !== !errorText) parts.error.hidden = !errorText;
       if (list.children[itemIndex] !== parts.row) {
