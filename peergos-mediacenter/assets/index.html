@@ -197,9 +197,13 @@
       <section id="player-view" class="view player-view" aria-labelledby="player-title" hidden>
         <button id="player-back" class="back-button" type="button"><span aria-hidden="true">←</span> Retour</button>
         <div class="player-heading"><div><p id="player-type" class="eyebrow">LECTURE EN COURS</p><h1 id="player-title" class="view-focus-target" tabindex="-1">Titre</h1><p id="player-subtitle" class="muted-copy"></p></div><span class="privacy-label"><span class="privacy-dot"></span> Lecture depuis Peergos</span></div>
+        <div class="player-cast-control">
+          <button id="player-cast" class="button button-quiet" type="button" disabled aria-describedby="player-cast-help">Diffusion TV indisponible</button>
+          <p id="player-cast-help" class="player-cast-help">AirPlay, Google Cast et Samsung Smart View exigent une source accessible au téléviseur. La route privée du grant Peergos passe par le contexte de cette app et n’est pas accessible au récepteur. Pour préserver l’E2EE, Media Center ne partage ni grant ni URL privée. La lecture locale reste disponible.</p>
+        </div>
         <div id="player-stage" class="player-stage">
-          <video id="video-player" controls playsinline preload="metadata" hidden></video>
-          <audio id="audio-player" controls preload="metadata" hidden></audio>
+          <video id="video-player" controls controlslist="noremoteplayback" disableremoteplayback x-webkit-airplay="deny" playsinline preload="metadata" hidden></video>
+          <audio id="audio-player" controls controlslist="noremoteplayback" disableremoteplayback x-webkit-airplay="deny" preload="metadata" hidden></audio>
           <div id="player-message" class="player-message" role="status">Préparation de la lecture…</div>
         </div>
         <section id="codec-fallback" class="codec-fallback" aria-labelledby="codec-fallback-title" hidden>
