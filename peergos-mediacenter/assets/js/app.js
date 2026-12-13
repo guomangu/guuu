@@ -24,6 +24,7 @@
     catalogSaveBlocked: false,
     catalogSaveError: '',
     activeView: 'home',
+    playerReturnView: 'home',
     activeCategory: 'movie',
     resumeRowDirty: false,
     libraryPage: 1,
@@ -1106,6 +1107,7 @@
     const path = mediaPath(item);
     const url = safeFileUrl(item, path);
     if (!url) { showStatus('Ce média ne dispose pas d’une URL de lecture dans le dossier accordé.', 'error'); return; }
+    state.playerReturnView = state.activeView === 'player' ? state.playerReturnView : state.activeView;
     state.activeMedia = item;
     $('#player-title').textContent = mediaTitle(item);
     $('#player-subtitle').textContent = metaLine(item);
@@ -2098,7 +2100,7 @@
     });
     $('#detail-close').addEventListener('click', () => setView('home'));
     $('#detail-back').addEventListener('click', () => setView('home'));
-    $('#player-back').addEventListener('click', () => state.selected ? setView('details') : setView('home'));
+    $('#player-back').addEventListener('click', () => setView(state.playerReturnView || 'home'));
     $('#fuse-mount-form').addEventListener('submit', saveFuseMountRoot);
     $('#fuse-mount-root').addEventListener('input', handleFuseMountInput);
     $('#copy-fuse-path').addEventListener('click', copyFusePath);
