@@ -14,20 +14,32 @@ Le serveur de preview statique est distinct du runtime Peergos et utilise lui au
 
 ### Dernières preuves automatisées intégrées
 
-Les comptes ci-dessous proviennent de rapports et d’exécutions distincts; ils ne
-s’additionnent pas et ne constituent pas une exécution commune.
+Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
+comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
+se recouvrent.
 
-- **Phase 3 — Media Center : 34/34; Phase 4 : 112/112.** Les deux suites ont
-  passé séparément sur l’export Git propre `480cf132f2f583f6c07e77a0fd81795d5f078b50`
-  et sur `main` au même code. Le rapport Cycle 28 décrit les harnesses locaux
-  et simulés ([`QA_CYCLE28.md`](QA_CYCLE28.md)).
+- **Phase 4 — 149/149 au Cycle 50.** La commande
+  `node --test peergos-phase4-tests/*.test.cjs` a exécuté les 9 fichiers :
+  149 réussites, 0 échec et 0 skip. Le fichier `phase4.test.cjs` passe 50/50;
+  ces 50 tests sont inclus dans les 149 et ne s’y ajoutent pas. Les résultats
+  ciblés du Cycle 48 ci-dessous sont conservés comme preuves distinctes et ne
+  sont pas sommés au rerun.
+- **Phase 3 — Media Center : 34/34 (Cycle 28, historique).** Cette suite a
+  passé séparément sur l’export Git propre
+  `480cf132f2f583f6c07e77a0fd81795d5f078b50` et sur `main` au même code. Le
+  rapport Cycle 28 décrit les harnesses locaux et simulés
+  ([`QA_CYCLE28.md`](QA_CYCLE28.md)). Ce compte reste historique; il n’est pas
+  remplacé par le rerun Phase 4.
 - **Phase 5 — ingestion : 76/76.** Cycle 46 a lancé uniquement
   `tests.phase5.test_ingest_media` avec le runner depuis une archive Git propre
   (`24da7be`); les **7/7** tests du runner sont une vérification distincte.
-  Les commandes, résultats et limites sont dans
-  [`QA_PHASE5.md`](QA_PHASE5.md). Ce compte couvre ce seul module, pas toute
-  la Phase 5.
-- **Cycle 48 — Media Center : P3 43/43; upload/récupération 52/52; store de session 11/11; navigation upload 4/4.** Ce sont quatre suites et exécutions distinctes, pas un compte agrégé. Les tests emploient des fixtures et mocks locaux; ils ne valident pas une session/grant Peergos réelle. Commandes, limites et revue BrowserOS sont dans [`QA_CYCLE48.md`](QA_CYCLE48.md).
+  Les commandes, résultats et limites sont dans [`QA_PHASE5.md`](QA_PHASE5.md).
+  Ce compte couvre ce seul module, pas toute la Phase 5.
+- **Cycle 48 — Media Center : P3 43/43; upload/récupération 52/52; store de
+  session 11/11; navigation upload 4/4.** Ce sont des comptes ciblés consignés
+  dans quatre suites/exécutions distinctes, pas un cumul ni un ajout aux 149.
+  Les tests emploient des fixtures et mocks locaux; ils ne valident pas une
+  session/grant Peergos réelle. Voir [`QA_CYCLE48.md`](QA_CYCLE48.md).
 
 Les autres modules Phase 5 et les tests `CgroupIntegrationTests` ont des
 périmètres séparés et ne sont pas inclus dans le compte d’ingestion ci-dessus;
