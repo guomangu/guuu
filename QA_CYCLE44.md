@@ -77,7 +77,7 @@ Autres validations :
 - `python3 -m py_compile ingest-media.py tests/phase5/test_ingest_media.py` : **PASS**.
 - `/home/gamo/ecotonomica/workspace/.worktrees/guuu/worker_tests/.venv-cycle43-audit/bin/python -m pip check` : **PASS**, `No broken requirements found`.
 - `git diff --check 32eb243..HEAD` sur `main` après intégration code/schema/tests : **PASS**.
-- `git diff --check` dans le worktree docs : **PASS**; le contrôle final de `main` sera relancé après fusion de ce rapport.
+- `git diff --check` sur l'ensemble intégré, y compris les rapports : **PASS**.
 
 Revue UI : non requise; aucun fichier d'interface n'est modifié. Le jalon
-reste `IN_PROGRESS` jusqu'au checkpoint explicite de l'orchestrateur.
+est `DONE` dans `ROADMAP.md`, checkpoint commité sous `1e54eb1`.

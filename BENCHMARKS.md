@@ -1024,7 +1024,7 @@ réussi **9/9**, et le module ingestion Phase 5 **74/74** après rerun isolé.
 Le run parallèle initial a eu 1 échec et 1 erreur par contention du verrou
 global (sans `systemd-run`). `py_compile`,
 `pip check` et `git diff --check 32eb243..HEAD` après intégration du
-code/schema/tests passent; le diff-check final sera répété après fusion des
-présents livrables docs. Les commandes exactes et limites figurent dans
-[QA_CYCLE44.md](QA_CYCLE44.md). Le cycle reste `IN_PROGRESS` jusqu'au
-checkpoint de l'orchestrateur.
+code/schema/tests passent; `git diff --check` a aussi réussi après intégration
+des rapports. Les commandes exactes et limites figurent dans
+[QA_CYCLE44.md](QA_CYCLE44.md). Le checkpoint du cycle est `DONE` dans
+`ROADMAP.md` au commit `1e54eb1`.
