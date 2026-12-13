@@ -185,14 +185,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .text-button { padding: 6px 0; border: 0; background: none; color: #a8adba; cursor: pointer; font-size: 12px; }
 .text-button:hover { color: var(--accent); }
 .media-row { display: grid; grid-auto-columns: minmax(155px,1fr); grid-auto-flow: column; gap: 16px; overflow-x: auto; padding: 2px 2px 10px; scrollbar-color: #3a404d transparent; scrollbar-width: thin; }
-.media-card { min-width: 0; cursor: pointer; }
+.media-card { position: relative; min-width: 0; }
+.card-details { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
 .poster-wrap { position: relative; display: block; overflow: hidden; aspect-ratio: 2/3; border: 1px solid rgba(255,255,255,.075); border-radius: 9px; background: linear-gradient(145deg,#29332f,#20232b 65%,#544636); box-shadow: 0 8px 22px rgba(0,0,0,.22); transition: transform .2s, border-color .2s; }
-.media-card:hover .poster-wrap, .media-card:focus-visible .poster-wrap { transform: translateY(-4px); border-color: rgba(193,245,107,.45); }
+.media-card:hover .poster-wrap, .media-card:focus-within .poster-wrap { transform: translateY(-4px); border-color: rgba(193,245,107,.45); }
 .poster-image { width: 100%; height: 100%; object-fit: cover; }
 .poster-fallback { display: grid; width: 100%; height: 100%; place-items: center; background: radial-gradient(circle at 30% 25%,rgba(193,245,107,.23),transparent 33%),linear-gradient(145deg,#29332f,#20232b 65%,#544636); color: rgba(235,240,222,.76); font-size: 40px; }
 .poster-fallback.large { font-size: 72px; }
-.card-play { position: absolute; right: 10px; bottom: 10px; display: grid; width: 38px; height: 38px; place-items: center; border: 0; border-radius: 50%; background: var(--accent); color: #11190a; opacity: 0; transform: scale(.88); transition: opacity .16s, transform .16s; cursor: pointer; }
-.media-card:hover .card-play, .media-card:focus-within .card-play { opacity: 1; transform: scale(1); }
+.card-play { position: absolute; top: 10px; right: 10px; z-index: 2; display: grid; width: 38px; height: 38px; place-items: center; border: 0; border-radius: 50%; background: var(--accent); color: #11190a; opacity: 0; transform: scale(.88); transition: opacity .16s, transform .16s; cursor: pointer; }
+.media-card:hover .card-play, .media-card:focus-within .card-play { opacity: 1; transform: translateY(-4px) scale(1); }
 .card-info { display: flex; justify-content: space-between; gap: 8px; padding: 9px 2px 0; }
 .card-title { display: block; overflow: hidden; color: #eff0f4; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .card-meta { display: block; margin-top: 5px; color: #888f9e; font-size: 10px; }
@@ -202,6 +203,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .progress-label { display: block; margin-top: 5px; color: #a9afbc; font-size: 10px; }
 .music-card .poster-wrap { aspect-ratio: 1; }
 .empty-copy { margin: 0; color: #838a98; font-size: 13px; }
+
+@media (hover: none) {
+  .card-play { opacity: 1; transform: none; }
+}
 
 .library-heading { display: flex; align-items: end; justify-content: space-between; gap: 22px; margin: 20px 0 26px; }
 .library-heading h1 { font-size: clamp(34px,5vw,54px); }
