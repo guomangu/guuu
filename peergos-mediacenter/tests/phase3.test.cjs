@@ -2420,10 +2420,13 @@ function loadCatalogSaveHarness(options = {}) {
     }
     return elements.get(selector);
   };
+  const resumeButton = catalogSaveTestElement('button');
+  resumeButton.dataset.view = 'resume';
+  elements.set('button[data-view="resume"]', resumeButton);
   const document = {
     documentElement: { lang: '', dataset: {}, style: {} },
     querySelector: getElement,
-    querySelectorAll() { return []; },
+    querySelectorAll(selector) { return selector === '[data-view]' ? [resumeButton] : []; },
     createElement(tagName) { return catalogSaveTestElement(tagName); },
     addEventListener() {},
   };
@@ -2441,7 +2444,7 @@ function loadCatalogSaveHarness(options = {}) {
   const source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
   assert.ok(source.includes(bootstrap), 'application bootstrap marker supports private catalogue-save instrumentation');
   const instrumented = source.replace(bootstrap, [
-    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary };',
+    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch };',
     bootstrap,
   ].join('\n'));
   const context = {
@@ -2505,6 +2508,224 @@ function catalogSnapshot(value) {
 function catalogPendingDocument(value) {
   return typeof value === 'string' ? JSON.parse(value) : catalogSnapshot(value);
 }
+
+function paginationCardTitle(card) {
+  return String(card.getAttribute('aria-label') || '').replace(/^Afficher\s+/, '');
+}
+
+test('Media Center paginates category and search grids and keeps only the latest 12 resume cards', async () => {
+  const harness = loadCatalogSaveHarness();
+  const items = [];
+  for (const [type, label, count] of [['movie', 'Film', 49], ['series', 'Série', 49], ['music', 'Musique', 49]]) {
+    for (let index = 1; index <= count; index += 1) {
+      const title = `Cycle 56 ${label} ${String(index).padStart(3, '0')}`;
+      items.push({
+        id: `synthetic-${type}-${index}`,
+        type,
+        title,
+        grantId: 'synthetic-grant',
+        relativePath: `Synthetic/${title}.mp4`,
+        mediaPath: `Synthetic/${title}.mp4`,
+        addedAt: items.length + 1,
+      });
+    }
+  }
+  harness.hooks.state.items = items;
+  harness.hooks.state.progress = { items: {} };
+  items.forEach((item, index) => {
+    harness.hooks.state.progress.items[item.mediaPath] = {
+      positionSeconds: 30 + index,
+      durationSeconds: 180,
+      completed: false,
+      updatedAt: index + 1,
+    };
+  });
+  harness.hooks.bindEvents();
+  harness.hooks.renderHome();
+
+  const resumeCards = harness.getElement('#continue-row').children;
+  assert.equal(resumeCards.length, 12, 'home only renders the twelve most recently updated resumable titles');
+  assert.deepEqual(
+    resumeCards.map(paginationCardTitle),
+    items.slice(-12).reverse().map((item) => item.title),
+    'resume cards are ordered by latest progress update',
+  );
+  assert.equal(harness.hooks.state.items.length, 147, 'the home cap does not remove other catalogue entries');
+
+  const allResumeButton = harness.getElement('button[data-view="resume"]');
+  await allResumeButton.dispatch('click');
+  assert.equal(harness.getElement('#library-title').textContent, 'Reprendre la lecture');
+  const libraryGrid = harness.getElement('#library-grid');
+  const libraryPagination = harness.getElement('#library-pagination');
+  const libraryPrevious = harness.getElement('#library-page-prev');
+  const libraryStatus = harness.getElement('#library-page-status');
+  const libraryNext = harness.getElement('#library-page-next');
+  assert.equal(libraryGrid.children.length, 48, 'the all-resume view is capped at 48 cards per page');
+  assert.equal(libraryPagination.hidden, false);
+  assert.equal(libraryStatus.textContent, '1–48 sur 147 · Page 1 sur 4');
+  assert.equal(libraryPrevious.disabled, true);
+  assert.equal(libraryNext.disabled, false);
+  const allResumeTitles = libraryGrid.children.map(paginationCardTitle);
+  await libraryNext.dispatch('click');
+  assert.equal(libraryGrid.children.length, 48, 'the second resume page remains capped at 48 cards');
+  assert.equal(libraryStatus.textContent, '49–96 sur 147 · Page 2 sur 4');
+  allResumeTitles.push(...libraryGrid.children.map(paginationCardTitle));
+  await libraryNext.dispatch('click');
+  assert.equal(libraryGrid.children.length, 48);
+  assert.equal(libraryStatus.textContent, '97–144 sur 147 · Page 3 sur 4');
+  allResumeTitles.push(...libraryGrid.children.map(paginationCardTitle));
+  await libraryNext.dispatch('click');
+  assert.equal(libraryGrid.children.length, 3);
+  assert.equal(libraryStatus.textContent, '145–147 sur 147 · Page 4 sur 4');
+  assert.equal(libraryNext.disabled, true);
+  allResumeTitles.push(...libraryGrid.children.map(paginationCardTitle));
+  assert.equal(new Set(allResumeTitles).size, 147, 'all resumable titles remain reachable beyond the home limit');
+  assert.deepEqual(new Set(allResumeTitles), new Set(items.map((item) => item.title)));
+
+  assert.equal(libraryPrevious.getAttribute('aria-label'), 'Page précédente de la bibliothèque');
+  assert.equal(libraryNext.getAttribute('aria-label'), 'Page suivante de la bibliothèque');
+  assert.equal(libraryStatus.getAttribute('role'), 'status');
+  assert.equal(libraryStatus.getAttribute('aria-live'), 'polite');
+  assert.equal(libraryStatus.getAttribute('aria-atomic'), 'true');
+
+  harness.hooks.openLibrary('movie');
+  assert.equal(libraryGrid.children.length, 48, 'page one renders no more than 48 movie cards');
+  assert.equal(libraryPagination.hidden, false);
+  assert.equal(libraryStatus.textContent, '1–48 sur 49 · Page 1 sur 2');
+  assert.equal(libraryPrevious.disabled, true);
+  assert.equal(libraryNext.disabled, false);
+  const movieTitles = libraryGrid.children.map(paginationCardTitle);
+
+  await libraryNext.dispatch('click');
+  assert.equal(libraryGrid.children.length, 1, 'the final category page contains only the remaining card');
+  assert.equal(libraryStatus.textContent, '49–49 sur 49 · Page 2 sur 2');
+  assert.equal(libraryPrevious.disabled, false);
+  assert.equal(libraryNext.disabled, true);
+  movieTitles.push(...libraryGrid.children.map(paginationCardTitle));
+  await libraryNext.dispatch('click');
+  assert.equal(libraryGrid.children.length, 1, 'a disabled next button cannot advance past the last page');
+  await libraryPrevious.dispatch('click');
+  assert.equal(libraryStatus.textContent, '1–48 sur 49 · Page 1 sur 2');
+  assert.equal(new Set(movieTitles).size, 49, 'category navigation exposes each movie exactly once');
+
+  harness.hooks.openLibrary('series');
+  assert.equal(libraryGrid.children.length, 48, 'series pagination is also capped at 48 cards');
+  assert.equal(libraryStatus.textContent, '1–48 sur 49 · Page 1 sur 2', 'changing category resets to page one');
+  assert.equal(libraryPrevious.disabled, true);
+  assert.equal(libraryNext.disabled, false);
+  const seriesTitles = libraryGrid.children.map(paginationCardTitle);
+  await libraryNext.dispatch('click');
+  assert.equal(libraryGrid.children.length, 1);
+  assert.equal(libraryStatus.textContent, '49–49 sur 49 · Page 2 sur 2');
+  assert.equal(libraryNext.disabled, true);
+  seriesTitles.push(...libraryGrid.children.map(paginationCardTitle));
+  assert.deepEqual(new Set(seriesTitles), new Set(items.filter((item) => item.type === 'series').map((item) => item.title)));
+
+  harness.hooks.openLibrary('music');
+  assert.equal(libraryGrid.children.length, 48, 'music pagination resets to page one after changing categories');
+  assert.equal(libraryStatus.textContent, '1–48 sur 49 · Page 1 sur 2');
+  const musicTitles = libraryGrid.children.map(paginationCardTitle);
+  await libraryNext.dispatch('click');
+  assert.equal(libraryGrid.children.length, 1);
+  assert.equal(libraryStatus.textContent, '49–49 sur 49 · Page 2 sur 2');
+  musicTitles.push(...libraryGrid.children.map(paginationCardTitle));
+  assert.deepEqual(new Set(musicTitles), new Set(items.filter((item) => item.type === 'music').map((item) => item.title)));
+  harness.hooks.openLibrary('movie');
+  assert.equal(libraryGrid.children.length, 48, 'switching back from the music second page resets movie pagination');
+  assert.equal(libraryStatus.textContent, '1–48 sur 49 · Page 1 sur 2');
+
+  const searchInput = harness.getElement('#search-input');
+  const searchGrid = harness.getElement('#search-results');
+  const searchPagination = harness.getElement('#search-pagination');
+  const searchPrevious = harness.getElement('#search-page-prev');
+  const searchStatus = harness.getElement('#search-page-status');
+  const searchNext = harness.getElement('#search-page-next');
+  assert.equal(searchPrevious.getAttribute('aria-label'), 'Page précédente des résultats');
+  assert.equal(searchNext.getAttribute('aria-label'), 'Page suivante des résultats');
+  assert.equal(searchStatus.getAttribute('role'), 'status');
+  assert.equal(searchStatus.getAttribute('aria-live'), 'polite');
+  assert.equal(searchStatus.getAttribute('aria-atomic'), 'true');
+
+  searchInput.value = 'Cycle 56';
+  await searchInput.dispatch('input');
+  assert.equal(searchGrid.children.length, 48, 'search page one is capped at 48 cards');
+  assert.equal(searchPagination.hidden, false);
+  assert.equal(searchStatus.textContent, '1–48 sur 147 · Page 1 sur 4');
+  assert.equal(searchPrevious.disabled, true);
+  assert.equal(searchNext.disabled, false);
+  const searchTitles = searchGrid.children.map(paginationCardTitle);
+
+  await searchNext.dispatch('click');
+  assert.equal(searchGrid.children.length, 48);
+  assert.equal(searchStatus.textContent, '49–96 sur 147 · Page 2 sur 4');
+  assert.equal(searchPrevious.disabled, false);
+  assert.equal(searchNext.disabled, false);
+  searchTitles.push(...searchGrid.children.map(paginationCardTitle));
+  await searchNext.dispatch('click');
+  assert.equal(searchGrid.children.length, 48);
+  assert.equal(searchStatus.textContent, '97–144 sur 147 · Page 3 sur 4');
+  assert.equal(searchNext.disabled, false);
+  searchTitles.push(...searchGrid.children.map(paginationCardTitle));
+  await searchNext.dispatch('click');
+  assert.equal(searchGrid.children.length, 3);
+  assert.equal(searchStatus.textContent, '145–147 sur 147 · Page 4 sur 4');
+  assert.equal(searchNext.disabled, true);
+  searchTitles.push(...searchGrid.children.map(paginationCardTitle));
+  await searchPrevious.dispatch('click');
+  assert.equal(searchGrid.children.length, 48, 'previous search-page navigation returns to the preceding page');
+  assert.equal(searchStatus.textContent, '97–144 sur 147 · Page 3 sur 4');
+  await searchNext.dispatch('click');
+  assert.equal(searchGrid.children.length, 3, 'next search-page navigation restores the last page');
+  assert.equal(searchStatus.textContent, '145–147 sur 147 · Page 4 sur 4');
+  await searchNext.dispatch('click');
+  assert.equal(searchGrid.children.length, 3, 'a disabled search next button cannot advance past the last page');
+  assert.equal(new Set(searchTitles).size, 147, 'search pagination exposes all matching catalogue titles once');
+  assert.deepEqual(new Set(searchTitles), new Set(items.map((item) => item.title)));
+
+  searchInput.value = 'Cycle 56';
+  await searchInput.dispatch('input');
+  await searchNext.dispatch('click');
+  assert.equal(searchStatus.textContent, '49–96 sur 147 · Page 2 sur 4');
+  harness.hooks.openLibrary('movie');
+  await libraryNext.dispatch('click');
+  assert.equal(libraryStatus.textContent, '49–49 sur 49 · Page 2 sur 2');
+  harness.hooks.openLibrary('series');
+  assert.equal(libraryStatus.textContent, '1–48 sur 49 · Page 1 sur 2', 'changing category resets only the library page');
+  assert.equal(searchStatus.textContent, '49–96 sur 147 · Page 2 sur 4', 'library navigation does not change the active search page');
+
+  searchInput.value = 'Cycle 56 Musique';
+  await searchInput.dispatch('input');
+  assert.equal(searchGrid.children.length, 48, 'changing the query replaces the prior page with the first page of new matches');
+  assert.equal(searchStatus.textContent, '1–48 sur 49 · Page 1 sur 2', 'a query change resets search to page one');
+  assert.equal(searchPagination.hidden, false);
+  assert.equal(searchPrevious.disabled, true);
+  assert.equal(searchNext.disabled, false);
+  await searchNext.dispatch('click');
+  assert.equal(searchGrid.children.length, 1);
+  assert.equal(searchStatus.textContent, '49–49 sur 49 · Page 2 sur 2');
+  searchInput.value = 'Cycle 56';
+  await searchInput.dispatch('input');
+  assert.equal(searchGrid.children.length, 48);
+  assert.equal(searchStatus.textContent, '1–48 sur 147 · Page 1 sur 4', 'changing the query again returns to page one');
+
+  searchInput.value = 'Cycle 56 Film 001';
+  await searchInput.dispatch('input');
+  assert.equal(searchGrid.children.length, 1);
+  assert.equal(searchStatus.textContent, '1–1 sur 1 · Page 1 sur 1');
+  assert.equal(searchPagination.hidden, false, 'a single result keeps its page and total announcement visible');
+  assert.equal(searchPrevious.hidden, true);
+  assert.equal(searchNext.hidden, true);
+
+  searchInput.value = 'aucun résultat Cycle 56';
+  await searchInput.dispatch('input');
+  assert.equal(searchGrid.children.length, 0);
+  assert.equal(searchPagination.hidden, true, 'zero results hide pagination controls');
+  assert.equal(harness.getElement('#search-empty').hidden, false, 'zero results expose the empty message');
+  searchInput.value = '';
+  await searchInput.dispatch('input');
+  assert.equal(searchPagination.hidden, true, 'clearing search hides stale pagination controls');
+  assert.equal(harness.hooks.state.items.length, 147, 'pagination and search keep every catalogue item available');
+});
 
 test('Media Center keeps scan results visible and offers Retry when catalog persistence fails', async (t) => {
   const failures = [
