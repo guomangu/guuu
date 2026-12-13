@@ -228,6 +228,103 @@ test('source mismatch, ambiguity, and a different destination remain blocked', a
   assert.equal(calls.length, 0, 'correct destination does not bypass source identity failures');
 });
 
+test('source reselection before grant reauthorization preserves the destination fingerprint across reloads', async (t) => {
+  const cases = [
+    { name: 'offset-zero uncertain first PUT', lastAttempt: { start: 0, end: 2 }, expectsVerification: true },
+    { name: 'offset-zero queued file without an attempt', lastAttempt: null, expectsVerification: false },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, () => {
+      const relativePath = `Films/${scenario.name.replaceAll(' ', '-')}.mkv`;
+      const source = makeFile(relativePath, [61, 62]);
+      const initialManifest = {
+        version: 1,
+        updatedAt: 1_800_000_000_000,
+        destinationFingerprint: fingerprintA,
+        items: [{
+          relativePath,
+          size: source.size,
+          lastModified: source.lastModified,
+          mimeType: source.type,
+          status: scenario.lastAttempt ? 'needs-review' : 'queued',
+          offset: 0,
+          lastAttempt: scenario.lastAttempt,
+        }],
+      };
+      const checkpoints = [];
+      const checkpointResults = [];
+      let networkCalls = 0;
+      let rangeProbes = 0;
+      let folderListings = 0;
+      const first = createQueue({
+        checkRemote: null,
+        onCheckpoint(reason, manifest) {
+          checkpoints.push({ reason, manifest: JSON.parse(JSON.stringify(manifest)) });
+          checkpointResults.push(true);
+          return true;
+        },
+        client: {
+          uploadFileUrl() { throw new Error('upload URL must not be requested during source selection'); },
+          async listUploadFolder() {
+            folderListings += 1;
+            throw new Error('folder listing must not run during source selection');
+          },
+        },
+        rangeProbe: async () => {
+          rangeProbes += 1;
+          throw new Error('Range probe must not run during source selection');
+        },
+        fetchImpl: async () => {
+          networkCalls += 1;
+          throw new Error('network must not run during source selection');
+        },
+      });
+
+      restore(first.queue, initialManifest);
+      assert.equal(checkpoints.length, 0, 'bootstrap restore does not write a checkpoint');
+      assert.equal(first.queue.attachReselectedFiles([source]).matched, 1);
+      assert.equal(first.queue.getItems()[0].sourceAttached, true);
+      assert.equal(first.queue.getItems()[0].status, scenario.lastAttempt ? 'needs-review' : 'queued');
+      assert.equal(first.queue.getItems()[0].requiresRemoteVerification, scenario.expectsVerification);
+      assert.equal(checkpoints.length, 1, 'source selection is checkpointed before destination grant reauthorization');
+      assert.equal(checkpoints[0].reason, 'source-reselected');
+      assert.equal(checkpointResults[0], true, 'the checkpoint store reports success without a save warning');
+
+      const saved = checkpoints[0].manifest;
+      assert.equal(saved.destinationFingerprint, fingerprintA, 'reselection must retain the saved destination identity');
+      assert.equal(saved.items[0].relativePath, relativePath);
+      assert.equal(saved.items[0].offset, 0);
+      assert.deepEqual(saved.items[0].lastAttempt, scenario.lastAttempt);
+      assert.doesNotMatch(JSON.stringify(saved), /synthetic-grant-a|"bytes"|"file"|handle/i, 'the saved checkpoint contains metadata, not media or handles');
+      assert.doesNotMatch(first.queue.getItems()[0].error, /save|persist|quota|sauvegarde/i);
+
+      let reloadCheckpointCalls = 0;
+      const reloaded = createQueue({
+        onCheckpoint: () => { reloadCheckpointCalls += 1; return true; },
+        fetchImpl: async () => { networkCalls += 1; throw new Error('reload must not contact the network'); },
+        rangeProbe: async () => { rangeProbes += 1; throw new Error('reload must not probe Range'); },
+        client: {
+          uploadFileUrl() { throw new Error('reload must not request an upload URL'); },
+          async listUploadFolder() { folderListings += 1; throw new Error('reload must not list folders'); },
+        },
+      });
+      restore(reloaded.queue, saved);
+      const restoredItem = reloaded.queue.getItems()[0];
+      assert.equal(restoredItem.sourceAttached, false, 'File bytes are not restored from the session manifest');
+      assert.equal(restoredItem.status, 'needs-review', 'source selection is required again after reload');
+      assert.equal(restoredItem.offset, 0);
+      assert.deepEqual(restoredItem.lastAttempt, scenario.lastAttempt);
+      assert.equal(restoredItem.requiresRemoteVerification, scenario.expectsVerification);
+      assert.equal(reloaded.queue.confirmDestinationFingerprint(fingerprintB), false, 'a different destination remains refused after reload');
+      assert.equal(reloadCheckpointCalls, 0);
+      assert.equal(networkCalls, 0);
+      assert.equal(rangeProbes, 0);
+      assert.equal(folderListings, 0);
+    });
+  }
+});
+
 test('checkpoint storage keeps bulk queue snapshots sparse and pre-block checkpoints item-only', async () => {
   const checkpoints = [];
   const requests = [];
