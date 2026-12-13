@@ -59,6 +59,13 @@
   };
 
   const uploadRowNodes = new Map();
+  let libraryItemsCache = {
+    catalog: null,
+    category: null,
+    sort: null,
+    progress: null,
+    items: []
+  };
   const UPLOAD_ROWS_PER_PAGE = 100;
   const MEDIA_CARDS_PER_PAGE = 48;
   const HOME_RESUME_LIMIT = 12;
@@ -490,15 +497,32 @@
     setView('library');
   }
 
+  function getLibraryItems() {
+    const category = state.activeCategory;
+    const progress = category === 'resume' ? state.progress : null;
+    const cache = libraryItemsCache;
+    if (cache.catalog !== state.items || cache.category !== category || cache.sort !== state.sort || cache.progress !== progress) {
+      let items = category === 'resume'
+        ? allResumableItems()
+        : state.items.filter((item) => normalizeType(item) === category);
+      items = items.slice().sort(state.sort === 'title'
+        ? (a, b) => mediaTitle(a).localeCompare(mediaTitle(b), undefined, { sensitivity: 'base' })
+        : category === 'resume'
+          ? (a, b) => Number(progressData(b).updatedAt || 0) - Number(progressData(a).updatedAt || 0)
+          : (a, b) => Number(b.addedAt || 0) - Number(a.addedAt || 0));
+      libraryItemsCache = {
+        catalog: state.items,
+        category,
+        sort: state.sort,
+        progress,
+        items
+      };
+    }
+    return libraryItemsCache.items;
+  }
+
   function renderLibrary() {
-    let items = state.activeCategory === 'resume'
-      ? allResumableItems()
-      : state.items.filter((item) => normalizeType(item) === state.activeCategory);
-    items = items.slice().sort(state.sort === 'title'
-      ? (a, b) => mediaTitle(a).localeCompare(mediaTitle(b), undefined, { sensitivity: 'base' })
-      : state.activeCategory === 'resume'
-        ? (a, b) => Number(progressData(b).updatedAt || 0) - Number(progressData(a).updatedAt || 0)
-        : (a, b) => Number(b.addedAt || 0) - Number(a.addedAt || 0));
+    const items = getLibraryItems();
     const page = renderPagination(items, state.libraryPage, {
       nav: '#library-pagination',
       previous: '#library-page-prev',
