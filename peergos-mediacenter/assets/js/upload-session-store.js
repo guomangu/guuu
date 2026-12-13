@@ -84,7 +84,11 @@
       if (start !== input.offset && end !== input.offset) return null;
       lastAttempt = { start, end };
     }
-    if (input.offset > 0 && !lastAttempt) return null;
+    // A terminal completed row is never resumed, but its final checkpoint
+    // must still describe the range that produced the completion. For an
+    // unfinished row, the queue can derive a bounded tail range from offset
+    // and verify it against the newly selected source before any append.
+    if (input.offset > 0 && status === "done" && !lastAttempt) return null;
     if (status === "done" && input.offset !== input.size) return null;
 
     return {
@@ -114,6 +118,11 @@
     for (const rawItem of input.items) {
       const item = normalizeItem(rawItem);
       if (!item || seen.has(item.relativePath)) return null;
+      if (
+        item.offset > 0
+        && item.status !== "done"
+        && (typeof input.destinationFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(input.destinationFingerprint))
+      ) return null;
       seen.add(item.relativePath);
       items.push(item);
     }
