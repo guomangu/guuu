@@ -2198,6 +2198,7 @@ class MetadataTimestampCycle44Tests(unittest.TestCase):
         rejected = (
             "2026-12-13T04:00:00",       # local naive timestamp
             "2026-12-13 04:00:00Z",      # RFC3339 requires T/t
+            "2026-12-13T04:00:00Z\n",   # the full-value pattern rejects trailing text
             "2026-12-13T24:00:00Z",      # fromisoformat alone rolls this to tomorrow
             "2026-12-13T04:60:00Z",      # minute outside 00–59
             "2026-12-13T04:00:60Z",      # ordinary second outside 00–59
