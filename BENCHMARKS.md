@@ -1353,3 +1353,17 @@ Le message demande de réessayer; aucune API ni dépendance externe n’est
 ajoutée. Le score est **I=8, A=10, E=4, S=(I×A)/E=20**. La comparaison reste
 interne, car ce correctif resserre le contrat déjà propre au scanner du
 Media Center et n’introduit aucun besoin de benchmark public.
+
+
+## Cycle 55 — Réduire les parcours répétés du scanner Media Center
+
+| Source interne | Principe comparé | Apport de ce cycle |
+|---|---|---|
+| Cycle 23 — plafonds de ressources du Comic Reader | Borne le nombre de décompressions et de ressources d’image résidentes. | Évaluer le coût répété du travail CPU par dossier dans le scanner, sans modifier les plafonds ni charger les médias. |
+| Scanner Media Center avant Cycle 55 | Recherchait artwork, sous-titres et métadonnées de pistes lors de la création de chaque item. | Pré-calculer les ressources du dossier et utiliser une indexation par nom de piste pour conserver la même sortie avec des parcours bornés par dossier. |
+
+Le score est **I=8, A=10, E=3, S=(I×A)/E=26.7**. Le correctif est
+spécifique au scanner local; aucune dépendance ni implémentation externe n’est
+retenue. La comparaison et l’évaluation restent internes. Le Proxy de régression
+compte une passe par dossier à 1 et 12 films, et pour un album de 3 pistes; les
+sorties catalogue de film, artwork, VTT et musique restent identiques.
