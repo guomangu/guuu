@@ -3390,6 +3390,7 @@ function catalogSaveTestElement(tagName = 'div', focusState = null) {
     hidden: false,
     disabled: false,
     className: '',
+    type: '',
     tabIndex: String(tagName).toUpperCase() === 'BUTTON' ? 0 : -1,
     value: '',
     src: '',
@@ -3418,6 +3419,7 @@ function catalogSaveTestElement(tagName = 'div', focusState = null) {
       callbacks.push(callback);
       listeners.set(type, callbacks);
     },
+    eventListenerCount(type) { return listeners.get(type)?.length || 0; },
     async dispatch(type, properties = {}) {
       if (this.disabled) return [];
       const event = {
@@ -3538,13 +3540,26 @@ function loadCatalogSaveHarness(options = {}) {
     }
   }
   const homeNavButton = navButtons.find((button) => button.dataset.view === 'home') || null;
-  const sortButtons = options.includeSortControls
-      ? ['recent', 'title'].map((sort) => {
+  const sortButtons = [];
+  if (options.includeSortControls) {
+    const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+    const sortGroup = html.match(/<div\b(?=[^>]*\bclass=["'][^"']*\bfilter-pills\b[^"']*["'])[^>]*>([\s\S]*?)<\/div\s*>/i);
+    assert.ok(sortGroup, 'synthetic sort controls come from the real filter-pills markup');
+    for (const [tag] of sortGroup[1].matchAll(/<button\b[^>]*>/gi)) {
+      const attribute = (name) => tag.match(new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'i'))?.[2] ?? null;
+      const sort = attribute('data-sort');
+      assert.ok(sort, 'each synthetic sort button declares its sort key');
       const button = catalogSaveTestElement('button', focusState);
       button.dataset.sort = sort;
-      return button;
-    })
-    : [];
+      button.type = attribute('type') || '';
+      if (button.type) button.setAttribute('type', button.type);
+      for (const className of (attribute('class') || '').split(/\s+/).filter(Boolean)) button.classList.add(className);
+      const pressed = attribute('aria-pressed');
+      if (pressed !== null) button.setAttribute('aria-pressed', pressed);
+      button.textContent = tag.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      sortButtons.push(button);
+    }
+  }
   const document = {
     documentElement: { lang: '', dataset: {}, style: {} },
     get activeElement() { return focusState.activeElement; },
@@ -3949,6 +3964,21 @@ test('Media Center paginates category and search grids and keeps only the latest
 });
 
 test('Media Center caches derived category and resume lists until their source identity or sort changes', async () => {
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const sortGroupMarkup = html.match(/<div\b(?=[^>]*\bclass=["'][^"']*\bfilter-pills\b[^"']*["'])[^>]*>([\s\S]*?)<\/div\s*>/i);
+  assert.ok(sortGroupMarkup, 'the sort controls are present in the library view');
+  const sortMarkup = [...sortGroupMarkup[1].matchAll(/<button\b[^>]*>/gi)].map(([tag]) => tag);
+  const markupAttribute = (tag, name) => tag.match(new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'i'))?.[2] ?? null;
+  const initialRecent = sortMarkup.find((tag) => markupAttribute(tag, 'data-sort') === 'recent');
+  const initialTitle = sortMarkup.find((tag) => markupAttribute(tag, 'data-sort') === 'title');
+  assert.ok(initialRecent && initialTitle, 'both native sort controls are in the page markup');
+  assert.equal(markupAttribute(initialRecent, 'type'), 'button');
+  assert.equal(markupAttribute(initialTitle, 'type'), 'button');
+  assert.equal(markupAttribute(initialRecent, 'aria-pressed'), 'true', 'Recent is initially the pressed sort');
+  assert.equal(markupAttribute(initialTitle, 'aria-pressed'), 'false', 'Title is initially not pressed');
+  assert.match(markupAttribute(initialRecent, 'class') || '', /\bis-active\b/);
+  assert.doesNotMatch(markupAttribute(initialTitle, 'class') || '', /\bis-active\b/);
+
   const harness = loadCatalogSaveHarness({ includeSortControls: true, instrumentArrayOperations: true });
   const items = [];
   for (let index = 1; index <= 49; index += 1) {
@@ -4006,7 +4036,28 @@ test('Media Center caches derived category and resume lists until their source i
     ['Music Beta', 90],
     ['Film 049', 80],
   ]);
+  const writes = [];
+  harness.hooks.state.client = {
+    fileUrl(grantId, path) { return `https://guuu.test/peergos-api/v0/folder/${grantId}/${path}`; },
+    async writeData(...args) { writes.push(args); return 200; },
+  };
   harness.hooks.bindEvents();
+  const assertSortState = (activeSort) => {
+    const pressed = harness.sortButtons.filter((button) => button.getAttribute('aria-pressed') === 'true');
+    const active = harness.sortButtons.filter((button) => button.classList.contains('is-active'));
+    assert.deepEqual(pressed.map((button) => button.dataset.sort), [activeSort], 'exactly one sort control is pressed');
+    assert.deepEqual(active.map((button) => button.dataset.sort), [activeSort], 'the pressed control matches the existing active class');
+    assert.deepEqual(pressed, active, 'ARIA pressed state and visual active state identify the same button');
+    for (const button of harness.sortButtons) {
+      assert.equal(button.type, 'button', `${button.dataset.sort} remains a native non-submit button`);
+      assert.equal(button.getAttribute('type'), 'button');
+      assert.equal(button.eventListenerCount('keydown'), 0, 'the application does not intercept native button keyboard activation');
+      assert.equal(button.eventListenerCount('keyup'), 0, 'the application does not add custom key-up activation');
+      assert.equal(button.eventListenerCount('keypress'), 0, 'the application does not add custom keypress activation');
+    }
+    assert.equal(writes.length, 0, 'sort navigation performs no PUT');
+  };
+  assertSortState('recent');
 
   let before = snapshots();
   harness.hooks.openLibrary('movie');
@@ -4051,12 +4102,14 @@ test('Media Center caches derived category and resume lists until their source i
   await harness.sortButtons.find((button) => button.dataset.sort === 'title').dispatch('click');
   after = snapshots();
   assertCallsIncrease(before, after, 'changing the sort to title');
+  assertSortState('title');
   assert.equal(libraryTitles()[0], 'Film 001', 'title sorting is alphabetic');
   assert.equal(libraryTitles().at(-1), 'Film 048');
   before = snapshots();
   await harness.sortButtons.find((button) => button.dataset.sort === 'recent').dispatch('click');
   after = snapshots();
   assertCallsIncrease(before, after, 'changing the sort back to recent');
+  assertSortState('recent');
   assert.equal(libraryTitles()[0], 'Film 999', 'recent sorting reflects replacement titles and descending addedAt');
 
   before = snapshots();
@@ -4069,6 +4122,7 @@ test('Media Center caches derived category and resume lists until their source i
   await harness.sortButtons.find((button) => button.dataset.sort === 'title').dispatch('click');
   after = snapshots();
   assertCallsIncrease(before, after, 'changing resume sort to title');
+  assertSortState('title');
   assert.deepEqual(libraryTitles(), ['Film 001', 'Film 999', 'Music Beta', 'Serie Alpha'], 'resume title order is alphabetical');
 
   before = snapshots();
@@ -4081,6 +4135,7 @@ test('Media Center caches derived category and resume lists until their source i
   after = snapshots();
   assertCallsIncrease(before, after, 'replacing state.progress while the resume category is active');
   assert.deepEqual(libraryTitles(), ['Film 001', 'Music Beta', 'Serie Zulu'], 'the new progress identity adds and removes resumable titles');
+  assert.equal(writes.length, 0, 'the complete sort and render sequence performs no PUT');
 });
 
 test('Media Center keeps scan results visible and offers Retry when catalog persistence fails', async (t) => {
