@@ -1430,11 +1430,13 @@ comparaison reste interne; aucun code ni dépendance externe n’est retenu.
 
 ## Cycle 61 — Restaurer la vue source après Détails
 
-| Source | Licence / portée de la comparaison | Idée évaluée |
+| Source | Licence / portée de la comparaison | Apport observé |
 |---|---|---|
 | Cycle 60 — retour du lecteur | Travail interne : restaurer la vue réelle qui a lancé la lecture. | Mémoriser aussi la vue active avant Détails et restaurer Accueil/Recherche ou la catégorie/page de Bibliothèque après `detail-back`. |
 | [Jellyfin Web issue #8220](https://github.com/jellyfin/jellyfin-web/issues/8220) | [GPL-2.0](https://github.com/jellyfin/jellyfin-web/blob/master/LICENSE); problème rapporté de retour vidéo vers la première page au lieu de la page paginée d’origine. L’auteur a dit que Jellyfin 12 avait corrigé le problème. Comparaison conceptuelle uniquement. | Préserver le contexte de navigation de l’utilisateur au retour d’un parcours Détails/lecture. |
 
-Le candidat est évalué à **I=7, A=10, E=2, S=(I×A)/E=35**. Aucun code,
-style ou dépendance Jellyfin n’est repris. La validation du comportement GUUU
-reste en attente des résultats intégrés.
+Le Cycle 61 conserve le contexte Accueil/Recherche ou Bibliothèque avec sa page
+et sa catégorie lors du retour des détails; la navigation série/épisode restaure
+la bibliothèque Séries. Le score est **I=7, A=10, E=2, S=(I×A)/E=35**. Aucun
+code, style ou dépendance Jellyfin n’est repris. La comparaison reste
+conceptuelle et la correction utilise le modèle de navigation propre à GUUU.
