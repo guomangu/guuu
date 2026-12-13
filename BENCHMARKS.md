@@ -1501,3 +1501,31 @@ purgé, puis le parcours a été rejoué en lecture seule. Aucun code, style ou
 dépendance externe n’est repris.
 
 Score validé : **I=8, A=10, E=3, S=(I×A)/E≈26,7**.
+
+## Cycle 65 — Liens Markdown indépendants des cartes Kanban
+
+| Source | Portée de la comparaison | Principe comparé |
+|---|---|---|
+| Cycle 11 — Markdown sûr dans Kanban | Travail interne : liens autorisés, HTML brut inerte, contenu Markdown conservé. | Préserver le lien comme navigation, indépendante de l’action Modifier de la carte. |
+| [WAI-ARIA APG — Link Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/link/) | Guidance d’accessibilité W3C; comparaison conceptuelle, aucun exemple repris. | Un lien natif avec `href` garde sa navigation et s’active avec `Enter`. |
+| [WAI-ARIA APG — Button Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/button/) | Guidance d’accessibilité W3C; comparaison conceptuelle, aucun exemple repris. | L’action Modifier reste un bouton distinct activé par `Enter` ou `Space`. |
+| [ARIA in HTML](https://www.w3.org/TR/html-aria/) | Spécification W3C consultée pour les restrictions de descendants de `role="button"`; aucun code repris. | Un article avec `role="button"` ne doit pas envelopper les liens Markdown. |
+| [WHATWG HTML — button](https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element) | Standard HTML consulté; aucune implémentation externe retenue. | Séparer les contrôles au lieu de placer des liens interactifs dans un bouton. |
+
+Constat : `makeCard()` rend les descriptions Markdown, contenant des ancres
+sûres, sous un article `role="button"` qui intercepte click/Enter/Space pour
+ouvrir l’éditeur. Le correctif retire l’interactivité clavier/ARIA du wrapper,
+conserve le clic d’édition sur une surface non interactive, et ignore les cibles
+`a` et `button`; l’action Modifier nommée et les liens natifs gardent chacun
+leur comportement. Le contour opaque `var(--accent)` est visible sur la surface
+blanche du thème clair et son contraste mesuré est 5,34:1. Comparaison
+conceptuelle uniquement; aucun code/style externe ni dépendance n’est repris.
+Score : **I=9, A=10, E=3, S=(I×A)/E=30**.
+
+Validation intégrée : test Kanban ciblé **1/1**, agrégat Phase 4 **156/156 sur
+9 fichiers**, `node --check` et `git diff --check 0bc14e3..HEAD` PASS. Les
+comptes ciblé et P4 restent séparés. BrowserOS Neo PASS dans l’onglet local 17
+avec API mémoire read-only : événements cancelables synthétiques sur les liens
+ont `defaultPrevented=false`, la boîte d’édition reste fermée et aucun lien
+navigue réellement; le mock compte GET=1, PUT=0, autres=0. Aucun code/style
+externe n’a été repris.
