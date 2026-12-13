@@ -27,7 +27,15 @@ def load_runner():
     if spec is None or spec.loader is None:
         raise AssertionError(f"Could not load Podman runner at {RUNNER_PATH}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    previous_module = sys.modules.get(spec.name)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if previous_module is None:
+            sys.modules.pop(spec.name, None)
+        else:
+            sys.modules[spec.name] = previous_module
     return module
 
 
