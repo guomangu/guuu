@@ -17,8 +17,19 @@ scénario démarrait trois PUT simultanés (`3 !== 1`).
 
 ## Résultats automatisés
 
-- Phase 4 complète : **50/50 PASS**.
-- Tests Podcaster : **4/4 PASS**.
+Commande exécutée sur `main` :
+
+```sh
+node --test peergos-phase4-tests/*.test.cjs
+```
+
+Le rerun couvre **9 fichiers, 149/149 PASS, zéro échec et zéro skip**.
+`phase4.test.cjs` passe **50/50** et est inclus dans ces 149 résultats; les
+**4/4 tests Podcaster** sont également inclus. Ces sous-comptes ne s’ajoutent
+pas au total agrégé. Les comptes ciblés Cycle 48 (P3 43/43, upload/récupération
+52/52, store 11/11, navigation 4/4) restent des preuves distinctes et ne sont
+pas sommés avec ce rerun, même lorsque des fichiers de test se recouvrent.
+
 - `node --check peergos-podcaster/assets/js/app.js` : PASS.
 - `node --check peergos-phase4-tests/phase4.test.cjs` : PASS.
 - `git diff --check` : PASS.

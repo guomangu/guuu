@@ -1293,11 +1293,17 @@ Le score est **I=7, A=9, E=2, S=(I×A)/E=31,5**. La progression et les signets s
 
 ### Validation et limites
 
-Sur l’état intégré : Phase 4 **50/50**, tests ciblés Podcaster **4/4**,
-`node --check` sur l’application et le test, et `git diff --check` passent.
-Le test différé vérifie qu’un seul PUT est actif, que deux mises à jour en
-attente sont remplacées par le dernier snapshot et que l’état distant simulé
-termine à la position 33.
+Sur `main` au Cycle 50, la commande exacte
+`node --test peergos-phase4-tests/*.test.cjs` exécute les 9 fichiers :
+**149/149 PASS**, zéro échec et zéro skip. Le fichier `phase4.test.cjs` passe
+**50/50** et ces tests sont inclus dans les 149; les quatre tests Podcaster
+sont inclus dans ces comptes. Les résultats ciblés Cycle 48 — P3 **43/43**,
+upload/récupération **52/52**, store **11/11** et navigation **4/4** — restent
+des preuves séparées, non sommées avec le rerun agrégé. `node --check` sur
+l’application et le test, ainsi que `git diff --check`, passent. Le test différé
+vérifie qu’un seul PUT est actif, que deux mises à jour en attente sont
+remplacées par le dernier snapshot et que l’état distant simulé termine à la
+position 33.
 
 Une archive Git propre de `9e87e5e` avant Cycle 50 échouait à **48/49** sur
 l’assertion Clip Studio demandant `ffmpeg.readFile(outputName)`. Cette attente
