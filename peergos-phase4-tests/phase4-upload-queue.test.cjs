@@ -315,6 +315,24 @@ test('large videos are sent through Blob slices no larger than one MiB', async (
   assert.equal(calls.reduce((total, call) => total + call.bodySize, 0), file.size);
 });
 
+test('MKV selection accepts registered video/matroska and retains legacy/octet-stream MIME handling', () => {
+  const { queue } = makeQueue();
+  const selected = queue.enqueue([
+    fakeFile('Films/modern.mkv', 3, 'video/matroska'),
+    fakeFile('Films/legacy-video.mkv', 3, 'video/x-matroska'),
+    fakeFile('Films/legacy-application.mkv', 3, 'application/x-matroska'),
+    fakeFile('Films/octet-stream.mkv', 3, 'application/octet-stream'),
+  ]);
+
+  assert.equal(selected.length, 4);
+  assert.ok(selected.every((item) => item.status === 'queued' && !item.error),
+    'all supported MKV media types remain selectable');
+  assert.equal(selected[0].mimeType, 'video/matroska', 'the registered modern type is preserved');
+  assert.equal(selected[1].mimeType, 'video/x-matroska', 'the common legacy video type remains preserved');
+  assert.equal(selected[2].mimeType, 'application/x-matroska', 'the legacy application type remains preserved');
+  assert.equal(selected[3].mimeType, 'video/x-matroska', 'generic binary MIME keeps the MKV extension fallback');
+});
+
 test('public chunk configuration can lower transfers but never raise the hard one MiB ceiling', async () => {
   const lowered = makeQueue({}, { uploadChunkBytes: 1024 });
   assert.equal(lowered.queue.getState().chunkSize, 1024);
