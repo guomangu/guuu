@@ -1781,6 +1781,41 @@ test('Media Center retry preserves local completion recorded during a read outag
   assert.equal(puts[0].value.items['Film/other.mkv'].positionSeconds, 54, 'unrelated remote progress remains intact');
 });
 
+test('Media Center retry treats replayed active playback as incomplete after an offline completion', async () => {
+  const { hooks, elements } = loadProgressPersistenceHarness();
+  const currentItem = { mediaPath: 'Film/replayed.mkv' };
+  const player = elements.get('#video-player');
+  player.currentTime = 120;
+  player.duration = 120;
+  player.ended = true;
+  const remote = {
+    items: {
+      'Film/replayed.mkv': { positionSeconds: 0, durationSeconds: 120, updatedAt: 12, completed: true },
+    },
+  };
+  let reads = 0;
+  const puts = [];
+  hooks.state.client = {
+    async readData() {
+      reads += 1;
+      if (reads === 1) throw new Error('temporary outage');
+      return remote;
+    },
+    async writeData(name, value) { puts.push({ name, value: progressSnapshot(value) }); },
+  };
+
+  assert.equal(await hooks.loadProgress(), false);
+  hooks.state.activeMedia = currentItem;
+  await hooks.persistProgress(currentItem, player, true);
+  player.currentTime = 14;
+  player.ended = false;
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].value.items['Film/replayed.mkv'].completed, false, 'active replay must replace the stale completion marker');
+  assert.equal(puts[0].value.items['Film/replayed.mkv'].positionSeconds, 14, 'the replay checkpoint must be retained');
+});
+
 test('Media Center progress PUTs are serialized and coalesce pending snapshots to the latest position', async () => {
   const { hooks } = loadProgressPersistenceHarness();
   const writes = [];
