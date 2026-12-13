@@ -1383,6 +1383,12 @@ test('Player Back restores the view that launched playback instead of a stale se
     assert.equal(writes.length, 0, 'launching and returning from playback sends no progress PUT');
     assert.equal(harness.getRenderHomeCount(), 1, 'navigation does not rebuild the full Home view');
   };
+  const assertPlayerBackName = (harness, destination) => {
+    const button = harness.getElement('#player-back');
+    assert.equal(button.textContent.trim(), 'Retour', `${destination}: the visible Player Back label stays generic`);
+    const ariaLabel = button.getAttribute('aria-label');
+    assert.ok(!ariaLabel || ariaLabel === 'Retour', `${destination}: the accessible name stays generic`);
+  };
 
   await t.test('Details A → Home → play card B → Back returns Home', async () => {
     const itemA = makeItem('movie-a', 'Film A', 'movie', 1);
@@ -1397,8 +1403,10 @@ test('Player Back restores the view that launched playback instead of a stale se
     await playButton(cardNamed(harness.getElement('#recent-row').children, 'Film B')).dispatch('click');
     assert.equal(harness.hooks.state.activeView, 'player');
     assert.equal(harness.hooks.state.playerReturnView, 'home', 'the player snapshots Home rather than stale Details A');
+    assertPlayerBackName(harness, 'Home launch');
     await backFromPlayer(harness);
     assert.equal(harness.hooks.state.activeView, 'home');
+    assertPlayerBackName(harness, 'Home destination');
     assertNoWritesOrFullHomeRender(harness, writes);
     for (const selector of ['#continue-row', '#recent-row', '#series-row', '#music-row']) {
       assert.equal(counters.get(selector)(), 0, `Back does not rerender ${selector} when Resume is clean`);
@@ -1414,8 +1422,10 @@ test('Player Back restores the view that launched playback instead of a stale se
     await playButton(resumeCard).dispatch('click');
     assert.equal(harness.hooks.state.activeView, 'player');
     assert.equal(harness.hooks.state.playerReturnView, 'home');
+    assertPlayerBackName(harness, 'Resume launch');
     await backFromPlayer(harness);
     assert.equal(harness.hooks.state.activeView, 'home');
+    assertPlayerBackName(harness, 'Resume destination');
     assert.deepEqual(harness.getElement('#continue-row').children.map(paginationCardTitle), ['Reprise A']);
     assertNoWritesOrFullHomeRender(harness, writes);
     assert.equal(counters.get('#continue-row')(), 0, 'clean Resume data does not require an extra row render');
@@ -1434,6 +1444,7 @@ test('Player Back restores the view that launched playback instead of a stale se
     const card = cardNamed(harness.getElement('#library-grid').children, 'Film 001');
     await playButton(card).dispatch('click');
     assert.equal(harness.hooks.state.playerReturnView, 'library');
+    assertPlayerBackName(harness, 'Library launch');
     await backFromPlayer(harness);
     assert.equal(harness.hooks.state.activeView, 'library');
     assert.equal(harness.hooks.state.activeCategory, 'movie');
@@ -1459,6 +1470,7 @@ test('Player Back restores the view that launched playback instead of a stale se
     const card = cardNamed(harness.getElement('#search-results').children, 'Film 049');
     await playButton(card).dispatch('click');
     assert.equal(harness.hooks.state.playerReturnView, 'home');
+    assertPlayerBackName(harness, 'Search launch');
     await backFromPlayer(harness);
     assert.equal(harness.hooks.state.activeView, 'home');
     assert.equal(harness.hooks.state.searchQuery, 'Film');
@@ -1475,8 +1487,10 @@ test('Player Back restores the view that launched playback instead of a stale se
     await cardNamed(harness.getElement('#recent-row').children, 'Film Details').dispatch('click');
     await harness.getElement('#detail-play').dispatch('click');
     assert.equal(harness.hooks.state.playerReturnView, 'details');
+    assertPlayerBackName(harness, 'Details launch');
     await backFromPlayer(harness);
     assert.equal(harness.hooks.state.activeView, 'details');
+    assertPlayerBackName(harness, 'Details destination');
     assert.strictEqual(harness.hooks.state.selected, movie);
     assert.equal(harness.getElement('#detail-title').textContent, 'Film Details');
     assert.equal(writes.length, 0, 'Details playback navigation does not persist progress by itself');
@@ -1508,8 +1522,10 @@ test('Player Back restores the view that launched playback instead of a stale se
     assert.equal(harness.hooks.state.activeView, 'player');
     assert.equal(harness.hooks.state.activeMedia.title, 'Episode One');
     assert.equal(harness.hooks.state.playerReturnView, 'details');
+    assertPlayerBackName(harness, 'Episode Details launch');
     await backFromPlayer(harness);
     assert.equal(harness.hooks.state.activeView, 'details');
+    assertPlayerBackName(harness, 'Episode Details destination');
     assert.strictEqual(harness.hooks.state.selected, series);
     assert.equal(harness.getElement('#detail-title').textContent, 'Serie A');
     assert.equal(writes.length, 0, 'series episode navigation does not add a progress PUT');
@@ -2821,6 +2837,20 @@ function catalogSaveTestElement(tagName = 'div') {
   return element;
 }
 
+function buttonMarkupLabels(id) {
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const button = html.match(new RegExp(`<button\\b(?=[^>]*\\bid\\s*=\\s*(["'])${id}\\1)[^>]*>[\\s\\S]*?<\\/button\\s*>`, 'i'))?.[0];
+  assert.ok(button, `button #${id} must exist in the page markup`);
+  const openingTag = button.match(/^<button\b[^>]*>/i)?.[0] || '';
+  const ariaLabel = openingTag.match(/\baria-label\s*=\s*(["'])(.*?)\1/i)?.[2] || '';
+  const visibleText = button
+    .replace(/<span\b(?=[^>]*\baria-hidden\s*=\s*(["'])true\1)[^>]*>[\s\S]*?<\/span\s*>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { ariaLabel, visibleText };
+}
+
 function loadCatalogSaveHarness(options = {}) {
   const elements = new Map();
   const getElement = (selector) => {
@@ -2828,6 +2858,11 @@ function loadCatalogSaveHarness(options = {}) {
       const element = catalogSaveTestElement(selector.startsWith('#') ? 'div' : 'div');
       if (selector === '#catalog-save-warning') element.hidden = true;
       if (selector === '#retry-catalog-save') element.textContent = 'Réessayer la sauvegarde';
+      if (options.playerControls && selector === '#player-back') {
+        const labels = buttonMarkupLabels('player-back');
+        element.textContent = labels.visibleText;
+        if (labels.ariaLabel) element.setAttribute('aria-label', labels.ariaLabel);
+      }
       if (options.playerControls && (selector === '#video-player' || selector === '#audio-player')) {
         element.currentTime = 0;
         element.duration = 120;
