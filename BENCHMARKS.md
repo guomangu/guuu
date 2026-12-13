@@ -1529,3 +1529,27 @@ avec API mémoire read-only : événements cancelables synthétiques sur les lie
 ont `defaultPrevented=false`, la boîte d’édition reste fermée et aucun lien
 navigue réellement; le mock compte GET=1, PUT=0, autres=0. Aucun code/style
 externe n’a été repris.
+
+## Cycle 66 — État courant annoncé dans la navigation Media Center
+
+| Source | Portée de la comparaison | Principe comparé |
+|---|---|---|
+| Navigation globale du dépôt (`aria-current="page"`) | Code interne existant; aucune modification de cette navigation. | Garder une seule destination courante annoncée parmi les éléments liés. |
+| [WAI-ARIA 1.2 — `aria-current`](https://www.w3.org/TR/wai-aria-1.2/#aria-current) | Recommandation normative W3C; consultation conceptuelle seulement, aucun exemple de code repris. | Décrire l’élément courant d’un ensemble apparenté; une seule entrée devrait porter l’état courant, l’absence d’attribut correspond à `false`. |
+
+Constat : les boutons Accueil/Films/Séries/Musique de la navigation du Media
+Center n’exposaient que la classe visuelle `.is-active`. Le correctif synchronise
+dynamiquement `aria-current="page"` avec la vue et la catégorie : une seule
+entrée courante pour Home/Film/Série/Musique, aucune pour Détails/Lecteur et
+pour la catégorie Reprendre, sans modifier la présentation ni les écritures.
+Aucun code externe ni dépendance n’est repris. Score : **I=6, A=10, E=2,
+S=(I×A)/E=30**.
+
+Validation intégrée : test ciblé **1/1**, Phase 3 Media Center **130/130** sur
+68 suites, agrégat Phase 4 **156/156 sur 9 fichiers** sans fail/skip; les trois
+comptes restent séparés et non additionnés. Les deux `node --check` et
+`git diff --check 2a125ee..HEAD` PASS. BrowserOS Neo PASS sur l’onglet local 17
+avec API mémoire synthétique : l’état courant suit Home/Films/Séries/Musique et
+est retiré pour Détails/Lecteur/Reprendre; le mock compte **PUT=0 et autres
+writes=0**. Preview/mock arrêtés. Aucun Peergos réel, grant, média, secret ou
+stockage distant utilisé.

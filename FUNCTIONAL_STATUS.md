@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 66 — Media Center : ciblé état courant 1/1; Phase 3 130/130 (68 suites); Phase 4 agrégée 156/156 sur 9 fichiers, zéro fail/skip.** Ces comptes sont distincts et non additionnés. `node --check` sur `peergos-mediacenter/assets/js/app.js` et `peergos-mediacenter/tests/phase3.test.cjs`, ainsi que `git diff --check 2a125ee..HEAD`, passent. Voir [`QA_CYCLE66.md`](QA_CYCLE66.md).
 - **Cycle 65 — Kanban : ciblé 1/1; Phase 4 agrégée 156/156 sur 9 fichiers.** Les périmètres sont séparés et non additionnés. `node --check` sur `peergos-kanban/assets/js/app.js` et `peergos-phase4-tests/phase4.test.cjs`, ainsi que `git diff --check 0bc14e3..HEAD`, passent. BrowserOS Neo PASS dans l’onglet local 17 : action Modifier par clic/Enter/Space, clic sur surface de carte non interactive, et trois liens synthétiques indépendants sans navigation; API mémoire read-only GET=1, PUT=0, autres=0. Focus visible; contraste 5,34:1 sur fond blanc. Aucun Peergos réel ni stockage distant. Voir [`QA_CYCLE65.md`](QA_CYCLE65.md).
 - **Cycle 64 — Media Center : ciblé cartes 8/8; Phase 3 129/129; Phase 4 agrégée 155/155 sur 9 fichiers**, zéro échec/skip dans l’agrégat. Les périmètres sont distincts et ne s’additionnent pas. `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs`, ainsi que `git diff --check 1fb1997..HEAD`, passent. BrowserOS Neo sur l’onglet local 17 confirme que clic/Enter/Space sur Détails ouvre les détails et que clic/Enter/Space sur Lire ouvre uniquement le lecteur. Noms distincts, contour de focus visible 3 px. Mock final : 9 GET, 0 PUT; scan racine 503, catalogue synthétique de 3 titres conservé. Le premier mock de setup a écrit une fois `catalog.json` pendant son scan automatique; ce run a été arrêté, l’état temporaire purgé et le scénario final rejoué avec mock mémoire read-only. Aucun Peergos réel, grant ni média utilisateur. Voir [`QA_CYCLE64.md`](QA_CYCLE64.md).
 - **Cycle 62 — Media Center : ciblé Escape Details 5/5; Phase 3 115/115; Phase 4 agrégée 155/155 sur 9 fichiers**, 0 échec/skip pour l’agrégat. Les périmètres sont distincts et ne s’additionnent pas. `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs`, ainsi que `git diff --check 5e50d5d..HEAD`, passent. Voir [`QA_CYCLE62.md`](QA_CYCLE62.md) pour les parcours et limites.
@@ -66,20 +67,20 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-Le contrôle BrowserOS applicatif le plus récent est le Cycle 65 Kanban, dans
-l’onglet local 17, preview `/apps/kanban/?path=%2Fshare%2Fcycle65.kanban` et API
-mémoire read-only. Modifier s’active au clic, Enter et Space; le clic sur la
-surface non interactive ouvre l’éditeur. Pour les trois liens HTTP/HTTPS/mailto,
-les événements click/keydown synthétiques et Space gardent
-`defaultPrevented=false`, ne déclenchent pas de dialogue et ne naviguent pas;
-`Space` comme alias BrowserOS émettait `key=''`, donc Space du bouton a été testé
-avec `page.press(' ')`. Snapshot du mock : GET=1, PUT=0, autres=0. Le focus est
-visible avec un contour de 3 px et un contraste de 5,34:1 sur fond blanc. Les
-services preview/mock ont été arrêtés et l’état du mock supprimé. Aucun Peergos
-réel, grant, média ou stockage distant n’a été utilisé; voir
-[`QA_CYCLE65.md`](QA_CYCLE65.md).
+Le contrôle BrowserOS applicatif le plus récent est le Cycle 66 Media Center,
+sur l’onglet local 17 `http://127.0.0.1:18892/?theme=light&lang=fr` avec API
+mémoire synthétique. L’arbre accessible expose quatre boutons dans la
+navigation Bibliothèque. Home, Films, Séries et Musique portent chacun un unique
+`aria-current="page"` aligné avec `.is-active`; Détails, Lecteur, retour
+Lecteur→Détails et Reprendre n’ont ni courant ni classe active. Une première
+tentative de script ne trouvait pas le bouton par le nom `Lire`; le nom
+accessible observé est `▶ Lire`. Le parcours a été relancé avec ce nom et a
+passé. Mock read-only : 503 synthétique sur scan racine, 404 synthétique pour
+le fichier média, PUT=0 et autres writes=0. Preview/mock arrêtés. Aucun Peergos
+réel, grant, média, secret ou S3 utilisé; voir [`QA_CYCLE66.md`](QA_CYCLE66.md).
 
-La preuve BrowserOS applicative précédente était le Cycle 62 Media Center,
+La preuve BrowserOS applicative précédente était le Cycle 65 Kanban; voir
+[`QA_CYCLE65.md`](QA_CYCLE65.md). Une preuve antérieure était le Cycle 62 Media Center,
 sur l’onglet réutilisé 17 `http://127.0.0.1:18892/` avec API mock locale de
 53 fiches (`real_service=false`). Escape dans Détails revient à Home depuis
 Home, conserve la catégorie/page Films 2 (`49–52 sur 52 · Page 2 sur 2`) et
