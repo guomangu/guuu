@@ -546,6 +546,72 @@ class StagingTests(unittest.TestCase):
         assert_schema_record(self, legacy)
         assert_schema_record(self, album)
 
+    def test_root_music_track_and_disc_numbers_match_schema_bounds_and_types(self):
+        base = {
+            "schemaVersion": 1,
+            "type": "music",
+            "title": "Synthetic Album",
+            "audioFile": "01-first.mp3",
+        }
+        for label, track_number, disc_number in (
+            ("minimum", 1, 1),
+            ("maximum", 9999, 999),
+        ):
+            with self.subTest(valid_boundary=label):
+                record = {**base, "trackNumber": track_number, "discNumber": disc_number}
+                self.assertEqual(record, ingest_media._validated_metadata(record))
+
+        invalid_values = (True, 0, -1, 1.0, 1.5, "1", [], {}, None, 10000, 1000)
+        for field in ("trackNumber", "discNumber"):
+            for value in invalid_values:
+                if value == 1000 and field == "trackNumber":
+                    continue
+                with self.subTest(field=field, value=repr(value)):
+                    record = {**base, field: value}
+                    with self.assertRaises(ingest_media.IngestError):
+                        ingest_media._validated_metadata(record)
+
+    def test_music_append_rejects_legacy_sidecar_root_numbers_out_of_range(self):
+        for field, invalid_value in (("trackNumber", 10000), ("discNumber", 1000)):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output = root / "out"
+                album_dir = output / "Musique" / "Synthetic Artist" / "Synthetic Album"
+                album_dir.mkdir(parents=True)
+                first_name = "01-existing.mp3"
+                first_bytes = b"existing tiny synthetic track"
+                (album_dir / first_name).write_bytes(first_bytes)
+                sidecar_path = album_dir / "metadata.json"
+                legacy = {
+                    "schemaVersion": 1,
+                    "type": "music",
+                    "title": "Synthetic Album",
+                    "originalTitle": "Synthetic Album",
+                    "audioFile": first_name,
+                    "artist": "Synthetic Artist",
+                    "album": "Synthetic Album",
+                    "source": {"provider": "manual"},
+                    "trackNumber": 1,
+                    "discNumber": 1,
+                }
+                legacy[field] = invalid_value
+                original_sidecar = (json.dumps(legacy, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                sidecar_path.write_bytes(original_sidecar)
+                second = root / "02-new-track.mp3"
+                second_bytes = b"new tiny synthetic track"
+                second.write_bytes(second_bytes)
+
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media.stage_command(self.music_args(
+                        second, output, track_number=2, disc_number=1,
+                    ))
+
+                self.assertEqual(original_sidecar, sidecar_path.read_bytes())
+                self.assertEqual(first_bytes, (album_dir / first_name).read_bytes())
+                self.assertFalse((album_dir / second.name).exists())
+                self.assertEqual(second_bytes, second.read_bytes())
+                self.assertEqual([], list(album_dir.glob("*.part*")))
+
     def test_music_stage_appends_tracks_with_explicit_and_filename_titles(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
