@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 62 — Media Center : ciblé Escape Details 5/5; Phase 3 115/115; Phase 4 agrégée 155/155 sur 9 fichiers**, 0 échec/skip pour l’agrégat. Les périmètres sont distincts et ne s’additionnent pas. `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs`, ainsi que `git diff --check 5e50d5d..HEAD`, passent. Voir [`QA_CYCLE62.md`](QA_CYCLE62.md) pour les parcours et limites.
 - **Cycle 61 — Media Center : ciblé Details Back 6/6; Phase 3 110/110; Phase 4 agrégée 155/155 sur 9 fichiers**, 0 échec/skip pour l’agrégat. Les périmètres sont distincts et ne s’additionnent pas. `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs`, ainsi que `git diff --check ce01be2..HEAD`, passent. Voir [`QA_CYCLE61.md`](QA_CYCLE61.md) pour les parcours et limites.
 - **Cycle 60 — Media Center : ciblé Player Back 7/7; Phase 3 104/104; Phase 4 agrégée 155/155 sur 9 fichiers**, 0 échec/skip pour l’agrégat. Les périmètres sont distincts et ne s’additionnent pas. `node --check` sur `app.js`, `scanner.js` et `phase3.test.cjs`, ainsi que `git diff --check 8462437..HEAD`, passent. Voir [`QA_CYCLE60.md`](QA_CYCLE60.md) pour les parcours et limites.
 - **Cycle 59 — Media Center : tests ciblés combinés 7/7; Phase 3 97/97; Phase 4 agrégée 155/155.** Les trois comptes sont distincts et ne s’additionnent pas. `node --check` sur `app.js`, `scanner.js` et `peergos-mediacenter/tests/phase3.test.cjs`, ainsi que `git diff --check`, passent. Voir [`QA_CYCLE59.md`](QA_CYCLE59.md) pour le test de la rangée Reprendre et les limites BrowserOS.
@@ -62,20 +63,19 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-Le contrôle BrowserOS applicatif le plus récent est le Cycle 61 Media Center,
+Le contrôle BrowserOS applicatif le plus récent est le Cycle 62 Media Center,
 sur l’onglet réutilisé 17 `http://127.0.0.1:18892/` avec API mock locale de
-53 fiches (`real_service=false`). Home → Détails → Retour revient à Home. Films
-page 2 → Détails → Retour conserve `49–52 sur 52 · Page 2 sur 2`; Recherche
-page 2 revient au contexte Home/Recherche avec la requête `Cycle61 Fixture` et
-`49–53 sur 53 · Page 2 sur 2`. Série → épisode → Retour lecteur → Détails →
-Retour revient à la bibliothèque Séries. Le snapshot accessible confirme
-« Retour » sur Détails et Lecteur. Statistiques mock : catalogue GET/PUT `1/0`,
-progression GET/PUT `1/0`, grants `2`, dossiers `2`, média `1`, aucun write.
-Aucun service Peergos réel, grant, média utilisateur, secret ou bucket S3 n’a
-été utilisé. Aucune capture visuelle n’est archivée; les preuves sont des
-snapshots textuels et DOM. L’API, les previews et le script temporaire ont été
-arrêtés ou supprimés. Détails et limites dans [`QA_CYCLE61.md`](QA_CYCLE61.md).
-Preuve Cycle60 dans [`QA_CYCLE60.md`](QA_CYCLE60.md); Cycle59 dans
+53 fiches (`real_service=false`). Escape dans Détails revient à Home depuis
+Home, conserve la catégorie/page Films 2 (`49–52 sur 52 · Page 2 sur 2`) et
+retourne au contexte Home/Recherche avec `Cycle62 Fixture` et
+`49–53 sur 53 · Page 2 sur 2`. Escape hors Détails ne change pas Home,
+Bibliothèque ni Lecteur. Le snapshot accessible confirme le nom « Retour ».
+Statistiques mock : catalogue GET/PUT `2/0`, progression GET/PUT `1/0`, grants
+`3`, dossiers `2`, aucun write. Aucun service Peergos réel ni donnée réelle n’a
+été utilisé. L’API et le preview ont été arrêtés et le script temporaire
+supprimé. Détails et limites dans [`QA_CYCLE62.md`](QA_CYCLE62.md). Preuve
+Cycle61 dans [`QA_CYCLE61.md`](QA_CYCLE61.md); Cycle60 dans
+[`QA_CYCLE60.md`](QA_CYCLE60.md); Cycle59 dans
 [`QA_CYCLE59.md`](QA_CYCLE59.md); Cycle58 du rendu unique dans [`QA_CYCLE58.md`](QA_CYCLE58.md); cache Cycle57 dans
 [`QA_CYCLE57.md`](QA_CYCLE57.md); pagination Cycle56 dans
 [`QA_CYCLE56.md`](QA_CYCLE56.md); refus de scan partiel Cycle55 dans
