@@ -1826,6 +1826,18 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                 self.assertEqual(2 * page_size, aligned)
                 self.assertLessEqual(aligned, requested)
 
+    def test_retained_inspect_reservation_value_has_predicted_kernel_page_floor(self):
+        controller = load_resource_controller()
+        # This is the preserved Podman config reservation value; it is not a
+        # retained readback of memory.high from the failed historical run.
+        reservation_bytes = 572672409
+
+        aligned = controller.align_memory_high_to_page(reservation_bytes, 4096)
+
+        self.assertEqual(2457, reservation_bytes % 4096)
+        self.assertEqual(572669952, aligned)
+        self.assertEqual(2457, reservation_bytes - aligned)
+
     def test_page_alignment_near_hard_cap_stays_at_or_below_both_limits(self):
         controller = load_resource_controller()
         page_size = 4096
@@ -2073,6 +2085,73 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         self.assertEqual([["podman", "stop", "--time", "10", self.CONTAINER_ID]], stop_calls)
         self.assertNotIn("guuu-peergos-test", repr(calls), "legacy runtime name must never be stopped or removed")
         self.assertFalse(any(args[:3] == ["podman", "rm"] for args, _kwargs in calls))
+
+    def test_effective_limit_mismatch_in_control_loop_fails_closed_on_only_its_container(self):
+        controller = load_resource_controller()
+        calls = []
+        cgroup_reads = 0
+        initial_high = self.GIB
+        initial_cgroup = self.cgroup_output(initial_high, 1.0)
+        memory_target = (4 * self.GIB * 30 // 100) // 4096 * 4096
+
+        def fake_command(args, **kwargs):
+            nonlocal cgroup_reads
+            calls.append((list(args), kwargs))
+            if args[:3] == ["podman", "inspect", "--format"]:
+                return self.completed(stdout="true\n")
+            if args[:2] == ["podman", "update"]:
+                return self.completed(stderr="RAW_UPDATE_OUTPUT_SENTINEL")
+            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
+                cgroup_reads += 1
+                if cgroup_reads <= 2:
+                    return self.completed(stdout=initial_cgroup)
+                return self.completed(
+                    stdout=self.cgroup_output(memory_target + 4096, 0.3),
+                    stderr="SYNTHETIC_SECRET_SENTINEL",
+                )
+            if args[:3] == ["podman", "stop", "--time"]:
+                return self.completed()
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with (
+                mock.patch.object(controller, "allowed_cpu_ids", return_value=frozenset({0, 1})),
+                mock.patch.object(controller, "read_parent_cgroup_envelope", return_value=(None, 2.0)),
+                mock.patch.object(controller, "read_cpu_snapshot", side_effect=[
+                    {0: (100, 50), 1: (100, 50)},
+                    {0: (200, 125), 1: (200, 125)},
+                ]),
+                mock.patch.object(controller, "idle_fraction_between", return_value=0.5),
+                mock.patch.object(controller, "read_mem_available_bytes", return_value=4 * self.GIB),
+                mock.patch.object(controller, "effective_resource_envelope", return_value=(4 * self.GIB, 2.0)),
+                mock.patch.object(controller, "_system_page_size_bytes", return_value=4096),
+                mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}),
+            ):
+                with self.assertRaises(controller.ResourceBudgetError) as caught:
+                    controller.run_controller(
+                        self.CONTAINER_ID,
+                        self.HARD_MEMORY,
+                        self.HARD_CPU,
+                        30,
+                        5,
+                        Path(temporary) / "controller.ready",
+                        command_runner=fake_command,
+                        sleeper=lambda _seconds: None,
+                        proc_root=Path(temporary),
+                        max_iterations=1,
+                    )
+
+        message = str(caught.exception)
+        self.assertIn("memory.high", message)
+        self.assertIn("requested=1288486912 bytes", message)
+        self.assertIn("observed=1288491008 bytes", message)
+        self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
+        self.assertNotIn("RAW_UPDATE_OUTPUT_SENTINEL", message)
+        self.assertNotIn(self.CONTAINER_ID, message)
+        stop_calls = [args for args, _kwargs in calls if args[:3] == ["podman", "stop", "--time"]]
+        self.assertEqual([["podman", "stop", "--time", "10", self.CONTAINER_ID]], stop_calls)
+        self.assertFalse(any(args[:3] == ["podman", "rm"] for args, _kwargs in calls))
+        self.assertNotIn("guuu-peergos-test", repr(calls))
 
     def test_controller_inspect_error_is_not_mistaken_for_normal_stop(self):
         controller = load_resource_controller()
