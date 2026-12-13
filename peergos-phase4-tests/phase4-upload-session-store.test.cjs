@@ -8,31 +8,41 @@ const vm = require('node:vm');
 const repoRoot = path.resolve(__dirname, '..');
 const storePath = path.join(repoRoot, 'peergos-mediacenter/assets/js/upload-session-store.js');
 const storageKey = 'guuu.media-upload-session.v1';
+const currentKey = `${storageKey}::current`;
+const indexKeyPrefix = `${storageKey}::index:`;
 
 function makeStorage(initial = null, options = {}) {
-  let raw = initial;
-  const calls = { get: 0, set: 0, remove: 0 };
+  const values = new Map(initial === null ? [] : [[storageKey, initial]]);
+  const calls = { get: 0, set: 0, remove: 0, reads: [], writes: [], removals: [] };
   return {
     calls,
-    get raw() { return raw; },
-    set raw(value) { raw = value; },
+    values,
+    get raw() { return values.get(storageKey) ?? null; },
+    set raw(value) {
+      if (value === null) values.delete(storageKey);
+      else values.set(storageKey, value);
+    },
+    get pointer() { return values.get(currentKey) ?? null; },
+    get length() { return values.size; },
+    key(index) { return [...values.keys()][index] ?? null; },
     getItem(key) {
       calls.get += 1;
+      calls.reads.push(key);
       if (options.readThrows) throw new Error('synthetic read failure');
-      assert.equal(key, storageKey);
-      return raw;
+      return values.get(key) ?? null;
     },
     setItem(key, value) {
       calls.set += 1;
       if (options.writeThrows) throw new Error('synthetic quota failure');
-      assert.equal(key, storageKey);
-      raw = value;
+      calls.writes.push(key);
+      if (options.writeThrowsAt === calls.set) throw new Error('synthetic quota failure');
+      values.set(key, value);
     },
     removeItem(key) {
       calls.remove += 1;
       if (options.removeThrows) throw new Error('synthetic clear failure');
-      assert.equal(key, storageKey);
-      raw = null;
+      calls.removals.push(key);
+      values.delete(key);
     },
   };
 }
@@ -102,7 +112,9 @@ test('1000 synthetic entries round-trip and active work is restored as needs-rev
   assert.equal(loaded.status, 'ready');
   assert.equal(loaded.manifest.items.length, 1000);
   assert.equal(loaded.manifest.items[25].status, 'needs-review');
-  assert.equal(storage.calls.set, 1);
+  assert.equal(storage.calls.set, 1002, 'one initial progress record per row plus generation index and pointer commit');
+  assert.equal(storage.calls.writes.at(-1), currentKey, 'the current pointer is the final full-save commit write');
+  assert.ok(storage.calls.writes.at(-2).startsWith(indexKeyPrefix), 'generation metadata is written before the pointer');
 });
 
 test('offset recovery metadata accepts only a matching bounded last range', () => {
@@ -125,6 +137,131 @@ test('offset recovery metadata accepts only a matching bounded last range', () =
   assert.equal(store.save(manifest([item(7, { status: 'done', offset: 128, lastAttempt: { start: 0, end: 128 } })], {
     destinationFingerprint: null,
   })).ok, true, 'terminal completed rows remain displayable without a destination identity');
+});
+
+test('one item checkpoint writes only its progress key and round-trips the public v1 manifest', () => {
+  const storage = makeStorage();
+  const { store } = loadStore(storage);
+  assert.equal(store.save(manifest([item(0), item(1)])).ok, true);
+  storage.calls.set = 0;
+  storage.calls.writes.length = 0;
+  storage.calls.reads.length = 0;
+
+  const changedItem = item(0, { status: 'needs-review', offset: 64, lastAttempt: { start: 0, end: 64 } });
+  const checkpoint = manifest([changedItem]);
+  const result = store.saveItem(checkpoint);
+  assert.equal(result.ok, true);
+  assert.equal(storage.calls.set, 1);
+  assert.equal(storage.calls.writes.length, 1);
+  assert.ok(storage.calls.writes[0].includes('::item:'), 'a block checkpoint writes only one progress key');
+  assert.deepEqual(storage.calls.reads, [currentKey, storage.calls.writes[0]],
+    'a block checkpoint reads only the small current pointer and its own progress record');
+
+  const mismatchedDestination = store.saveItem({ ...checkpoint, destinationFingerprint: 'b'.repeat(64) });
+  assert.equal(mismatchedDestination.reason, 'destination-identity-changed');
+  const mismatchedSource = store.saveItem(manifest([item(0, {
+    size: 127,
+    status: 'needs-review',
+    offset: 64,
+    lastAttempt: { start: 0, end: 64 },
+  })]));
+  assert.equal(mismatchedSource.reason, 'item-source-metadata-changed', 'source metadata mismatch is refused');
+  assert.equal(storage.calls.set, 1, 'rejected checkpoints do not write another key');
+
+  const writesBeforeLoad = storage.calls.set;
+  const restored = loadStore(storage).store.load();
+  assert.equal(storage.calls.set, writesBeforeLoad, 'loading the reconstructed manifest is read-only');
+  assert.equal(restored.status, 'ready');
+  assert.equal(restored.manifest.version, 1);
+  assert.equal(restored.manifest.items.length, 2);
+  assert.equal(restored.manifest.items[0].offset, 64);
+  assert.equal(restored.manifest.items[0].lastAttempt.start, 0);
+  assert.equal(restored.manifest.items[0].lastAttempt.end, 64);
+  assert.equal(restored.manifest.items[1].offset, 0);
+});
+
+test('one item delta refuses a concurrently changed progress value and reloads its index', () => {
+  const storage = makeStorage();
+  const { store } = loadStore(storage);
+  assert.equal(store.save(manifest([item(0)])).ok, true);
+  const progressKey = storage.calls.writes[0];
+  const replacement = JSON.stringify({
+    status: 'needs-review',
+    offset: 64,
+    lastAttempt: null,
+    updatedAt: 1_800_000_000_001,
+  });
+  storage.values.set(progressKey, replacement);
+  const writesBefore = storage.calls.set;
+
+  const result = store.saveItem(manifest([item(0, { status: 'needs-review', offset: 64, lastAttempt: null })]));
+  assert.equal(result.reason, 'item-progress-changed-reload-required');
+  assert.equal(storage.calls.set, writesBefore, 'a stale byte-budget snapshot cannot overwrite the progress key');
+  const reloaded = store.load();
+  assert.equal(reloaded.status, 'ready');
+  assert.equal(reloaded.manifest.items[0].offset, 64);
+});
+
+test('full queue replacement publishes the pointer last and preserves the old generation if commit fails', () => {
+  const writeOptions = {};
+  const storage = makeStorage(null, writeOptions);
+  const firstStore = loadStore(storage).store;
+  assert.equal(firstStore.save(manifest([item(0)])).ok, true);
+  const oldIndex = storage.pointer;
+  const existingWrites = storage.calls.set;
+  storage.calls.writes.length = 0;
+  storage.calls.set = existingWrites;
+  writeOptions.writeThrowsAt = existingWrites + 4;
+
+  const result = firstStore.save(manifest([item(1), item(2)]));
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'storage-write-failed');
+  assert.equal(storage.pointer, oldIndex, 'a failed pointer commit never replaces the old generation');
+  const restored = loadStore(storage).store.load();
+  assert.equal(restored.status, 'ready');
+  assert.equal(restored.manifest.items.length, 1);
+  assert.equal(restored.manifest.items[0].relativePath, item(0).relativePath);
+});
+
+test('saveItem rejects a changed or corrupt generation pointer without writing', () => {
+  const storage = makeStorage();
+  const staleStore = loadStore(storage).store;
+  assert.equal(staleStore.save(manifest([item(0)])).ok, true);
+  storage.calls.set = 0;
+  storage.calls.writes.length = 0;
+
+  const otherStore = loadStore(storage).store;
+  assert.equal(otherStore.save(manifest([item(1)])).ok, true);
+  const writesBefore = storage.calls.set;
+  const changed = staleStore.saveItem(manifest([item(0, { status: 'needs-review', offset: 64, lastAttempt: null })]));
+  assert.equal(changed.reason, 'session-generation-changed');
+  assert.equal(storage.calls.set, writesBefore, 'a stale generation performs no delta write');
+  assert.equal(staleStore.saveItem(manifest([item(0)])).reason, 'session-generation-changed',
+    'the stale generation remains blocked until a full save or explicit clear');
+
+  const corruptStorage = makeStorage();
+  const corruptStore = loadStore(corruptStorage).store;
+  assert.equal(corruptStore.save(manifest([item(0)])).ok, true);
+  corruptStorage.values.set(currentKey, '{corrupt pointer');
+  const beforeCorruptWrite = corruptStorage.calls.set;
+  const corrupt = corruptStore.saveItem(manifest([item(0, { status: 'needs-review', offset: 64, lastAttempt: null })]));
+  assert.equal(corrupt.ok, false);
+  assert.equal(corruptStorage.calls.set, beforeCorruptWrite);
+  assert.equal(corruptStore.save(manifest()).reason, 'corrupt-state-requires-discard');
+});
+
+test('legacy flat manifests load without writes and migrate only on explicit full save', () => {
+  const legacy = JSON.stringify(manifest([item(0)]));
+  const storage = makeStorage(legacy);
+  const { store } = loadStore(storage);
+  const loaded = store.load();
+  assert.equal(loaded.status, 'ready');
+  assert.equal(loaded.manifest.items.length, 1);
+  assert.equal(storage.calls.set, 0, 'loading a legacy manifest is read-only');
+  assert.equal(store.saveItem(manifest([item(0, { offset: 64, lastAttempt: { start: 0, end: 64 } })])).reason, 'legacy-state-requires-full-save');
+  assert.equal(storage.calls.set, 0, 'delta writes cannot mutate a legacy flat record');
+  assert.equal(store.save(loaded.manifest).ok, true, 'explicit full save migrates into the indexed layout');
+  assert.equal(loadStore(storage).store.load().status, 'ready');
 });
 
 test('unknown fields, unsafe paths, duplicates and malformed JSON fail closed without clearing', () => {
@@ -151,7 +288,7 @@ test('unknown fields, unsafe paths, duplicates and malformed JSON fail closed wi
 });
 
 test('quota overflow and sessionStorage failures are reported without changing active-session state', () => {
-  const storage = makeStorage('keep-existing');
+  const storage = makeStorage();
   const { store } = loadStore(storage);
   const longSegment = 'a'.repeat(250);
   const longName = 'b'.repeat(245) + '.mkv';
@@ -160,7 +297,7 @@ test('quota overflow and sessionStorage failures are reported without changing a
     relativePath: `${String(index).padStart(4, '0')}/${longPath}`,
   })));
   assert.equal(store.save(tooLarge).reason, 'manifest-too-large');
-  assert.equal(storage.raw, 'keep-existing', 'oversized state is rejected before sessionStorage is changed');
+  assert.equal(storage.raw, null, 'oversized state is rejected before sessionStorage is changed');
 
   const failingStore = loadStore(makeStorage(null, { writeThrows: true })).store;
   assert.equal(failingStore.save(manifest()).reason, 'storage-write-failed');
@@ -180,6 +317,6 @@ test('grant identity uses a one-way digest and never stores the raw identifier',
   const fingerprint = await store.fingerprintGrantId(grantId);
   assert.match(fingerprint, /^[a-f0-9]{64}$/);
   assert.equal(store.save(manifest([], { destinationFingerprint: fingerprint })).ok, true);
-  assert.equal(storage.raw.includes(grantId), false);
+  assert.equal([...storage.values.values()].some((value) => value.includes(grantId)), false);
   assert.equal(await loadStore(makeStorage(), { noCrypto: true }).store.fingerprintGrantId(grantId), null);
 });
