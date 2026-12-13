@@ -2,43 +2,62 @@
 
 ## Décision
 
-Le cast complet vers Google Cast, Apple TV/AirPlay et Samsung TV n’est pas livrable depuis la Custom App actuelle tout en préservant les grants Peergos et la frontière E2EE. Aucun receiver externe ne possède le contexte de la page Peergos qui autorise la lecture.
+Le cast complet vers Google Cast, Apple TV/AirPlay et Samsung TV est **bloqué** par la frontière d’accès de la Custom App Peergos.
 
-La tranche sûre retenue pour l’interface est un adaptateur AirPlay natif dans Safari/WebKit, lié à l’élément HTMLMediaElement déjà en lecture. Il doit rester capability-gated, ne s’activer qu’après un consentement explicite et laisser le choix du périphérique au sélecteur système. Ce parcours remet le flux au périphérique choisi : ce périphérique devient un destinataire de confiance pour l’utilisateur. Le chiffrement Peergos ne s’étend pas automatiquement à ce téléviseur. Les docs Apple décrivent le chiffrement AES du transport AirPlay; cela ne remplace ni l’autorisation Peergos, ni la confiance dans l’appareil final. La compatibilité avec une URL de fichier servie par le Service Worker Peergos n’est pas établie sans Safari et un receiver réel.
+La seule tranche sûre dans l’application actuelle est une explication d’interface qui indique que la diffusion distante n’est pas prise en charge pour ce média, tandis que le transport distant reste désactivé. Ne pas ouvrir de picker, ne pas détecter les appareils, ne pas appeler l’API Remote Playback, ne pas transmettre l’URL Peergos.
 
-Aucun adaptateur Google Cast ou Samsung Smart View, proxy média, lien public, changement CSP, compte de service, ou partage de grant/clé/URL privée avec Google/Samsung n’est autorisé par cette décision.
+WebKit documente qu’AirPlay exige une URL de lecture unique et peut continuer après l’arrêt du téléphone; pour les sources MediaSource/MSE, son exemple exige une source alternative lisible par l’AirPlay receiver. L’URL actuelle du lecteur est une route Peergos qui dépend du Service Worker de la Custom App et du contexte parent Peergos. Le téléviseur ne possède pas ce contexte. Le picker natif ne transforme donc pas ce route en accès Peergos et ne rend pas sa transmission sûre. Une URL alternative accessible par le receiver serait une nouvelle capacité de lecture et doit être soumise à une décision d’architecture et un consentement explicites avant toute implémentation.
 
-## Frontière d’accès Peergos
+Aucun adaptateur Google Cast ou Samsung Smart View, proxy média, lien public, changement CSP, compte de service, partage de grant/clé/URL privée, ou détection d’appareil n’est autorisé par cette décision.
 
-L’API actuelle construit l’URL depuis un `grantId` et un chemin relatif dans `peergos-mediacenter/assets/js/peergos-client.js`. `app.js` affecte cette URL au `src` de l’élément audio/vidéo. Le manifeste Media Center demande `READ_CHOSEN_FOLDER`; il ne délègue pas l’accès au téléviseur.
+## Éléments de preuve
 
-Selon la [documentation Custom Apps Peergos](https://book.peergos.org/features/apps.html), les requêtes de l’app sont interceptées par un Service Worker, transférées au contexte parent Peergos et validées à l’aide des permissions/grants de l’app. Les apps tournent sur un hôte isolé; les grants sont choisis et révocables par l’utilisateur. Un téléviseur qui reçoit uniquement l’URL construite ne possède ni ce Service Worker, ni le contexte parent de session, ni le consentement au grant. Il peut aussi être incapable de résoudre cette route. Exposer le `grantId` ou l’URL au receiver ne crée pas une autorisation sûre et peut divulguer une capability; le succès du fetch distant ne doit pas être présumé.
+### Documentation officielle
 
-Le lecteur conserve déjà les contrôles HTML5 et écrit la progression dans l’espace privé `watch-progress.json`. Un transport natif qui continue à synchroniser `currentTime`, pause et fin peut réutiliser ces handlers; la synchronisation réelle des événements, sous-titres, recherche temporelle et reprise en mode distant nécessite un essai sur appareil. Aucun nouveau schéma de données ne résout l’autorisation du receiver.
+- La [documentation Custom Apps Peergos](https://book.peergos.org/features/apps.html) indique que les requêtes de l’app sont interceptées par un Service Worker, transférées au contexte parent Peergos et vérifiées avec les permissions et grants. Les apps tournent sur un hôte isolé; les grants sont choisis et révocables par l’utilisateur.
+- L’article WebKit [How to use Media Source Extensions with AirPlay](https://webkit.org/blog/15036/how-to-use-media-source-extensions-with-airplay/) indique qu’AirPlay exige une URL de lecture unique et peut continuer lorsque le téléphone est éteint. Son exemple fournit une autre URL au receiver AirPlay. Un route servi par le contexte Service Worker Peergos n’est pas cette URL accessible au téléviseur.
+- Apple expose un picker natif avec [WebKit HTMLMediaElement](https://developer.apple.com/documentation/webkitjs/htmlmediaelement) et son guide [Adding an AirPlay button](https://developer.apple.com/documentation/webkitjs/adding_an_airplay_button_to_your_safari_media_controls); cela ne délègue pas au receiver un grant Peergos. Apple documente aussi le chiffrement AES pour le transport AirPlay dans [Deployment: AirPlay](https://support.apple.com/en-gb/guide/deployment/-dep9151c4ace/web). Le chiffrement du transport ne fait pas du téléviseur un client Peergos ni ne prolonge automatiquement l’E2EE jusqu’à ce client.
+- Le [Google Cast Web Sender SDK](https://developers.google.com/cast/docs/web_sender/integrate) doit être chargé depuis `gstatic.com` et utilise `loadMedia` avec une URL de contenu. Le [Default Media Receiver](https://developers.google.com/cast/docs/web_receiver) évite l’enregistrement d’un receiver, mais charge cette URL. Un [Custom Web Receiver](https://developers.google.com/cast/docs/web_receiver/basic) est une app hébergée et enregistrée.
+- Samsung Smart View demande un sender et un receiver TV dans son [guide de démarrage](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/getting-started.html). Son [API JavaScript Sender](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/sender-apps/javascript-sender-app.html) est limitée à Chrome, Firefox et Opera selon la documentation consultée; la couverture des [modèles de TV](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/supported-device/supported-tvs.html) dépend de l’année et de la région. Le sender complet utilise un App ID délivré après publication Samsung selon le [guide Sender Apps](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/sender-apps.html).
+- Le brouillon [W3C Remote Playback](https://www.w3.org/TR/remote-playback/) exige une activation utilisateur et une permission pour utiliser un périphérique distant; le protocole est défini par l’agent utilisateur et le média peut être transmis par URL au receiver. Il avertit aussi que la disponibilité d’un écran réseau révèle une information sur l’environnement local.
 
-## Matrice des options
+Ces contrats ne prouvent pas que l’une de ces plateformes peut lire une URL de grant Peergos.
 
-| Cible | Contrat officiel observé | Décision pour cette Custom App |
+### Preuve dans le code local
+
+- `peergos-mediacenter/assets/js/peergos-client.js` construit l’URL de lecture sous la forme de l’API `/folder/<grantId>/<chemin relatif>`; les requêtes fetch utilisent les credentials same-origin.
+- `peergos-mediacenter/assets/js/app.js` affecte cette URL au `src` de l’élément HTML audio/vidéo. Le manifeste demande `READ_CHOSEN_FOLDER`; il ne déclare ni receiver TV ni accès distant.
+- La route dépend donc du Service Worker et du contexte qui fait respecter le grant. Un téléviseur externe ne reçoit pas ce contexte. Exposer le `grantId` ou l’URL ne crée pas une permission Peergos et peut divulguer une capability.
+- Le lecteur conserve les contrôles HTML5 et écrit la progression dans l’espace privé `watch-progress.json`. Cela ne prouve pas la synchronisation de la progression, du seek ou des pistes quand le lecteur est distant.
+- La spécification du projet impose une CSP sans CDN et des dépendances locales. Elle n’autorise pas à ajouter le SDK Google externe ni à assouplir la CSP pour le charger.
+
+### Matrice de décision
+
+| Cible | Décision actuelle | Motif principal |
 |---|---|---|
-| Google Cast | Le Web Sender SDK doit être chargé depuis `gstatic.com`; l’intégration utilise `loadMedia` avec une URL de contenu. Le Default Media Receiver évite l’enregistrement du receiver mais doit charger cette URL; un Custom Receiver est hébergé et enregistré. Voir [Web Sender](https://developers.google.com/cast/docs/web_sender/integrate), [Web Receiver](https://developers.google.com/cast/docs/web_receiver) et [Custom Web Receiver](https://developers.google.com/cast/docs/web_receiver/basic). | Bloqué sous la CSP sans ressources externes. Le receiver n’a pas le contexte grant/Service Worker. Ne pas assouplir la CSP ni transmettre la route privée pour contourner ce problème. |
-| Apple TV / AirPlay dans Safari | WebKit expose le picker natif sur l’élément média par `webkitShowPlaybackTargetPicker()`, avec des événements d’état/disponibilité. Le picker est appelé après action utilisateur. Voir [Apple WebKit: bouton AirPlay](https://developer.apple.com/documentation/webkitjs/adding_an_airplay_button_to_your_safari_media_controls) et [HTMLMediaElement WebKit](https://developer.apple.com/documentation/webkitjs/htmlmediaelement). | Seule tranche navigateur candidate sans CDN/API réseau ajoutée. Consentement explicite avant le picker; appareil sélectionné considéré comme destinataire. Route Peergos, support Range, sous-titres et reprise restent à valider sur Safari et matériel réel. La voie native `AVRoutePickerView`/`AVPlayer` exige une app Apple native et sort de ce dépôt web; voir [AVRoutePickerView](https://developer.apple.com/documentation/avkit/avroutepickerview). |
-| Samsung Smart View | Le Smart View SDK demande une application sender et une application receiver TV. L’API JS documentée vise Chrome, Firefox et Opera, avec une couverture de modèles/années/régions limitée; l’API complète exige un App ID Samsung publié. Voir [JavaScript Sender](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/sender-apps/javascript-sender-app.html), [Sender Apps](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/sender-apps.html) et [modèles pris en charge](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/supported-device/supported-tvs.html). | Bloqué sans receiver TV approuvé, contrat d’API/licence et inventaire matériel. Aucun SDK n’est ajouté ou déclaré licencié. L’API Smart View ne donne pas au receiver le grant Peergos. |
-| Remote Playback API générique | Le brouillon W3C demande un geste utilisateur/une permission. Selon l’agent utilisateur, le remote playback peut flinguer une URL au périphérique; le standard ne fixe pas le protocole de transfert. Il avertit aussi que la détection peut révéler la présence d’un écran réseau. Voir [W3C Remote Playback](https://www.w3.org/TR/remote-playback/). | Ne pas appeler `remote.prompt()` pour les URLs de grants tant que le mode d’accès du périphérique n’est pas connu et autorisé. Ne pas sonder le réseau en arrière-plan. |
+| Google Cast | **Bloqué** | SDK Web externe à `gstatic.com`; receiver lit une URL que l’appareil doit pouvoir récupérer, sans le contexte Peergos. Pas de partage de route privée ou de permission CSP. |
+| Apple TV / AirPlay | **Bloqué pour la lecture distante de grants** | AirPlay exige une source URL lisible par le receiver; la route du lecteur passe par le Service Worker Peergos. Pas de picker ni de détection avant une conception d’accès dédiée. |
+| Samsung Smart View | **Bloqué** | Sender + app receiver TV, App ID et modèles ciblés requis; le receiver ne possède pas le grant Peergos. Aucun SDK/licence ajouté ou validé. |
+| Remote Playback API générique | **Désactivé pour les médias Peergos** | Le navigateur peut transmettre une URL au receiver; protocole et portée d’accès varient suivant l’agent utilisateur. |
 
-Les sources Samsung et Apple décrivent des contrats propres à leurs SDK/plateformes, pas une compatibilité universelle. Les versions, codecs, sous-titres, région, sécurité AirPlay et disponibilité des appareils varient. Aucun appareil réel n’a été testé dans cette phase.
+Aucun appareil réel n’a été testé. La matrice ne prétend pas à une compatibilité universelle.
 
-## Exigences avant un cast E2EE complet
+## Pré-requis d’une architecture E2EE de cast
 
-Avant d’activer un receiver de média tiers, il faut une décision d’architecture dédiée qui définit et teste les points suivants :
+Avant d’activer un receiver, une décision séparée doit définir et valider :
 
-1. **Appairage vérifiable** : l’utilisateur identifie le téléviseur et l’approuve explicitement; une session éphémère lie les deux appareils sans compte ou secret de service partagé.
-2. **Autorisation propre au receiver** : le téléviseur obtient une capacité à portée et durée minimales, révocable, par un chemin approuvé par Peergos. Le grant de la Custom App ne doit pas être copié ou réutilisé comme jeton réseau.
-3. **Transport contrôlé** : flux chiffré de bout en bout entre appareil source et receiver appairé, avec intégrité, authentification, expiration et absence de relay tiers non approuvé. Si la source déchiffre puis relaie en clair sur le LAN, cela constitue une nouvelle frontière de confiance et nécessite un consentement distinct; ce n’est pas un cast E2EE.
-4. **Contrôles synchronisés** : lecture, pause, arrêt, seek, changement de piste/sous-titres, reprise, progression et reprise locale après déconnexion sont spécifiés, avec erreurs et capacité du codec vérifiées côté receiver.
-5. **Cycle de vie et test** : retrait/révocation de l’appairage, gestion des receivers non compatibles et matrice de tests par OS/navigateur, modèle/version TV et région. Les tests de mocks ne démontrent pas le comportement d’appareils réels.
+1. **Appairage vérifiable** : l’utilisateur identifie et approuve le téléviseur; une session éphémère lie les appareils.
+2. **Autorisation étroite et révocable** : le receiver obtient un accès propre, limité au média choisi et à durée minimale, par un chemin approuvé par Peergos. Il ne reçoit pas le grant de la Custom App ni un jeton de service partagé.
+3. **Transport authentifié de bout en bout** : chiffrement et intégrité entre source et receiver appairé, expiration et révocation, sans relais tiers non approuvé. Si le navigateur expose le média en clair sur le LAN, cela forme une nouvelle frontière de confiance et n’est pas un cast E2EE.
+4. **Contrôles synchronisés** : lecture, pause, arrêt, seek, sous-titres/pistes, reprise, progression, erreurs et fallback local définis, avec codecs testés côté receiver.
+5. **Cycle de vie et tests réels** : révocation de l’appairage, appareils non compatibles et matrice par navigateur, version, modèle et région. Des tests de mocks ne valident pas ces appareils.
 
-Tant qu’un receiver Peergos approuvé ou une conception d’appairage E2EE n’existe pas, Google Cast et Smart View restent bloqués. AirPlay peut uniquement être présenté comme un handoff explicite vers un appareil de confiance, sans promesse que toutes les routes/grants Peergos fonctionneront.
+Le chemin direct consistant à transmettre au téléviseur l’URL actuelle ou une URL dérivée du grant reste bloqué jusqu’à une approbation explicite de cette architecture et à l’établissement du modèle d’autorisation.
+
+## Vérification runtime
+
+Aucun test AirPlay/Safari/Apple TV, Google Cast/Android TV ou Smart View/Samsung TV n’a été effectué. La compatibilité de la route Peergos en lecture distante, Range, codecs, sous-titres, transport, progression et reprise n’est pas vérifiée. Aucune URL privée, aucun grant, secret ou média n’a été transmis à une plateforme de cast.
 
 ## Provenance
 
-Cette note compare les contrats/API officiels ci-dessus et le code local; aucun code fournisseur, bundle, licence ou dépendance tierce n’a été copié ou validé. Elle ne modifie ni le stockage, ni le backend, ni la CSP. Elle ne constitue pas un test runtime ou une garantie de sécurité d’AirPlay.
+Cette note compare les contrats/API officiels ci-dessus au code du Media Center. Aucun code fournisseur, bundle, licence ou dépendance tierce n’a été copié ou validé. Elle ne modifie ni stockage, ni backend, ni CSP et ne constitue pas un test runtime.
