@@ -8,6 +8,8 @@
   const MAX_CHAPTER_TITLE_LENGTH = 200;
   const $ = (selector) => document.querySelector(selector);
   const state = { grants: [], tracks: [], current: null, saved: { items: {} }, timer: null, ticker: null };
+  let pendingSaveBody = null;
+  let savePump = null;
 
   function status(message, kind = 'info') {
     const node = $('#status');
@@ -123,16 +125,33 @@
     }
   }
 
-  async function saveState() {
+  function saveState() {
     try {
-      await fetchChecked(`${API}/data/audiobooks-state.json`, {
-        method: 'PUT', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify(state.saved),
-      });
+      pendingSaveBody = JSON.stringify(state.saved);
     } catch (error) {
       status('La progression n’a pas pu être enregistrée dans les données privées de l’application.', 'error');
+      return Promise.resolve();
     }
+
+    if (savePump) return savePump;
+    savePump = (async () => {
+      while (pendingSaveBody !== null) {
+        const body = pendingSaveBody;
+        pendingSaveBody = null;
+        try {
+          await fetchChecked(`${API}/data/audiobooks-state.json`, {
+            method: 'PUT', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body,
+          });
+        } catch (error) {
+          status('La progression n’a pas pu être enregistrée dans les données privées de l’application.', 'error');
+        }
+      }
+      savePump = null;
+      if (pendingSaveBody !== null) return saveState();
+    })();
+    return savePump;
   }
 
   function sortTracks(tracks) {
