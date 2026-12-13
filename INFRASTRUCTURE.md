@@ -164,26 +164,42 @@ python3 -B tools/build_peergos_config.py
 python3 -B tools/run_peergos_podman.py --dry-run
 ```
 
-Lors d’une fenêtre de test, arrêter explicitement le processus de prévisualisation
-UI qui écoute sur `10.8.0.4:8888`; garder l’API preview sur `10.8.0.4:3333`.
-Le lanceur refuse une collision et ne stoppe ni ne redémarre automatiquement
-aucun listener. Une fois le test terminé, arrêter Peergos puis restaurer le
-serveur de prévisualisation UI sur `10.8.0.4:8888`. Le démarrage de l’instance
-de test, nommée `guuu-peergos-test`, se fait avec :
+Pendant la fenêtre d’essai, les deux publications HTTP doivent pointer vers le
+même listener Peergos `:8000` dans le conteneur : `10.8.0.4:8888` pour l’UI
+(`PEERGOS_WEB_PUBLISHED_HOST/PORT`) et `10.8.0.4:3333` comme accès direct
+optionnel à l’API (`PEERGOS_API_PUBLISHED_HOST/PORT`). Ces valeurs sont les
+défauts sûrs de `.env.example`; la publication `:3333` n’est pas le serveur
+API Preview. Ne pas démarrer `preview_api` pendant cet essai.
+
+Avant le cutover, identifier précisément les processus qui possèdent les ports
+`8888` et `3333`, puis arrêter proprement uniquement les serveurs Preview
+confirmés. Le runner vérifie les conflits et refuse de démarrer si un port est
+occupé; il ne termine, ne redémarre ni ne restaure aucun listener. Ne pas lancer
+Caddy : ce runner ne configure pas Caddy, TLS ou DNS. Démarrer l’instance de
+test nommée `guuu-peergos-test` avec :
 
 ```sh
 python3 -B tools/run_peergos_podman.py
 ```
 
-L’arrêt gracieux est `podman stop --time 10 guuu-peergos-test`. L’HTTP Peergos
-est lié temporairement à `10.8.0.4:8888`, ce qui expose l’interface via le
-chemin VPN configuré pour `guuu.fr`; les ports P2P restent liés à
-`PUBLIC_BIND_HOST:PEERGOS_P2P_PUBLISHED_PORT` en TCP et UDP (défaut
-`0.0.0.0:4001`). Le runner ne configure pas Caddy, TLS ou DNS. `api.guuu.fr`
-reste l’API preview sur `10.8.0.4:3333`; le test de la queue réelle nécessite
-que l’application installée dans Peergos utilise son API same-origin réelle,
-sans passer par le mock preview. Ne pas effacer les objets S3 partiels en cas
-d’arrêt.
+Les Custom Apps conservent leur API réelle same-origin à
+`/peergos-api/v0/` sur l’origine `guuu.fr`, assurée par le contexte Peergos et
+son Service Worker; ne pas les reconfigurer vers `api.guuu.fr`. Le second
+mapping ne fait que publier le même port Peergos `:8000` sur un autre port
+hôte. Il ne garantit pas que Peergos accepte le `Host` `api.guuu.fr`, ni que le
+DNS/VPN ou un proxy en amont route ce domaine à `10.8.0.4:3333`. Vérifier cet
+alias séparément avec des requêtes `GET`/`HEAD` non authentifiées vers une route
+publique, sans ouvrir de grant ni appeler de route de fichier; ne pas en
+déduire que les Custom Apps peuvent s’en servir.
+
+Les ports P2P restent liés à `PUBLIC_BIND_HOST:PEERGOS_P2P_PUBLISHED_PORT` en
+TCP et UDP (défaut `0.0.0.0:4001`). Après un démarrage et des validations de
+bases réussis, Peergos peut rester actif pour l’utilisateur sous ses plafonds
+cgroup. Si l’essai doit être arrêté ou bloqué après démarrage, arrêter
+gracieusement uniquement le conteneur lancé avec
+`podman stop --time 10 guuu-peergos-test`. Ne supprimer ni le volume Peergos,
+ni les objets S3, y compris les objets éventuellement partiels; le runner ne
+restaure pas les serveurs Preview automatiquement.
 
 Le support de `memswap_limit` par Docker Compose décrit ci-dessus ne garantit
 pas le même comportement avec `podman-compose` 1.6.0 : cette version ignore ce
