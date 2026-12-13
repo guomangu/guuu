@@ -367,12 +367,15 @@
       }
     }
 
-    function checkpoint(reason) {
+    function checkpoint(reason, item) {
       try {
         // This is deliberately synchronous: callers can persist the attempt
         // before the corresponding PUT/PATCH starts. A failed checkpoint is
         // reported to the UI, but does not stop work already selected by the
         // user in this tab.
+        if (item) {
+          return onCheckpoint(reason, getSessionItemManifest(item), { itemOnly: true }) !== false;
+        }
         return onCheckpoint(reason, getSessionManifest()) !== false;
       } catch (error) {
         return false;
@@ -462,30 +465,44 @@
       return result;
     }
 
-    function getSessionManifest(destinationFingerprint) {
-      const fingerprint = destinationFingerprint === undefined
-        ? activeDestinationFingerprint
-        : destinationFingerprint;
+    function serializeSessionItem(item) {
       const persistedStatuses = new Set(["queued", "paused", "needs-review", "done", "duplicate", "rejected"]);
+      const status = persistedStatuses.has(item.status) ? item.status : "needs-review";
+      return {
+        relativePath: item.relativePath,
+        size: item.size,
+        lastModified: Number.isSafeInteger(item.lastModified) && item.lastModified >= 0 ? item.lastModified : null,
+        mimeType: item.mimeType,
+        status,
+        offset: item.offset,
+        lastAttempt: item.lastAttempt && !item.derivedResumeRange
+          ? { start: item.lastAttempt.start, end: item.lastAttempt.end }
+          : null,
+      };
+    }
+
+    function sessionManifest(fingerprint, items) {
       return {
         version: 1,
         updatedAt: Date.now(),
         destinationFingerprint: typeof fingerprint === "string" && fingerprint ? fingerprint : null,
-        items: entries.map((item) => {
-          const status = persistedStatuses.has(item.status) ? item.status : "needs-review";
-          return {
-            relativePath: item.relativePath,
-            size: item.size,
-            lastModified: Number.isSafeInteger(item.lastModified) && item.lastModified >= 0 ? item.lastModified : null,
-            mimeType: item.mimeType,
-            status,
-            offset: item.offset,
-            lastAttempt: item.lastAttempt && !item.derivedResumeRange
-              ? { start: item.lastAttempt.start, end: item.lastAttempt.end }
-              : null,
-          };
-        }),
+        items,
       };
+    }
+
+    function getSessionItemManifest(itemOrId) {
+      const item = typeof itemOrId === "string"
+        ? entries.find((entry) => entry.id === itemOrId)
+        : entries.find((entry) => entry === itemOrId || (itemOrId && entry.id === itemOrId.id));
+      if (!item) return null;
+      return sessionManifest(activeDestinationFingerprint, [serializeSessionItem(item)]);
+    }
+
+    function getSessionManifest(destinationFingerprint) {
+      const fingerprint = destinationFingerprint === undefined
+        ? activeDestinationFingerprint
+        : destinationFingerprint;
+      return sessionManifest(fingerprint, entries.map(serializeSessionItem));
     }
 
     function restoreSessionManifest(manifest) {
@@ -976,7 +993,7 @@
         let response;
         try {
           const url = client.uploadFileUrl(grant, item.relativePath);
-          checkpoint("upload-attempt");
+          checkpoint("upload-attempt", item);
           emitProgress();
           response = await fetchImpl(url, { method, headers, body: chunk });
         } catch (error) {
@@ -1334,6 +1351,7 @@
       getItems,
       getState,
       getSessionManifest,
+      getSessionItemManifest,
       restoreSessionManifest,
       attachReselectedFiles,
       confirmDestinationFingerprint,
