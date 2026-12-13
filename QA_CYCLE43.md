@@ -114,5 +114,5 @@ Les suites de tous les autres modules Phase 5 n'ont pas été découvertes ni
 exécutées dans ce cycle; le critère ciblé d'ingestion et de validation du
 schéma a été couvert. La revue formelle utilise uniquement des documents JSON
 synthétiques; elle ne valide ni une bibliothèque média réelle, ni un service,
-ni un bucket. L'état de ce rapport et de Cycle 43 reste `IN_PROGRESS` jusqu'au
-checkpoint explicite de l'orchestrateur.
+ni un bucket. Le checkpoint Cycle 43 est `DONE`, enregistré dans
+`ROADMAP.md` au commit `c24aebd`.
