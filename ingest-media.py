@@ -1218,6 +1218,8 @@ def probe_media(source: Path, ffprobe: str, *, timeout: int = PROCESS_TIMEOUT,
 MAX_AUDIOBOOK_CHAPTERS = 100
 MAX_AUDIOBOOK_CHAPTER_TITLE_CHARS = 200
 MAX_MUSIC_TRACKS = 1000
+MAX_SUBTITLE_TRACKS = 32
+SUBTITLE_LANG_PATTERN = re.compile(r"^[a-z]{2,3}(?:[-_][A-Z]{2})?$")
 
 
 def probe_m4b_chapters(source: Path, ffprobe: str, *, limits: dict[str, int]) -> tuple[list[dict[str, Any]], int]:
@@ -1439,17 +1441,36 @@ def clip_command(args: argparse.Namespace, *, limits: dict[str, int] | None = No
     print(f"Created {destination}")
 
 
+def _subtitle_candidates(streams: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [s for s in streams if s.get("codec_type") == "subtitle"
+            and str(s.get("codec_name", "")).lower() in {"subrip", "srt"}]
+
+
+def _canonical_subtitle_language(value: Any) -> tuple[str, str]:
+    label = safe_name(str(value or "und"), fallback="und", limit=100)
+    if label.casefold() == "english":
+        return "eng", "English"
+    match = re.fullmatch(r"([A-Za-z]{2,3})(?:[-_]([A-Za-z]{2}))?", label)
+    if match:
+        language, region = match.groups()
+        code = language.lower() + (f"-{region.upper()}" if region else "")
+        return code, code
+    return "und", label
+
+
 def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, Any]], ffmpeg: str,
                       language: str, *, filename_prefix: str = "",
                       limits: dict[str, int] | None = None) -> list[dict[str, str]]:
+    candidates = _subtitle_candidates(streams)
+    if len(candidates) > MAX_SUBTITLE_TRACKS:
+        raise IngestError(f"At most {MAX_SUBTITLE_TRACKS} SRT subtitle tracks can be extracted.")
     if limits is None:
         limits = load_media_limits()
     outputs = []
-    candidates = [s for s in streams if s.get("codec_type") == "subtitle" and str(s.get("codec_name", "")).lower() in {"subrip", "srt"}]
     created: list[Path] = []
     try:
         for index, stream in enumerate(candidates):
-            lang = safe_name(str(stream.get("tags", {}).get("language") or language or "und"), fallback="und", limit=12).lower()
+            lang, label = _canonical_subtitle_language(stream.get("tags", {}).get("language") or language or "und")
             filename = f"{filename_prefix}sub_{lang}.vtt" if index == 0 else f"{filename_prefix}sub_{lang}_{index + 1}.vtt"
             destination = output_dir / filename
             temporary = _temp_path(destination)
@@ -1465,7 +1486,7 @@ def extract_subtitles(source: Path, output_dir: Path, streams: list[dict[str, An
                     raise IngestError("ffmpeg reached MEDIA_MAX_OUTPUT_BYTES while extracting subtitles.")
                 finalize_no_clobber(temporary, destination)
                 created.append(destination)
-                outputs.append({"lang": lang, "label": lang, "file": filename})
+                outputs.append({"lang": lang, "label": label, "file": filename})
             finally:
                 temporary.unlink(missing_ok=True)
     except Exception:
@@ -1533,10 +1554,12 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
         raise IngestError("Metadata rating must be between 0 and 10.")
     integer_bounds = {
         "durationMinutes": (0, None),
+        "seasonNumber": (0, 999),
+        "episodeNumber": (0, 9999),
         "trackNumber": (1, 9999),
         "discNumber": (1, 999),
-        "volumeNumber": (1, None),
-        "pageCount": (1, None),
+        "volumeNumber": (1, 9999),
+        "pageCount": (1, 100000),
     }
     for field, (minimum, maximum) in integer_bounds.items():
         if field not in normalized:
@@ -1552,6 +1575,8 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
     for field in ("title", "originalTitle", "overview", "seriesTitle", "artist", "album", "author", "narrator", "language", "isbn"):
         if field in normalized and not isinstance(normalized[field], str):
             raise IngestError(f"Metadata {field} must be a string.")
+    if "overview" in normalized and len(normalized["overview"]) > 20000:
+        raise IngestError("Metadata overview must be at most 20000 characters.")
     for field in ("genres", "cast"):
         if field in normalized and (not isinstance(normalized[field], list) or not all(isinstance(item, str) for item in normalized[field])):
             raise IngestError(f"Metadata {field} must be a list of strings.")
@@ -1569,9 +1594,15 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
         subtitles = normalized["subtitles"]
         if not isinstance(subtitles, list):
             raise IngestError("Metadata subtitles must be a list.")
+        if len(subtitles) > MAX_SUBTITLE_TRACKS:
+            raise IngestError(f"Metadata subtitles must contain at most {MAX_SUBTITLE_TRACKS} entries.")
         for item in subtitles:
             if not isinstance(item, dict) or set(item) != {"file", "lang", "label"} or not all(isinstance(item[key], str) and item[key] for key in item):
                 raise IngestError("Each subtitle must provide file, lang, and label strings.")
+            if not SUBTITLE_LANG_PATTERN.fullmatch(item["lang"]):
+                raise IngestError("Subtitle lang must be a lowercase two- or three-letter code with an optional uppercase region.")
+            if len(item["label"]) > 100:
+                raise IngestError("Subtitle label must be at most 100 characters.")
             path = PurePosixPath(item["file"])
             if "\\" in item["file"] or path.is_absolute() or ".." in path.parts:
                 raise IngestError("Subtitle file path must be relative and safe.")
@@ -1614,6 +1645,8 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
                 raise IngestError("Metadata source retrievedAt must be an ISO 8601 timestamp.") from None
     if "credits" in normalized and (not isinstance(normalized["credits"], dict) or set(normalized["credits"]) - {"text", "url"} or not isinstance(normalized["credits"].get("text"), str)):
         raise IngestError("Metadata credits must be an object with text and optional URL.")
+    if "credits" in normalized and len(normalized["credits"]["text"]) > 500:
+        raise IngestError("Metadata credits text must be at most 500 characters.")
     if "credits" in normalized and "url" in normalized["credits"] and (not isinstance(normalized["credits"]["url"], str) or not normalized["credits"]["url"].startswith("https://")):
         raise IngestError("Metadata credits URL must use HTTPS.")
     return normalized
@@ -1631,12 +1664,19 @@ def write_json(destination: Path, value: dict[str, Any], *, replace_existing: bo
 
 
 def video_command(args: argparse.Namespace) -> None:
+    kind = args.kind
+    if kind == "tv":
+        if args.season is None or args.episode is None:
+            raise IngestError("TV conversion requires both --season and --episode.")
+        if isinstance(args.season, bool) or not isinstance(args.season, int) or not 0 <= args.season <= 999:
+            raise IngestError("Season must be an integer from 0 through 999.")
+        if isinstance(args.episode, bool) or not isinstance(args.episode, int) or not 1 <= args.episode <= 9999:
+            raise IngestError("Episode must be an integer from 1 through 9999.")
     source = Path(args.input).expanduser().resolve()
     if not source.is_file():
         raise IngestError("Input must be an existing regular file.")
     limits = load_media_limits()
     check_input_size(source, limits["MEDIA_MAX_INPUT_BYTES"])
-    kind = args.kind
     raw_air_date = getattr(args, "air_date", None)
     air_date = normalized_iso_date(raw_air_date) if raw_air_date else None
     if raw_air_date and (kind != "tv" or air_date is None):
@@ -1648,15 +1688,11 @@ def video_command(args: argparse.Namespace) -> None:
     media_folder = f"Films" if kind == "movie" else "Series"
     safe_title = safe_name(title)
     display_name = f"{safe_title} ({year})" if year else safe_title
-    if kind == "tv" and (args.season is None or args.episode is None):
-        raise IngestError("TV conversion requires both --season and --episode.")
     output_parts = [media_folder, display_name]
     library_root = ensure_destination(Path(args.output_dir), output_parts, ".marker").parent
     video_stem = display_name
     output_folder_parts = output_parts.copy()
     if kind == "tv":
-        if args.season < 0 or args.episode < 1:
-            raise IngestError("Season must be zero or greater and episode must be one or greater.")
         episode_title = safe_name(args.episode_title or f"Episode {args.episode}")
         video_stem = f"S{args.season:02d}E{args.episode:02d} - {episode_title}"
         output_folder_parts.extend([f"Saison {args.season:02d}", video_stem])
@@ -1669,6 +1705,8 @@ def video_command(args: argparse.Namespace) -> None:
                           memory_limit_bytes=limits["MEDIA_FFMPEG_MEMORY_LIMIT_BYTES"],
                           cpu_quota_percent=limits["MEDIA_FFMPEG_CPU_QUOTA_PERCENT"],
                           host_min_available_bytes=limits["MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES"])["streams"]
+    if len(_subtitle_candidates(streams)) > MAX_SUBTITLE_TRACKS:
+        raise IngestError(f"At most {MAX_SUBTITLE_TRACKS} SRT subtitle tracks can be extracted.")
     metadata: dict[str, Any] = {"schemaVersion": 1, "type": "movie" if kind == "movie" else "series",
                                 "title": title, "originalTitle": title, "year": year, "overview": "", "genres": [],
                                 "rating": None, "durationMinutes": None, "cast": [], "source": {"provider": "manual"}}
@@ -1682,9 +1720,9 @@ def video_command(args: argparse.Namespace) -> None:
     # Fail before media work when any predictable output already exists.
     series_metadata_path = library_root / "metadata.json" if kind == "tv" else None
     subtitle_paths = []
-    subtitle_streams = [s for s in streams if s.get("codec_type") == "subtitle" and str(s.get("codec_name", "")).lower() in {"subrip", "srt"}]
+    subtitle_streams = _subtitle_candidates(streams)
     for index, stream in enumerate(subtitle_streams):
-        lang = safe_name(str(stream.get("tags", {}).get("language") or args.subtitle_language or "und"), fallback="und", limit=12).lower()
+        lang, _label = _canonical_subtitle_language(stream.get("tags", {}).get("language") or args.subtitle_language or "und")
         prefix = f"{video_stem}." if kind == "tv" else ""
         subtitle_paths.append(destination.parent / (f"{prefix}sub_{lang}.vtt" if index == 0 else f"{prefix}sub_{lang}_{index + 1}.vtt"))
     expected_outputs = [destination, output_metadata_path, *subtitle_paths]
