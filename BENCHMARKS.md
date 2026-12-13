@@ -1108,9 +1108,16 @@ Phase 5 ne sont pas déclarées validées par cette commande.
 
 ### Validation
 
-À compléter après intégration : tests de propagation et nettoyage du runner,
-exécution depuis un checkout Git propre avec installation dans un venv
-temporaire, `py_compile`, parsing JSON et `git diff --check`. La commande
-canonique et les résultats confirmés seront consignés dans
-[`QA_PHASE5.md`](QA_PHASE5.md). Le checkpoint Cycle46 reste `IN_PROGRESS` en
-attente de l’orchestrateur principal.
+Sur `main` au commit `24da7be`, le test des régressions du runner passe **7/7**.
+L'exécution du point d'entrée par chemin absolu depuis un répertoire externe,
+sur une archive Git propre de ce commit, a installé le lock et passé les
+**76/76** tests d'ingestion avec un code retour 0. L'installation a utilisé le
+cache pip; aucun accès réseau n'a été exercé. Elle a installé cinq
+distributions : `attrs==26.1.0`, `jsonschema==4.26.0`,
+`jsonschema-specifications==2025.9.1`, `referencing==0.37.0` et
+`rpds-py==2026.9.1`. Les tests confirment la propagation des codes de retour
+et le nettoyage du venv temporaire après succès et échec. Aucun dossier
+`guuu-phase5-ingestion-*` n'est resté après l'exécution propre. Le `py_compile`
+des quatre fichiers Python et `git diff --check 07e6aab..HEAD` passent. Les
+commandes exactes figurent dans [`QA_PHASE5.md`](QA_PHASE5.md). Le checkpoint
+Cycle46 reste `IN_PROGRESS` en attente de l’orchestrateur principal.
