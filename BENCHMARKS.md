@@ -1028,3 +1028,44 @@ code/schema/tests passent; `git diff --check` a aussi réussi après intégratio
 des rapports. Les commandes exactes et limites figurent dans
 [QA_CYCLE44.md](QA_CYCLE44.md). Le checkpoint du cycle est `DONE` dans
 `ROADMAP.md` au commit `1e54eb1`.
+
+## Cycle 45 — Isolation des tests concurrents de `run_program`
+
+### Audit et choix
+
+Le run parallèle du Cycle 44 a révélé une contamination entre tests : des
+invocations indépendantes empruntent le même verrou interprocessus global
+`/tmp/guuu-ffmpeg-<uid>.lock`. L'une d'elles peut obtenir `BlockingIOError`
+avant le lancement de `systemd-run`; le rerun séquentiel du module ingestion
+est ensuite passé 74/74. Le verrou de production protège les exécutions
+réellement concurrentes et reste inchangé dans ce jalon. Le défaut visé est
+l'isolement du harnais de test et l'appel involontaire à une frontière système
+depuis un test unitaire.
+
+L'approche retenue est d'injecter/remplacer les frontières processus et scope
+dans les tests synthétiques, et de diriger les tests qui couvrent réellement
+`flock` vers des répertoires temporaires privés. Une régression multiprocessus
+doit distinguer les deux comportements : même répertoire privé, contention
+attendue; répertoires privés distincts, acquisitions simultanées sans
+contamination. Les répertoires temporaires sont créés par
+`tempfile.TemporaryDirectory`; les frontières remplaçables sont isolées avec
+`unittest.mock`. Ces API de la bibliothèque standard n'ajoutent aucune
+dépendance ou charge à l'exécution produit.
+
+| Source de comparaison | Licence / maintenance | Décision |
+|---|---|---|
+| [Documentation Python — `unittest.mock`](https://docs.python.org/3/library/unittest.mock.html) | Bibliothèque standard Python; documentation officielle, aucun paquet supplémentaire. | Remplacer les frontières `Popen`, commande systemd et gestion du scope dans les tests qui ne cherchent pas à vérifier un lancement système réel. |
+| [Documentation Python — `tempfile.TemporaryDirectory`](https://docs.python.org/3/library/tempfile.html#tempfile.TemporaryDirectory) | Bibliothèque standard Python; création/nettoyage du dossier temporaire géré par contexte. | Donner à chaque scénario de verrou un chemin privé, tout en conservant séparément un test déterministe de contention `flock`. |
+
+Le score du jalon est **I=7, A=9, E=2, S=(I×A)/E=31,5**. Il traite une
+source d'échec intermittent qui bloque la suite parallèle et protège les
+tests de toute action système accidentelle, sans modifier le garde de
+ressources ou le verrou global de production.
+
+### Validation
+
+À compléter après intégration : les tests ciblés d'isolation, le module
+`tests.phase5.test_ingest_media` en exécution isolée, `py_compile`, `pip check`
+et `git diff --check` sur `main`. Les nombres de tests, commandes exactes et
+résultats seront reportés dans [QA_CYCLE45.md](QA_CYCLE45.md) après
+confirmation; aucun résultat n'est présumé à ce stade.
