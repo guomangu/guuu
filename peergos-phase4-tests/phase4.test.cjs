@@ -1238,7 +1238,7 @@ function podcasterElement(tagName = 'div') {
   };
 }
 
-function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60 } = {}) {
+function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60, onStateWrite = null } = {}) {
   const source = read('peergos-podcaster/assets/js/app.js');
   const ids = [...new Set([...source.matchAll(/\$\('#([^']+)'\)/g)].map((match) => match[1]))];
   const elements = new Map(ids.map((id) => [`#${id}`, podcasterElement(id === 'audio' ? 'audio' : 'div')]));
@@ -1263,7 +1263,12 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
   });
   const fetch = async (url, options = {}) => {
     fetchCalls.push({ url, options });
-    if (url.endsWith('/data/audiobooks-state.json')) return response(404);
+    if (url.endsWith('/data/audiobooks-state.json')) {
+      if (options.method === 'PUT' && typeof onStateWrite === 'function') {
+        return onStateWrite({ url, options, response });
+      }
+      return response(options.method === 'PUT' ? 200 : 404);
+    }
     if (url.endsWith('/grants/')) return response(200, [{ grantId: 'podcaster-test', stale: false }]);
     if (url.endsWith('/folder/podcaster-test/')) return response(200, { files, subFolders: [] });
     if (url.endsWith('/folder/podcaster-test/metadata.json') && metadata) {
@@ -1368,6 +1373,56 @@ test('Podcaster keeps legacy sidecars, filters invalid chapter times, and plays 
   assert.equal(noChapters.audio.playCalls, 1, 'absence of a sidecar does not interrupt audio playback');
   assert.equal(noChapters.elements.get('#chapters-section').hidden, true);
   assert.match(noChapters.audio.src, /Ordinary\.mp3$/);
+});
+
+test('Podcaster serializes progress writes and coalesces pending snapshots to the newest state', async () => {
+  const writes = [];
+  let activeWrites = 0;
+  let maximumActiveWrites = 0;
+  let persistedState = null;
+  const app = podcasterHarness({
+    files: ['Book.m4b'],
+    onStateWrite: ({ options, response }) => new Promise((resolve) => {
+      const body = JSON.parse(options.body);
+      activeWrites += 1;
+      maximumActiveWrites = Math.max(maximumActiveWrites, activeWrites);
+      writes.push({
+        body,
+        complete(status = 200) {
+          activeWrites -= 1;
+          if (status >= 200 && status < 300) persistedState = body;
+          resolve(response(status));
+        },
+      });
+    }),
+  });
+  await app.initialize();
+  await app.playTrack();
+
+  app.audio.currentTime = 11;
+  const firstSave = app.audio.dispatch('pause');
+  app.audio.currentTime = 22;
+  const secondSave = app.audio.dispatch('pause');
+  app.audio.currentTime = 33;
+  const thirdSave = app.audio.dispatch('pause');
+
+  assert.equal(writes.length, 1, 'only the first PUT starts while it is unresolved');
+  assert.equal(writes[0].body.items['podcaster-test:Book.m4b'].positionSeconds, 11);
+  assert.equal(activeWrites, 1);
+
+  writes[0].complete();
+  for (let turn = 0; turn < 10 && writes.length < 2; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(writes.length, 2, 'pending updates are coalesced into one follow-up PUT');
+  assert.equal(writes[1].body.items['podcaster-test:Book.m4b'].positionSeconds, 33);
+  assert.equal(activeWrites, 1);
+
+  writes[1].complete();
+  await Promise.all([firstSave, secondSave, thirdSave]);
+  assert.equal(activeWrites, 0);
+  assert.equal(maximumActiveWrites, 1, 'PUTs must never overlap');
+  assert.equal(persistedState.items['podcaster-test:Book.m4b'].positionSeconds, 33);
 });
 
 test('Wiki renders Markdown as text nodes and uses only documented file/grant/save APIs', () => {
