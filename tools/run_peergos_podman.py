@@ -826,7 +826,7 @@ def start_resource_controller(
     sleeper: Callable[[float], None] = time.sleep,
     readiness_timeout_seconds: int = 45,
 ) -> str:
-    """Start an ID-bound controller under systemd and wait for its first update."""
+    """Start an ID-bound controller and wait for initial hard-limit readiness."""
     unit, ready_file, _runtime = _controller_runtime_paths(container_id)
     _remove_own_ready_file(ready_file)
     controller_path = PROJECT_ROOT / "tools" / "peergos_resource_controller.py"
@@ -874,7 +874,7 @@ def start_resource_controller(
         sleeper(1)
     stop_resource_controller_unit(unit, command_runner)
     _remove_own_ready_file(ready_file)
-    raise RunnerError("The adaptive resource controller did not verify its first update; Peergos will be stopped.")
+    raise RunnerError("The adaptive controller did not verify initial effective hard limits; Peergos will be stopped.")
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

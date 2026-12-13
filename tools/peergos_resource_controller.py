@@ -406,6 +406,26 @@ def run_controller(
     except ResourceBudgetError:
         _safe_stop_own_container(container_id, command_runner)
         raise
+    # Readiness means the controller process is supervised, the container is
+    # running, and its initial hard/soft cgroup controls match the runner's
+    # startup budget. Adaptive sampling begins only after this marker, so a
+    # long configured update interval does not delay safe startup.
+    try:
+        if not _container_running(container_id, command_runner):
+            return 0
+        initial = read_cgroup_sample(
+            container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus,
+            command_runner=command_runner,
+        )
+        if (
+            initial.memory_high_bytes != memory_hard_limit_bytes
+            or abs(initial.cpu_limit_cpus - cpu_hard_limit_cpus) > 0.001
+        ):
+            raise ResourceBudgetError("Initial Peergos cgroup controls do not match the hard startup budget.")
+        _write_ready_file(ready_file)
+    except ResourceBudgetError:
+        _safe_stop_own_container(container_id, command_runner)
+        raise
     iteration = 0
     previous_flags: tuple[bool, bool, bool] | None = None
     while max_iterations is None or iteration < max_iterations:
@@ -453,8 +473,6 @@ def run_controller(
             if flags[2]:
                 print("Peergos memory.high is below current usage; cgroup reclaim may slow requests.", file=sys.stderr)
             previous_flags = flags
-        if not ready_file.exists():
-            _write_ready_file(ready_file)
         iteration += 1
     return 0
 
