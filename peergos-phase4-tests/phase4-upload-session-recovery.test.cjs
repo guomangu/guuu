@@ -118,6 +118,33 @@ function checkpointedManifest(queue) {
   return queue.getSessionManifest(fingerprintA);
 }
 
+function makeOffsetZeroAttemptManifest(relativePath = 'Films/first-put.mkv') {
+  return {
+    version: 1,
+    updatedAt: 1_800_000_000_000,
+    destinationFingerprint: fingerprintA,
+    items: [{
+      relativePath,
+      size: 2,
+      lastModified: 1_800_000_000_000,
+      mimeType: 'video/x-matroska',
+      status: 'needs-review',
+      offset: 0,
+      lastAttempt: { start: 0, end: 2 },
+    }],
+  };
+}
+
+function restoreOffsetZeroAttemptQueue(overrides = {}) {
+  const created = createQueue(overrides);
+  const source = makeFile('Films/first-put.mkv', [41, 42]);
+  restore(created.queue, makeOffsetZeroAttemptManifest());
+  assert.equal(created.queue.confirmDestinationFingerprint(fingerprintA), true);
+  const attached = created.queue.attachReselectedFiles([source]);
+  assert.equal(attached.matched, 1);
+  return { ...created, source, item: created.queue.getItems()[0] };
+}
+
 function restore(queue, manifest) {
   const result = queue.restoreSessionManifest(manifest);
   assert.equal(result?.ok, true, JSON.stringify(result));
@@ -272,6 +299,337 @@ test('partial queue state without a destination fingerprint is rejected atomical
   const result = queue.restoreSessionManifest(manifest);
   assert.equal(result.ok, false);
   assert.equal(queue.getItems().length, 0, 'invalid/unsafe state is not partially restored');
+});
+
+test('an uncertain first PUT stays review-only until verification proves it safe', async (t) => {
+  const scenarios = [
+    {
+      name: 'missing remote target permits PUT after probe and listing',
+      probe: { state: 'missing', remoteSize: 0 },
+      targetExists: false,
+      expectedStatus: 'done',
+      expectedEvents: ['range-probe', 'list:', 'list:Films', 'PUT'],
+      expectedPuts: 1,
+    },
+    {
+      name: 'unwritten first block permits PUT only when listing is absent',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      targetExists: false,
+      expectedStatus: 'done',
+      expectedEvents: ['range-probe', 'list:', 'list:Films', 'PUT'],
+      expectedPuts: 1,
+    },
+    {
+      name: 'existing target blocks PUT after an unwritten Range result',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      targetExists: true,
+      expectedStatus: 'duplicate',
+      expectedEvents: ['range-probe', 'list:', 'list:Films'],
+      expectedPuts: 0,
+    },
+    {
+      name: 'committed first block is recognized without another PUT',
+      probe: { state: 'committed', offset: 2, remoteSize: 2 },
+      targetExists: false,
+      expectedStatus: 'done',
+      expectedEvents: ['range-probe'],
+      expectedPuts: 0,
+    },
+    {
+      name: 'ambiguous Range result blocks PUT',
+      probe: { state: 'unknown', message: 'ambiguous remote state' },
+      targetExists: false,
+      expectedStatus: 'needs-review',
+      expectedEvents: ['range-probe'],
+      expectedPuts: 0,
+    },
+    {
+      name: 'a different committed Range blocks PUT',
+      probe: { state: 'committed', offset: 1, remoteSize: 1 },
+      targetExists: false,
+      expectedStatus: 'needs-review',
+      expectedEvents: ['range-probe'],
+      expectedPuts: 0,
+    },
+    {
+      name: 'a failed fresh listing after an unwritten Range blocks PUT',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      targetExists: false,
+      listingFails: true,
+      expectedStatus: 'failed',
+      expectedEvents: ['range-probe', 'list:', 'list:Films'],
+      expectedPuts: 0,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async () => {
+      const events = [];
+      let retryStarted = false;
+      const { queue } = createQueue({
+        checkRemote: null,
+        client: {
+          uploadFileUrl(grant, relativePath) {
+            return `/mock/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
+          },
+          async listUploadFolder(_grant, relativePath) {
+            events.push(`list:${relativePath}`);
+            if (!retryStarted) {
+              if (relativePath === '') return { files: [], subFolders: ['Films'] };
+              if (relativePath === 'Films') return { files: [], subFolders: [] };
+              throw new Error(`unexpected prime listing path: ${relativePath}`);
+            }
+            if (relativePath === '') return { files: [], subFolders: ['Films'] };
+            if (relativePath !== 'Films') throw new Error(`unexpected recovery listing path: ${relativePath}`);
+            if (scenario.listingFails) throw new Error('synthetic listing failure');
+            return {
+              files: scenario.targetExists ? ['first-put.mkv'] : [],
+              subFolders: [],
+            };
+          },
+        },
+        rangeProbe: async (_grant, observedItem, attempt) => {
+          events.push('range-probe');
+          assert.equal(observedItem.relativePath, 'Films/first-put.mkv');
+          assert.deepEqual(JSON.parse(JSON.stringify(attempt)), { start: 0, end: 2 });
+          return scenario.probe;
+        },
+        fetchImpl: async (_url, request = {}) => {
+          const method = request.method ?? 'GET';
+          events.push(method);
+          return response(method === 'PATCH' ? 204 : 201);
+        },
+      });
+
+      // Seed the folder listing cache in this session. Recovery must invalidate it
+      // and read Peergos again before it decides that a first PUT is safe.
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      queue.enqueue([makeFile('Films/cache-primer.mkv', [1, 2])]);
+      await queue.start(grantA);
+      assert.deepEqual(events, ['list:', 'list:Films', 'PUT']);
+      assert.equal(queue.remove(queue.getItems()[0].id), true);
+      events.length = 0;
+
+      restore(queue, makeOffsetZeroAttemptManifest());
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      const source = makeFile('Films/first-put.mkv', [41, 42]);
+      const attached = queue.attachReselectedFiles([source]);
+      assert.equal(attached.matched, 1);
+      const item = queue.getItems()[0];
+      retryStarted = true;
+
+      assert.equal(item.status, 'needs-review', 'reselection must preserve uncertainty from the first PUT');
+      assert.deepEqual(events, []);
+      await queue.start(grantA);
+      assert.deepEqual(events, [], 'ordinary Start must not retry an uncertain first PUT');
+      assert.equal(queue.getItems()[0].status, 'needs-review');
+
+      await queue.retry(item.id, grantA);
+      assert.deepEqual(events, scenario.expectedEvents, 'Range probe, fresh folder listing, and any PUT happen in order');
+      assert.equal(events.filter((method) => method === 'PUT').length, scenario.expectedPuts);
+      assert.equal(events.filter((method) => method === 'PATCH').length, 0);
+      assert.equal(queue.getItems()[0].status, scenario.expectedStatus);
+      assert.deepEqual(Array.from(source.bytes), [41, 42], 'verification and retry leave source bytes intact');
+    });
+  }
+});
+
+test('a duplicate terminal row does not require verification or block later queue items', async () => {
+  const firstSource = makeFile('Films/uncertain.mkv', [41, 42]);
+  const nextSource = makeFile('Films/next.mkv', [51, 52]);
+  const manifest = makeOffsetZeroAttemptManifest(firstSource.webkitRelativePath.slice('Selected folder/'.length));
+  manifest.items.push({
+    relativePath: 'Films/next.mkv',
+    size: nextSource.size,
+    lastModified: nextSource.lastModified,
+    mimeType: nextSource.type,
+    status: 'queued',
+    offset: 0,
+    lastAttempt: null,
+  });
+  const events = [];
+  const putUrls = [];
+  const { queue } = createQueue({
+    checkRemote: null,
+    client: {
+      uploadFileUrl(grant, relativePath) {
+        return `/mock/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
+      },
+      async listUploadFolder(_grant, relativePath) {
+        events.push(`list:${relativePath}`);
+        if (relativePath === '') return { files: [], subFolders: ['Films'] };
+        assert.equal(relativePath, 'Films');
+        return { files: ['uncertain.mkv'], subFolders: [] };
+      },
+    },
+    rangeProbe: async (_grant, observedItem, attempt) => {
+      events.push('range-probe');
+      assert.equal(observedItem.relativePath, 'Films/uncertain.mkv');
+      assert.deepEqual(JSON.parse(JSON.stringify(attempt)), { start: 0, end: 2 });
+      return { state: 'unwritten', remoteSize: 0 };
+    },
+    fetchImpl: async (url, request = {}) => {
+      events.push(request.method ?? 'GET');
+      if (request.method === 'PUT') putUrls.push(url);
+      return response(request.method === 'PATCH' ? 204 : 201);
+    },
+  });
+
+  restore(queue, manifest);
+  assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+  assert.equal(queue.attachReselectedFiles([firstSource, nextSource]).matched, 2);
+  const [uncertain] = queue.getItems();
+  await queue.retry(uncertain.id, grantA);
+  assert.equal(queue.getItems()[0].status, 'duplicate');
+  assert.equal(queue.getItems()[0].requiresRemoteVerification, false, 'terminal duplicates do not need a range probe');
+  assert.deepEqual(events, ['range-probe', 'list:', 'list:Films']);
+  assert.deepEqual(putUrls, [], 'an existing remote target is never replaced');
+
+  events.length = 0;
+  await queue.start(grantA);
+  assert.deepEqual(events, ['PUT'], 'the remaining queued source is still processed');
+  assert.deepEqual(putUrls, [`/mock/folder/${encodeURIComponent(grantA.grantId)}/Films/next.mkv`]);
+  assert.equal(queue.getItems()[0].requiresRemoteVerification, false);
+  assert.equal(queue.getItems()[1].status, 'done');
+  assert.deepEqual(Array.from(firstSource.bytes), [41, 42]);
+  assert.deepEqual(Array.from(nextSource.bytes), [51, 52]);
+});
+
+test('nested first-PUT recovery resolves fresh ancestors and blocks ambiguous paths', async (t) => {
+  const scenarios = [
+    {
+      name: 'missing intermediate subfolder allows nested creation after a missing probe',
+      relativePath: 'Films/Series/NewSeason/first-put.mkv',
+      probe: { state: 'missing', remoteSize: 0 },
+      listings: {
+        'Films/Series/NewSeason': { errorStatus: 404 },
+        'Films/Series': { files: [], subFolders: [] },
+      },
+      expectPut: true,
+    },
+    {
+      name: 'missing intermediate subfolder allows nested creation after an unwritten probe',
+      relativePath: 'Films/Series/NewSeason/first-put.mkv',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      listings: {
+        'Films/Series/NewSeason': { errorStatus: 404 },
+        'Films/Series': { files: [], subFolders: [] },
+      },
+      expectPut: true,
+    },
+    {
+      name: 'a path segment listed as a file blocks nested creation',
+      relativePath: 'Films/Series/NewSeason/first-put.mkv',
+      probe: { state: 'missing', remoteSize: 0 },
+      listings: {
+        'Films/Series/NewSeason': { errorStatus: 404 },
+        'Films/Series': { files: ['NewSeason'], subFolders: [] },
+      },
+      expectPut: false,
+    },
+    {
+      name: 'an advertised folder whose own listing returns 404 blocks nested creation',
+      relativePath: 'Films/Series/Season1/first-put.mkv',
+      probe: { state: 'unwritten', remoteSize: 0 },
+      listings: {
+        'Films/Series/Season1': { errorStatus: 404 },
+        'Films/Series': { files: [], subFolders: ['Season1'] },
+      },
+      expectPut: false,
+    },
+    {
+      name: 'an advertised folder whose own listing errors blocks nested creation',
+      relativePath: 'Films/Series/Season1/first-put.mkv',
+      probe: { state: 'missing', remoteSize: 0 },
+      listings: {
+        'Films/Series/Season1': { errorStatus: 503 },
+        'Films/Series': { files: [], subFolders: ['Season1'] },
+      },
+      expectPut: false,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async () => {
+      const events = [];
+      const putUrls = [];
+      let recoveryStarted = false;
+      const { queue } = createQueue({
+        checkRemote: null,
+        client: {
+          uploadFileUrl(grant, relativePath) {
+            return `/mock/folder/${encodeURIComponent(grant.grantId)}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;
+          },
+          async listUploadFolder(_grant, relativePath) {
+            events.push(`list:${relativePath}`);
+            if (!recoveryStarted) return { files: [], subFolders: [] };
+            const result = scenario.listings[relativePath] || {
+              '': { files: [], subFolders: ['Films'] },
+              Films: { files: [], subFolders: ['Series'] },
+            }[relativePath];
+            if (!result) throw new Error(`unexpected listing path: ${relativePath}`);
+            if (result.errorStatus) {
+              const error = new Error(`synthetic listing failure ${result.errorStatus}`);
+              error.status = result.errorStatus;
+              throw error;
+            }
+            return { files: result.files, subFolders: result.subFolders };
+          },
+        },
+        rangeProbe: async (_grant, observedItem, attempt) => {
+          events.push('range-probe');
+          assert.equal(observedItem.relativePath, scenario.relativePath);
+          assert.deepEqual(JSON.parse(JSON.stringify(attempt)), { start: 0, end: 2 });
+          return scenario.probe;
+        },
+        fetchImpl: async (url, request = {}) => {
+          const method = request.method ?? 'GET';
+          events.push(method);
+          if (method === 'PUT') putUrls.push(url);
+          return response(method === 'PATCH' ? 204 : 201);
+        },
+      });
+
+      // Cache the existing ancestor before recovery. The recovery probe must
+      // invalidate stale path knowledge and consult the ancestor after Range.
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      queue.enqueue([makeFile('Films/Series/cache-primer.mkv', [1, 2])]);
+      await queue.start(grantA);
+      assert.deepEqual(events, ['list:Films/Series', 'PUT']);
+      assert.equal(queue.remove(queue.getItems()[0].id), true);
+      events.length = 0;
+      putUrls.length = 0;
+
+      restore(queue, makeOffsetZeroAttemptManifest(scenario.relativePath));
+      assert.equal(queue.confirmDestinationFingerprint(fingerprintA), true);
+      const source = makeFile(scenario.relativePath, [41, 42]);
+      assert.equal(queue.attachReselectedFiles([source]).matched, 1);
+      const item = queue.getItems()[0];
+      recoveryStarted = true;
+
+      assert.equal(item.status, 'needs-review');
+      await queue.start(grantA);
+      assert.deepEqual(events, [], 'ordinary Start makes no request for an uncertain PUT');
+      await queue.retry(item.id, grantA);
+
+      const probeIndex = events.indexOf('range-probe');
+      const ancestorIndex = events.indexOf('list:Films/Series');
+      const putIndex = events.indexOf('PUT');
+      assert.equal(probeIndex, 0, 'Range verification happens before path resolution');
+      assert.ok(ancestorIndex > probeIndex, 'a fresh ancestor listing follows the Range probe');
+      assert.equal(putIndex >= 0, scenario.expectPut, 'ambiguous or conflicting paths never send a PUT');
+      assert.ok(events.slice(probeIndex + 1).every((event) => event.startsWith('list:') || event === 'PUT'));
+      if (scenario.expectPut) {
+        assert.ok(putIndex > ancestorIndex, 'PUT is issued only after the missing segment is confirmed');
+        assert.deepEqual(putUrls, [`/mock/folder/${encodeURIComponent(grantA.grantId)}/${scenario.relativePath.split('/').map(encodeURIComponent).join('/')}`]);
+        assert.equal(queue.getItems()[0].status, 'done');
+      } else {
+        assert.deepEqual(putUrls, []);
+        assert.notEqual(queue.getItems()[0].status, 'done');
+      }
+      assert.deepEqual(Array.from(source.bytes), [41, 42], 'nested recovery does not mutate source bytes');
+    });
+  }
 });
 
 test('a matching destination resumes only after remote size and last-range verification', async () => {
@@ -494,4 +852,3 @@ test('checkpoint storage failures do not break an explicitly started in-session 
   assert.equal(requests, 1, 'a failed persistence callback does not change current-session queue behavior');
   assert.equal(queue.getItems()[0].status, 'done');
 });
-
