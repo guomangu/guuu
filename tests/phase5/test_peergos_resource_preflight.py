@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -134,6 +135,12 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         forbidden = AssertionError("the resource-only preflight must not probe host services or config")
         with contextlib.ExitStack() as stack:
             command_runner = mock.Mock(side_effect=forbidden)
+            for name in (
+                "socket", "socketpair", "create_connection", "create_server",
+                "getaddrinfo", "getnameinfo", "gethostbyname", "gethostbyaddr",
+            ):
+                if hasattr(socket, name):
+                    stack.enter_context(mock.patch.object(socket, name, side_effect=forbidden))
             stack.enter_context(mock.patch.object(runner, "resolve_transport_profile", side_effect=forbidden))
             stack.enter_context(mock.patch.object(runner, "_check_host", side_effect=forbidden))
             stack.enter_context(mock.patch.object(runner, "_assert_container_name_free", side_effect=forbidden))
