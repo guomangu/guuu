@@ -1696,3 +1696,39 @@ service, instance Peergos, grant, bucket ou média n’a été consulté. Le
 contrôle ne couvre que ses marqueurs et appels first-party; l’installation et
 la boîte de permissions de la version Peergos déployée restent non vérifiées.
 Voir [`QA_PERMISSION_AUDIT.md`](QA_PERMISSION_AUDIT.md).
+
+## Cycle 72 — point d’entrée reproductible pour la validation
+
+### Audit et comparaison
+
+Les suites intégrées utilisent deux outils déjà installés : `node --test`
+pour les tests JavaScript, et `python -m unittest` pour Preview et les
+contrôles Python. Il fallait une commande locale qui fixe les suites, leur
+ordre et les statuts sans installer de nouvel orchestrateur.
+
+| Source | Comparaison documentaire | Idée retenue / limite |
+|---|---|---|
+| [Documentation officielle Node.js — Test runner](https://nodejs.org/api/test.html) | Le CLI `node --test` accepte des fichiers ou des motifs glob; la documentation recommande de citer les motifs afin que leur résolution ne dépende pas du shell. | Le lanceur énumère en Python les fichiers Phase 4 triés et les transmet comme arguments distincts avec `shell=False`; Node.js exécute ensuite son runner existant. |
+| [Documentation officielle Python — `unittest`](https://docs.python.org/3/library/unittest.html) | `unittest` prend en charge les suites de modules et la découverte par répertoire; la CLI expose le répertoire de départ et le motif des fichiers. | Le lanceur conserve ces commandes standards pour Preview et nomme individuellement le sous-ensemble Phase 5 hermétique; il n’ajoute ni framework ni dépendance. |
+| Commandes et fichiers first-party de `peergos-mediacenter/tests`, `peergos-calendar-view/tests`, `peergos-phase4-tests`, `tests/preview` et `tests/phase5` | Les suites historiques sont autonomes; certaines tests Phase 5 peuvent interroger des outils ou des ressources système, tandis que le runner d’ingestion installe un lock test-only. | Le mode normal exécute P3, calendrier, les fichiers Phase 4, Preview, trois modules Phase 5 dont les effets sont mockés/temporaires, puis l’audit de manifestes. L’ingestion et les suites ressource/Podman restent hors du chemin normal. |
+
+Les documentations ont été consultées comme sources de contrat; aucun code
+Node.js ou Python n’a été copié. La solution utilise uniquement la
+bibliothèque standard Python et les runners déjà présents.
+
+### Priorisation
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Fournir un point d’entrée local, séquentiel et nommé couvrant les suites hermétiques établies, et garder l’ingestion réseau derrière un choix explicite | 8 | 9 | 3 | 24 | Retenue; simplifie la validation et rend les exclusions visibles. |
+
+La sortie affiche chaque suite, son code de retour et un bilan; l’échec d’une
+suite ne masque ni les suites suivantes ni leurs codes. L’arrêt clavier donne
+130. Le code `tools/test_phase5_ingestion.py` reste inchangé et n’est appelé
+que par `--include-ingestion`, dont l’aide avertit que le bootstrap pip peut
+utiliser le réseau. Les tests mock du lanceur couvrent commande, ordre,
+`shell=False`, échec, opt-in et interruption.
+
+Voir [`QA_VALIDATION_RUNNER.md`](QA_VALIDATION_RUNNER.md) pour les commandes,
+les modules inclus/exclus et la limite de validation; le passage final sur
+`main` est consigné par l’orchestrateur après fusion.
