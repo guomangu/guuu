@@ -6,6 +6,7 @@ import importlib.util
 import contextlib
 import io
 import json
+import math
 import multiprocessing
 import os
 import queue
@@ -1803,6 +1804,339 @@ class SchemaTests(unittest.TestCase):
         for value in ("0000-01-01", "9999-12-31", "2023-02-29", "9998-13-01"):
             with self.subTest(value=value):
                 self.assertIsNone(ingest_media.normalized_iso_date(value))
+
+
+class MetadataDifferentialCycle43Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from jsonschema import Draft202012Validator
+
+        cls.schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(cls.schema)
+        cls.validator = Draft202012Validator(cls.schema)
+
+    @staticmethod
+    def _record(media_type="movie", **updates):
+        record = {"schemaVersion": 1, "type": media_type, "title": "Synthetic", "source": {"provider": "manual"}}
+        required_file = {
+            "movie": ("videoFile", "movie.mp4"),
+            "episode": ("videoFile", "episode.mp4"),
+            "music": ("audioFile", "track.mp3"),
+            "audiobook": ("audioFile", "book.m4b"),
+            "comic": ("comicFile", "issue.cbz"),
+        }.get(media_type)
+        if required_file:
+            record[required_file[0]] = required_file[1]
+        if media_type == "episode":
+            record.update(seriesTitle="Synthetic Series", seasonNumber=0, episodeNumber=0)
+        record.update(updates)
+        return record
+
+    def _assert_both_accept(self, record):
+        self.validator.validate(record)
+        normalized = ingest_media._validated_metadata(record)
+        return normalized
+
+    def _assert_both_reject(self, record):
+        self.assertTrue(list(self.validator.iter_errors(record)), f"Draft unexpectedly accepted {record!r}")
+        with self.assertRaises(ingest_media.IngestError, msg=f"runtime unexpectedly accepted {record!r}"):
+            ingest_media._validated_metadata(record)
+
+    def test_schema_and_runtime_reject_optional_field_boundaries_and_conditions(self):
+        cases = []
+        for field in ("title", "originalTitle"):
+            cases.append((f"{field} too long", self._record(**{field: "x" * 301})))
+        for field in ("seriesTitle",):
+            cases.append((f"{field} too long", self._record("episode", **{field: "x" * 301})))
+        for field, media_type in (("artist", "music"), ("album", "music"), ("author", "audiobook"),
+                                  ("narrator", "audiobook"), ("language", "audiobook")):
+            cases.append((f"{field} too long", self._record(media_type, **{field: "x" * (36 if field == "language" else 301)})))
+        cases.extend([
+            ("overview too long", self._record(overview="x" * 20001)),
+            ("episode context missing", {"schemaVersion": 1, "type": "episode", "title": "E", "videoFile": "e.mp4"}),
+            ("series video file", self._record("series", videoFile="series.mp4")),
+            ("source id empty", self._record(source={"provider": "TMDb", "id": ""})),
+            ("source URL HTTP", self._record(source={"provider": "TMDb", "url": "http://example.test/"})),
+            ("source URL too long", self._record(source={"provider": "TMDb", "url": "https://x/" + "a" * 2040})),
+            ("credits text missing", self._record(credits={"url": "https://example.test/"})),
+            ("credits URL HTTP", self._record(credits={"text": "Synthetic", "url": "http://example.test/"})),
+            ("empty genre", self._record(genres=[""])),
+            ("long genre", self._record(genres=["g" * 101])),
+            ("duplicate genres", self._record(genres=["Drama", "Drama"])),
+            ("too many genres", self._record(genres=[f"Genre {index}" for index in range(31)])),
+            ("empty cast member", self._record(cast=[""])),
+            ("long cast member", self._record(cast=["c" * 201])),
+            ("too many cast members", self._record(cast=[f"Actor {index}" for index in range(51)])),
+            ("root path too long", self._record(videoFile="a" * 256)),
+            ("root path C0", self._record(videoFile="bad\nname.mp4")),
+            ("root path C1", self._record(videoFile="bad\u007fname.mp4")),
+            ("subtitle path C0", self._record(subtitles=[{"file": "bad\nname.vtt", "lang": "en", "label": "English"}])),
+            ("subtitle path C1", self._record(subtitles=[{"file": "bad\u007fname.vtt", "lang": "en", "label": "English"}])),
+            ("subtitle label too long", self._record(subtitles=[{"file": "sub.vtt", "lang": "en", "label": "x" * 101}])),
+            ("subtitle language invalid", self._record(subtitles=[{"file": "sub.vtt", "lang": "english", "label": "English"}])),
+            ("empty chapter title", self._record("audiobook", chapters=[{"title": "", "startSeconds": 0}])),
+            ("control chapter title C0", self._record("audiobook", chapters=[{"title": "bad\nchapter", "startSeconds": 0}])),
+            ("control chapter title C1", self._record("audiobook", chapters=[{"title": "bad\u007fchapter", "startSeconds": 0}])),
+            ("track title whitespace", self._record("music", audioFile="01.mp3", tracks=[{"audioFile": "01.mp3", "title": "   "}])),
+            ("track title control C0", self._record("music", audioFile="01.mp3", tracks=[{"audioFile": "01.mp3", "title": "bad\ntrack"}])),
+            ("track title control C1", self._record("music", audioFile="01.mp3", tracks=[{"audioFile": "01.mp3", "title": "bad\u009ftrack"}])),
+            ("empty chapters", self._record("audiobook", chapters=[])),
+            ("empty credits", self._record(credits={})),
+            ("ISBN invalid length", self._record("audiobook", isbn="123456789")),
+            ("relative track path too long", self._record("music", audioFile="a" * 256, tracks=[{"audioFile": "a" * 256, "title": "Track"}])),
+            ("relative track path C1", self._record("music", audioFile="bad\u007f.mp3", tracks=[{"audioFile": "bad\u007f.mp3", "title": "Track"}])),
+            ("duration negative", self._record(durationMinutes=-0.1)),
+            ("duration bool", self._record(durationMinutes=True)),
+            ("subtitle path too long", self._record(subtitles=[{"file": "s" * 256, "lang": "en", "label": "English"}])),
+        ])
+        for name, record in cases:
+            with self.subTest(name=name):
+                self._assert_both_reject(record)
+
+    def test_schema_and_runtime_accept_exact_string_and_collection_boundaries(self):
+        accepted = [
+            self._record(title="t" * 300, originalTitle="o" * 300, overview="v" * 20000,
+                         genres=[f"g{index:02d}" + "x" * 97 for index in range(30)],
+                         cast=["c" * 200 for _ in range(50)]),
+            self._record("episode", seriesTitle="s" * 300, seasonNumber=999, episodeNumber=9999),
+            self._record("music", artist="a" * 300, album="b" * 300, audioFile="nested/track.mp3",
+                         trackNumber=9999, discNumber=999,
+                         tracks=[{"audioFile": "nested/track.mp3", "title": "Track", "trackNumber": 9999, "discNumber": 999}]),
+            self._record("audiobook", author="a" * 300, narrator="n" * 300, language="l" * 35,
+                         isbn="9780306406157", chapters=[{"title": "Chapter", "startSeconds": 0}]),
+            self._record("comic", volumeNumber=1, pageCount=1),
+            self._record("comic", volumeNumber=9999, pageCount=100000),
+            self._record(durationMinutes=1.5, year=1800),
+            self._record(year=2200),
+            self._record(subtitles=[{"file": "subs/en.vtt", "lang": "en-US", "label": "L" * 100}]),
+        ]
+        for index, record in enumerate(accepted):
+            with self.subTest(record=index):
+                self._assert_both_accept(record)
+
+    def test_json_schema_integer_semantics_are_canonicalized_before_write(self):
+        records = [
+            self._record(schemaVersion=1.0, year=2020.0, source={"provider": "TMDb", "id": 42.0}),
+            self._record("episode", seasonNumber=1.0, episodeNumber=0.0),
+            self._record("music", audioFile="01.mp3", trackNumber=1.0, discNumber=1.0,
+                         tracks=[{"audioFile": "01.mp3", "title": "First", "trackNumber": 1.0, "discNumber": 1.0}]),
+            self._record("comic", volumeNumber=1.0, pageCount=1.0),
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            for index, record in enumerate(records):
+                with self.subTest(record=index):
+                    normalized = self._assert_both_accept(record)
+                    path = Path(temporary) / f"metadata-{index}.json"
+                    ingest_media.write_json(path, record)
+                    serialized = json.loads(path.read_text(encoding="utf-8"))
+                    self.validator.validate(serialized)
+                    self.assertEqual(normalized, serialized)
+                    for field in ("schemaVersion", "year", "seasonNumber", "episodeNumber", "trackNumber",
+                                  "discNumber", "volumeNumber", "pageCount"):
+                        if field in serialized:
+                            self.assertIs(type(serialized[field]), int, field)
+                    if isinstance(serialized.get("source"), dict) and "id" in serialized["source"]:
+                        self.assertIs(type(serialized["source"]["id"]), int)
+                    for track in serialized.get("tracks", []):
+                        for field in ("trackNumber", "discNumber"):
+                            if field in track:
+                                self.assertIs(type(track[field]), int)
+
+    def test_relative_file_boundary_accepts_nested_path_and_255_characters(self):
+        self._assert_both_accept(self._record(videoFile="a" * 255))
+        self._assert_both_accept(self._record(videoFile="a" * 5 + "/" + "b" * 249))
+        self._assert_both_accept(self._record("music", audioFile="disc 1/track.mp3",
+                                              tracks=[{"audioFile": "disc 1/track.mp3", "title": "Track"}]))
+        self._assert_both_accept(self._record(subtitles=[{"file": "sub/" + "a" * 249, "lang": "en", "label": "English"}]))
+
+    def test_spaced_isbn_is_canonicalized_by_staging_before_sidecar_validation(self):
+        from jsonschema import Draft202012Validator
+
+        spaced_isbn = "978 0 306 40615 7"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "book.m4b"
+            source.write_bytes(b"tiny synthetic audiobook")
+            output = root / "library"
+            args = type("Args", (), {
+                "input": str(source), "output_dir": str(output), "category": "audiobooks",
+                "title": "Synthetic Book", "artist": None, "year": None, "overview": "",
+                "extract_chapters": False, "author": "Synthetic Author", "narrator": None,
+                "isbn": spaced_isbn,
+            })()
+            ingest_media.stage_command(args)
+            path = output / "Podcasts" / "Synthetic Book" / "metadata.json"
+            record = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual("9780306406157", record["isbn"])
+            Draft202012Validator(self.schema).validate(record)
+            self.assertEqual(b"tiny synthetic audiobook", source.read_bytes())
+
+    def test_video_tmdb_overflow_is_rejected_before_transcode_or_publication(self):
+        invalid_details = [
+            ("title", {"title": "T" * 301}),
+            ("originalTitle", {"original_title": "O" * 301}),
+            ("overview", {"overview": "O" * 20001}),
+            ("genre item", {"genres": [{"name": "G" * 101}]}),
+            ("genre count", {"genres": [{"name": f"G{index}"} for index in range(31)]}),
+            ("genre duplicate", {"genres": [{"name": "Drama"}, {"name": "Drama"}]}),
+            ("cast item", {"credits": {"cast": [{"name": "C" * 201}]}}),
+        ]
+        for name, changes in invalid_details:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "source.mkv"
+                source.write_bytes(b"tiny synthetic movie source")
+                output = root / "library"
+                detail = {
+                    "title": "Synthetic Film", "original_title": "Synthetic Film",
+                    "release_date": "2024-01-02", "overview": "Synthetic overview",
+                    "genres": [{"name": "Drama"}], "vote_average": 8.0, "runtime": 90,
+                    "credits": {"cast": [{"name": "Synthetic Actor"}]},
+                }
+                detail.update(changes)
+
+                def fake_tmdb_request(path, *_args, **_kwargs):
+                    if path == "search/movie":
+                        return {"results": [{"id": 7}]}
+                    if path == "movie/7":
+                        return detail
+                    if path == "configuration":
+                        return {"images": {"secure_base_url": "https://image.tmdb.org/",
+                                            "poster_sizes": ["w500"], "backdrop_sizes": ["w1280"]}}
+                    raise AssertionError(f"unexpected mocked TMDb endpoint: {path}")
+
+                args = VideoCommandTests._args(source, output)
+                args.no_tmdb = False
+                transcode = mock.Mock()
+                limits = {
+                    "MEDIA_FFMPEG_THREADS": 1, "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 30,
+                    "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60, "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+                    "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+                    "MEDIA_MAX_INPUT_BYTES": 1024**2, "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+                }
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.dict(os.environ, {"TMDB_API_KEY": "synthetic-test-key"}))
+                    stack.enter_context(mock.patch.object(ingest_media, "load_media_limits", return_value=limits))
+                    for patcher in VideoCommandTests._patch_pipeline():
+                        stack.enter_context(patcher)
+                    stack.enter_context(mock.patch.object(ingest_media, "transcode_video", transcode))
+                    stack.enter_context(mock.patch.object(ingest_media, "tmdb_request", side_effect=fake_tmdb_request))
+                    with self.assertRaises(ingest_media.IngestError):
+                        ingest_media.video_command(args)
+                transcode.assert_not_called()
+                self.assertEqual(b"tiny synthetic movie source", source.read_bytes())
+                self.assertEqual([], list(output.rglob("*.mp4")) if output.exists() else [])
+                self.assertEqual([], list(output.rglob("metadata.json")) if output.exists() else [])
+
+    def test_video_tv_zero_episode_is_published_as_a_draft_valid_sidecar(self):
+        from jsonschema import Draft202012Validator
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "episode-source.mkv"
+            source.write_bytes(b"tiny synthetic episode source")
+            output = root / "library"
+            args = VideoCommandTests._args(source, output, "tv", 0, 0)
+            limits = {
+                "MEDIA_FFMPEG_THREADS": 1, "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 30,
+                "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60, "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+                "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+                "MEDIA_MAX_INPUT_BYTES": 1024**2, "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+            }
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(ingest_media, "load_media_limits", return_value=limits))
+                for patcher in VideoCommandTests._patch_pipeline():
+                    stack.enter_context(patcher)
+                ingest_media.video_command(args)
+            episode_path = output / "Series" / "Example Series (2024)" / "Saison 00" / "S00E00 - Pilot" / "metadata.json"
+            episode = json.loads(episode_path.read_text(encoding="utf-8"))
+            self.assertEqual(0, episode["episodeNumber"])
+            Draft202012Validator(self.schema).validate(episode)
+            self.assertEqual(b"tiny synthetic episode source", source.read_bytes())
+
+    def test_stage_rejects_long_audiobook_fields_before_copy_and_accepts_exact_limits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "book.m4b"
+            source.write_bytes(b"tiny synthetic audiobook")
+            output = root / "library"
+            args = type("Args", (), {
+                "input": str(source), "output_dir": str(output), "category": "audiobooks",
+                "title": "Synthetic Book", "artist": None, "year": None, "overview": "",
+                "extract_chapters": False, "author": "A" * 301, "narrator": None,
+                "language": None, "isbn": None,
+            })()
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media.stage_command(args)
+            self.assertEqual(b"tiny synthetic audiobook", source.read_bytes())
+            self.assertFalse(output.exists())
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "book.m4b"
+            source.write_bytes(b"tiny synthetic audiobook")
+            output = root / "library"
+            args = type("Args", (), {
+                "input": str(source), "output_dir": str(output), "category": "audiobooks",
+                "title": "Synthetic Book", "artist": None, "year": None, "overview": "",
+                "extract_chapters": False, "author": "A" * 300, "narrator": "N" * 300,
+                "language": "l" * 35, "isbn": "978 0 306 40615 7",
+            })()
+            ingest_media.stage_command(args)
+            metadata = json.loads((output / "Podcasts" / "Synthetic Book" / "metadata.json").read_text(encoding="utf-8"))
+            self.validator.validate(metadata)
+            self.assertEqual("9780306406157", metadata["isbn"])
+            self.assertEqual("A" * 300, metadata["author"])
+            self.assertEqual("N" * 300, metadata["narrator"])
+            self.assertEqual("l" * 35, metadata["language"])
+
+    def test_stage_comic_artist_boundary_and_refusal_preserve_source(self):
+        for artist, should_accept in (("A" * 300, True), ("A" * 301, False)):
+            with self.subTest(length=len(artist)), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "issue.cbz"
+                source.write_bytes(b"tiny synthetic comic")
+                output = root / "library"
+                args = type("Args", (), {
+                    "input": str(source), "output_dir": str(output), "category": "comics",
+                    "title": "Synthetic Issue", "artist": artist, "year": None,
+                    "overview": "Synthetic", "extract_chapters": False,
+                })()
+                if should_accept:
+                    ingest_media.stage_command(args)
+                    metadata = json.loads((output / "BD" / "Synthetic Issue" / "metadata.json").read_text(encoding="utf-8"))
+                    self.validator.validate(metadata)
+                    self.assertEqual(artist, metadata["artist"])
+                else:
+                    with self.assertRaises(ingest_media.IngestError):
+                        ingest_media.stage_command(args)
+                    self.assertFalse(output.exists())
+                self.assertEqual(b"tiny synthetic comic", source.read_bytes())
+
+    def test_integer_fields_reject_booleans_fractional_nonfinite_and_out_of_bounds(self):
+        cases = [
+            self._record(schemaVersion=True), self._record(schemaVersion=1.5),
+            self._record(year=True), self._record(year=2020.5), self._record(year=math.inf),
+            self._record("episode", seasonNumber=True), self._record("episode", seasonNumber=1.5),
+            self._record("episode", seasonNumber=1000), self._record("episode", episodeNumber=True),
+            self._record("episode", episodeNumber=10000),
+            self._record("music", trackNumber=True), self._record("music", trackNumber=10000),
+            self._record("music", discNumber=0),
+            self._record("music", audioFile="01.mp3", tracks=[{"audioFile": "01.mp3", "title": "First", "trackNumber": 10000}]),
+            self._record("comic", volumeNumber=0), self._record("comic", volumeNumber=10000),
+            self._record("comic", pageCount=0), self._record("comic", pageCount=100001),
+        ]
+        for index, record in enumerate(cases):
+            with self.subTest(record=index):
+                self._assert_both_reject(record)
+        # NaN/Inf are not JSON numbers, although Python's validator API can
+        # receive them and Draft's number/minimum predicates accept them.
+        # Runtime deliberately rejects these non-JSON values before serialization.
+        for value in (math.inf, math.nan):
+            record = self._record(durationMinutes=value)
+            self.assertFalse(list(self.validator.iter_errors(record)))
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media._validated_metadata(record)
 
 
 if __name__ == "__main__":
