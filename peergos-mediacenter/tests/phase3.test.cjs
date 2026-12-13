@@ -1857,7 +1857,7 @@ test('Media Center cards expose independent, keyboard-operable Details and Play 
     assert.equal(card.getAttribute('role'), null, 'the wrapper is not exposed as a button');
     assert.equal(card.tabIndex, -1, 'the noninteractive card wrapper is not in the Tab order');
     const details = detailsButton(card);
-    const play = playButton(card);
+    const play = cardPlayButton(card);
     assert.ok(card.children.includes(details) && card.children.includes(play), 'Details and Play are direct sibling controls');
     assert.equal(details.tagName, 'BUTTON');
     assert.equal(play.tagName, 'BUTTON');
@@ -3630,6 +3630,12 @@ function paginationCardTitle(card) {
 function detailsButton(card) {
   const button = card.children.find((child) => child.className === 'card-details');
   assert.ok(button, 'each synthetic media card exposes a sibling Details control');
+  return button;
+}
+
+function cardPlayButton(card) {
+  const button = card.children.find((child) => child.className === 'card-play');
+  assert.ok(button, 'each synthetic media card exposes a sibling Play control');
   return button;
 }
 
