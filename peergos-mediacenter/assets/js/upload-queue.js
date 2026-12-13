@@ -435,6 +435,8 @@
           error,
           offset: 0,
           lastAttempt: null,
+          resumeVerifiedOffset: 0,
+          derivedResumeRange: false,
           startedInSession: false,
           destinationGrantId: "",
           emptyFileSent: false,
@@ -478,7 +480,7 @@
             mimeType: item.mimeType,
             status,
             offset: item.offset,
-            lastAttempt: item.lastAttempt
+            lastAttempt: item.lastAttempt && !item.derivedResumeRange
               ? { start: item.lastAttempt.start, end: item.lastAttempt.end }
               : null,
           };
@@ -530,6 +532,7 @@
         ) return { ok: false, reason: "Les chemins, tailles, types ou états du manifeste ne sont pas valides." };
 
         let lastAttempt = null;
+        let derivedResumeRange = false;
         if (source.lastAttempt !== null) {
           if (!source.lastAttempt || typeof source.lastAttempt !== "object") {
             return { ok: false, reason: "Le dernier intervalle du manifeste n’est pas valide." };
@@ -552,6 +555,7 @@
             start: Math.max(0, offset - MAX_RANGE_COMPARE_PART_BYTES),
             end: offset,
           };
+          derivedResumeRange = true;
         }
         if (status === "done" && offset !== size) {
           return { ok: false, reason: "Une entrée terminée n’a pas une progression complète." };
@@ -576,11 +580,20 @@
           error: terminal ? "" : "Sélectionnez à nouveau la source exacte avant toute reprise.",
           offset,
           lastAttempt,
+          resumeVerifiedOffset: null,
+          derivedResumeRange,
           startedInSession: offset > 0 || Boolean(lastAttempt),
           destinationGrantId: "",
           emptyFileSent: status === "done" && size === 0,
           order: index,
         });
+      }
+
+      if (
+        fingerprint === null
+        && restored.some((item) => item.status !== "done" && (item.offset > 0 || item.lastAttempt !== null))
+      ) {
+        return { ok: false, reason: "Une reprise partielle exige l’empreinte de destination d’origine." };
       }
 
       entries.push(...restored);
@@ -889,7 +902,7 @@
         emit();
         return false;
       }
-      if (item.offset > 0 && !item.lastAttempt) {
+      if (item.offset > 0 && item.resumeVerifiedOffset !== item.offset) {
         item.status = "needs-review";
         item.error = "La progression n’a pas de plage distante vérifiable; la reprise est bloquée.";
         emit();
@@ -927,6 +940,7 @@
           emit();
           return true;
         }
+        item.resumeVerifiedOffset = 0;
       }
 
       item.destinationGrantId = item.destinationGrantId || grant.grantId;
@@ -956,6 +970,7 @@
         }
 
         item.lastAttempt = { start, end, method };
+        item.derivedResumeRange = false;
         activeItemId = item.id;
         const uploadStepStartedAt = now();
         let response;
@@ -1006,6 +1021,7 @@
         }
 
         item.offset = end;
+        item.resumeVerifiedOffset = end;
         item.emptyFileSent = item.size === 0;
         item.status = "uploading";
         rememberCreatedFile(item.relativePath);
@@ -1175,10 +1191,11 @@
         return false;
       }
       if (item.offset > 0 && !item.lastAttempt) {
-        item.status = "needs-review";
-        item.error = "La progression n’a pas de plage distante vérifiable; la reprise est bloquée.";
-        emit();
-        return false;
+        item.lastAttempt = {
+          start: Math.max(0, item.offset - MAX_RANGE_COMPARE_PART_BYTES),
+          end: item.offset,
+        };
+        item.derivedResumeRange = true;
       }
       if (!currentGrant || !validWritableGrant(currentGrant)) {
         item.status = "failed";
@@ -1207,10 +1224,26 @@
         try {
           if (item.lastAttempt) {
             const result = await probeRemote(currentGrant, item);
-            if (result.state === "missing" && item.lastAttempt.start === 0) {
+            if (item.derivedResumeRange) {
+              if (result.state !== "committed" || result.offset !== item.offset) {
+                item.status = "needs-review";
+                item.error = result.message || "La plage distante ne confirme pas exactement la progression; aucune reprise n’a été faite.";
+                emit();
+                return false;
+              }
+              item.resumeVerifiedOffset = item.offset;
+              if (item.offset === item.size) {
+                item.status = "done";
+                item.error = "";
+                item.file = null;
+                emit();
+                return true;
+              }
+            } else if (result.state === "missing" && item.lastAttempt.start === 0) {
               item.offset = 0;
               item.lastAttempt = null;
               item.startedInSession = false;
+              item.resumeVerifiedOffset = 0;
             } else if (result.state === "unwritten" && result.remoteSize === item.lastAttempt.start) {
               if (item.lastAttempt.start === 0) {
                 const exists = await remoteFileExists(currentGrant, item.relativePath);
@@ -1222,6 +1255,7 @@
                   return false;
                 }
                 item.startedInSession = false;
+                item.resumeVerifiedOffset = 0;
               } else {
                 const previous = await verifyPreviousRemoteTail(currentGrant, item, item.lastAttempt.start);
                 if (previous.state !== "committed") {
@@ -1231,10 +1265,12 @@
                   return false;
                 }
                 item.startedInSession = true;
+                item.resumeVerifiedOffset = item.lastAttempt.start;
               }
               item.offset = item.lastAttempt.start;
             } else if (result.state === "committed" && result.offset === item.lastAttempt.end) {
               item.offset = result.offset;
+              item.resumeVerifiedOffset = result.offset;
               if (item.offset === item.size) {
                 item.status = "done";
                 item.error = "";
