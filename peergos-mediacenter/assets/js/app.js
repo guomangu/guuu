@@ -2146,7 +2146,11 @@
     $$('.filter-pill').forEach((button) => button.addEventListener('click', () => {
       state.sort = button.dataset.sort;
       state.libraryPage = 1;
-      $$('.filter-pill').forEach((pill) => pill.classList.toggle('is-active', pill === button));
+      $$('.filter-pill').forEach((pill) => {
+        const selected = pill === button;
+        pill.classList.toggle('is-active', selected);
+        pill.setAttribute('aria-pressed', String(selected));
+      });
       renderLibrary();
     }));
     document.addEventListener('keydown', (event) => {
