@@ -175,8 +175,13 @@ Avant le cutover, identifier précisément les processus qui possèdent les port
 `8888` et `3333`, puis arrêter proprement uniquement les serveurs Preview
 confirmés. Le runner vérifie les conflits et refuse de démarrer si un port est
 occupé; il ne termine, ne redémarre ni ne restaure aucun listener. Ne pas lancer
-Caddy : ce runner ne configure pas Caddy, TLS ou DNS. Démarrer l’instance de
-test nommée `guuu-peergos-test` avec :
+Caddy : ce runner ne configure pas Caddy, TLS ou DNS. Le nom de conteneur est
+configurable avec la clé optionnelle `PEERGOS_CONTAINER_NAME`; son défaut est
+`guuu-peergos-runtime-test`, distinct du nom historique `guuu-peergos-test`.
+Le runner échoue si le nom configuré existe déjà. Il ne renomme ni ne supprime
+aucun ancien conteneur, volume ou objet S3; en cas de collision, choisir un nom
+inutilisé sans toucher aux ressources existantes. Démarrer l’instance isolée
+avec :
 
 ```sh
 python3 -B tools/run_peergos_podman.py
@@ -196,10 +201,17 @@ Les ports P2P restent liés à `PUBLIC_BIND_HOST:PEERGOS_P2P_PUBLISHED_PORT` en
 TCP et UDP (défaut `0.0.0.0:4001`). Après un démarrage et des validations de
 bases réussis, Peergos peut rester actif pour l’utilisateur sous ses plafonds
 cgroup. Si l’essai doit être arrêté ou bloqué après démarrage, arrêter
-gracieusement uniquement le conteneur lancé avec
-`podman stop --time 10 guuu-peergos-test`. Ne supprimer ni le volume Peergos,
-ni les objets S3, y compris les objets éventuellement partiels; le runner ne
-restaure pas les serveurs Preview automatiquement.
+gracieusement uniquement le conteneur lancé, en utilisant exactement la valeur
+de `PEERGOS_CONTAINER_NAME` (défaut ci-dessus) :
+
+```sh
+podman stop --time 10 guuu-peergos-runtime-test
+```
+
+Si le nom a été remplacé, substituer sa valeur configurée. Ne supprimer ni un
+ancien conteneur, ni le volume Peergos, ni les objets S3, y compris les objets
+éventuellement partiels; le runner ne restaure pas les serveurs Preview
+automatiquement.
 
 Le support de `memswap_limit` par Docker Compose décrit ci-dessus ne garantit
 pas le même comportement avec `podman-compose` 1.6.0 : cette version ignore ce
