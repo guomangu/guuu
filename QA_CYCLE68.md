@@ -12,13 +12,16 @@ modifiée.
 
 Score : **I=7, A=10, E=1, S=(I×A)/E=70**.
 
-## Vérifications automatisées dans le worktree worker_tests
+## Vérifications automatisées
 
 | Périmètre | Commande | Résultat |
 |---|---|---|
-| Suite upload ciblée | `node --test peergos-phase4-tests/phase4-upload-queue.test.cjs` | **PASS, 23/23**, 0 échec/skip |
-| Syntaxe du test | `node --check peergos-phase4-tests/phase4-upload-queue.test.cjs` | PASS |
-| Espaces/diff du fichier de test | `git diff --check -- peergos-phase4-tests/phase4-upload-queue.test.cjs` | PASS |
+| Suite upload ciblée, worker_tests | `node --test peergos-phase4-tests/phase4-upload-queue.test.cjs` | **PASS, 23/23**, 0 échec/skip |
+| Media Center P3 intégré sur `main` | `node --test peergos-mediacenter/tests/phase3.test.cjs` | **PASS, 130/130**, 0 échec/skip |
+| Upload ciblé intégré sur `main` | `node --test peergos-phase4-tests/phase4-upload-queue.test.cjs` | **PASS, 23/23**, 0 échec/skip |
+| Phase 4 agrégée intégrée sur `main` | `node --test --test-reporter=spec peergos-phase4-tests/*.test.cjs` | **PASS, 157/157**, 0 échec/skip |
+| Syntaxe JS intégrée | `node --check peergos-mediacenter/assets/js/upload-queue.js && node --check peergos-mediacenter/assets/js/app.js && node --check peergos-phase4-tests/phase4-upload-queue.test.cjs` | PASS |
+| Diff intégré depuis le checkpoint | `git diff --check 88d46e9..HEAD` | PASS |
 
 La nouvelle régression vérifie que l’introduction indique « au plus 30 % »,
 ne contient plus le plafond de 50 %, qualifie le retard de la boucle JavaScript
@@ -26,17 +29,18 @@ de signal indirect, et exclut toute promesse de mesure ou de quota CPU global.
 La suite upload existante conserve ses cas synthétiques de 1 000 fichiers
 séquentiels, de blocs ≤1 Mio et de reprise MKV.
 
-Ces comptes proviennent du worktree isolé du worker_tests avant fusion. Les
-reruns intégrés de Phase 3 et de l’agrégat Phase 4 sont à consigner séparément
-par la QA après fusion.
+Le test ciblé et P3 sont des suites distinctes. Le 23/23 upload est inclus dans
+l’agrégat Phase 4 à 157/157; ces comptes ne s’additionnent pas.
 
 ## Revue BrowserOS Neo et limites
 
-La QA coordinatrice rapporte une revue BrowserOS Neo sur l’aperçu statique
-local `http://127.0.0.1:18892/` dans son onglet unique : le texte visible
-annonce le 30 % et précise qu’il ne s’agit pas d’un quota ni d’une garantie de
-limitation CPU. L’ancien 50 % est absent. Aucun clic, grant ou appel Peergos
-n’est requis pour ce contrôle de texte.
+**PASS — revue faite par la QA coordinatrice** dans un seul onglet BrowserOS
+Neo (onglet p.2) sur l’aperçu statique local `http://127.0.0.1:18892/`.
+Le snapshot accessible confirme que l’introduction annonce le 30 %, décrit le
+retard de boucle comme un signal indirect, indique qu’il ne s’agit pas d’un
+quota CPU et qu’il ne mesure pas le CPU global; aucune garantie de plafond
+n’est donnée. L’ancien plafond de 50 % est absent. Aucun clic, grant ou appel
+Peergos n’est requis pour ce contrôle de texte.
 
 Le test automatisé lit des fichiers du dépôt; il ne teste pas une session
 Peergos réelle. Aucun média utilisateur, stockage distant, secret ni écriture
