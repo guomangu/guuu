@@ -165,6 +165,16 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         with self.assertRaises(runner.RunnerError):
             self.run_mocked_port_check(tcp_output=tcp_output, runner=runner)
 
+    def test_port_check_rejects_an_active_listener_on_the_private_api_mapping(self):
+        runner = load_runner()
+        values = self.port_values({
+            "PEERGOS_API_PUBLISHED_HOST": "10.8.0.4",
+            "PEERGOS_API_PUBLISHED_PORT": "3333",
+        })
+        tcp_output = "LISTEN 0 128 10.8.0.4:3333 0.0.0.0:*\n"
+        with self.assertRaises(runner.RunnerError):
+            self.run_mocked_port_check(tcp_output=tcp_output, values=values, runner=runner)
+
     def test_port_check_ignores_time_wait_and_accepts_a_closed_port(self):
         # TIME_WAIT is not a listener. The `ss -l` query normally omits it;
         # this synthetic row ensures the parser does not treat it as occupied.
@@ -292,12 +302,146 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             [f"{self.data_dir.resolve()}:/opt/peergos/data:rw,Z"],
             volume_arguments,
         )
-        self.assertIn("10.8.0.4:8888:8000/tcp", command)
+        published = [
+            command[index + 1]
+            for index, value in enumerate(command[:-1])
+            if value == "--publish"
+        ]
+        self.assertIn("10.8.0.4:8888:8000/tcp", published)
+        self.assertIn("10.8.0.4:3333:8000/tcp", published)
+        self.assertEqual(
+            2,
+            sum(value.endswith(":8000/tcp") for value in published),
+            "web and API publications must both target the same Peergos listener",
+        )
         rendered = repr(command)
         self.assertNotIn(self.access_sentinel, rendered)
         self.assertNotIn(self.secret_sentinel, rendered)
         self.assertNotIn("S3_ACCESS_KEY", rendered)
         self.assertNotIn("S3_SECRET_KEY", rendered)
+
+    def test_api_publication_can_be_overridden_without_changing_internal_peergos_route(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        self.write_env({
+            "PEERGOS_API_PUBLISHED_HOST": "192.0.2.44",
+            "PEERGOS_API_PUBLISHED_PORT": "13333",
+        })
+        values = builder.parse_env(self.env_file)
+        config_path = builder.build(env_file=self.env_file)
+
+        command = runner.build_run_command(values, config_path)
+        publications = [
+            command[index + 1]
+            for index, value in enumerate(command[:-1])
+            if value == "--publish"
+        ]
+        self.assertIn("10.8.0.4:8888:8000/tcp", publications)
+        self.assertIn("192.0.2.44:13333:8000/tcp", publications)
+        self.assertEqual(2, sum(value.endswith(":8000/tcp") for value in publications))
+        self.assertNotIn("api.guuu.fr", repr(command))
+        self.assertNotIn("preview_api.py", repr(command))
+
+    def test_api_web_and_p2p_tcp_binding_collisions_are_rejected(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        base = builder.parse_env(self.env_file)
+        config_path = self.make_config()
+        collisions = (
+            # Two HTTP aliases cannot claim the same host socket.
+            {
+                "PEERGOS_API_PUBLISHED_HOST": "10.8.0.4",
+                "PEERGOS_API_PUBLISHED_PORT": "8888",
+            },
+            # API TCP cannot reuse the P2P TCP binding.
+            {
+                "PEERGOS_API_PUBLISHED_HOST": "127.0.0.1",
+                "PEERGOS_API_PUBLISHED_PORT": "14001",
+            },
+            # IPv4 wildcard overlaps a specific IPv4 address on that port.
+            {
+                "PEERGOS_API_PUBLISHED_HOST": "0.0.0.0",
+                "PEERGOS_API_PUBLISHED_PORT": "14001",
+            },
+            # Hostname pairs are conservatively considered overlapping.
+            {
+                "PEERGOS_API_PUBLISHED_HOST": "api.invalid.example",
+                "PEERGOS_API_PUBLISHED_PORT": "14001",
+                "PUBLIC_BIND_HOST": "p2p.invalid.example",
+            },
+        )
+        for overrides in collisions:
+            with self.subTest(overrides=overrides):
+                values = dict(base)
+                values.update(overrides)
+                with self.assertRaises(runner.RunnerError):
+                    runner.build_run_command(values, config_path)
+
+    def test_distinct_ip_bindings_on_same_port_do_not_conflict(self):
+        runner = load_runner()
+        builder = runner._load_builder()
+        values = builder.parse_env(self.env_file)
+        values.update({
+            "PEERGOS_API_PUBLISHED_HOST": "192.0.2.44",
+            "PEERGOS_API_PUBLISHED_PORT": "14001",
+        })
+        config_path = self.make_config()
+
+        command = runner.build_run_command(values, config_path)
+        self.assertIn("192.0.2.44:14001:8000/tcp", command)
+        self.assertIn("127.0.0.1:14001:4001/tcp", command)
+
+    def test_api_preview_is_never_started_by_peergos_runner(self):
+        runner = load_runner()
+        calls = []
+        process_envs = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            process_envs.append(dict(kwargs.get("env", {})))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "run", "--rm"]:
+                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            if args[:3] == ["podman", "run", "--detach"]:
+                return self.completed(stdout="synthetic-container-id\n")
+            if args[:3] == ["podman", "exec", runner.CONTAINER_NAME]:
+                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+            self.fail("unexpected mocked command")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(runner, "_assert_ports_free"),
+            mock.patch.object(runner, "check_resource_gate"),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(
+                ["--env-file", str(self.env_file)],
+                command_runner=fake_command,
+                sleeper=lambda _seconds: None,
+            )
+
+        self.assertEqual(0, result, stderr.getvalue())
+        rendered_calls = repr(calls)
+        self.assertNotIn("preview_api.py", rendered_calls)
+        self.assertNotIn("preview_api", rendered_calls)
+        self.assertEqual(1, sum(call[:3] == ["podman", "run", "--detach"] for call in calls))
+        start = next(call for call in calls if call[:3] == ["podman", "run", "--detach"])
+        self.assertIn("10.8.0.4:8888:8000/tcp", start)
+        self.assertIn("10.8.0.4:3333:8000/tcp", start)
+        self.assertNotIn(self.access_sentinel, rendered_calls)
+        self.assertNotIn(self.secret_sentinel, rendered_calls)
+        self.assertNotIn(self.access_sentinel, stdout.getvalue() + stderr.getvalue())
+        self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
+        for process_env in process_envs:
+            self.assertTrue(set(process_env).issubset(runner.SAFE_PROCESS_ENV))
+            self.assertFalse(any(key.startswith("S3_") for key in process_env))
+            self.assertNotIn(self.access_sentinel, repr(process_env))
+            self.assertNotIn(self.secret_sentinel, repr(process_env))
 
     def test_dry_run_uses_synthetic_env_and_never_exposes_s3_values(self):
         runner = load_runner()
