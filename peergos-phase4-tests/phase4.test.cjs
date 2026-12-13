@@ -1238,7 +1238,7 @@ function podcasterElement(tagName = 'div') {
   };
 }
 
-function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60, onStateWrite = null } = {}) {
+function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60, onStateLoad = null, onStateWrite = null } = {}) {
   const source = read('peergos-podcaster/assets/js/app.js');
   const ids = [...new Set([...source.matchAll(/\$\('#([^']+)'\)/g)].map((match) => match[1]))];
   const elements = new Map(ids.map((id) => [`#${id}`, podcasterElement(id === 'audio' ? 'audio' : 'div')]));
@@ -1264,6 +1264,9 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
   const fetch = async (url, options = {}) => {
     fetchCalls.push({ url, options });
     if (url.endsWith('/data/audiobooks-state.json')) {
+      if (options.method !== 'PUT' && typeof onStateLoad === 'function') {
+        return onStateLoad({ url, options, response });
+      }
       if (options.method === 'PUT' && typeof onStateWrite === 'function') {
         return onStateWrite({ url, options, response });
       }
@@ -1281,6 +1284,7 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
     PEERGOS_API_BASE: '/peergos-api/v0',
     prompt() { return ''; },
   };
+  const intervals = [];
   vm.runInNewContext(source, {
     document,
     window,
@@ -1288,7 +1292,7 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
     navigator: { language: 'fr' },
     fetch,
     URLSearchParams,
-    setInterval: () => 1,
+    setInterval(callback) { intervals.push(callback); return intervals.length; },
     clearInterval() {},
     setTimeout: () => 1,
     clearTimeout() {},
@@ -1299,6 +1303,7 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
     elements,
     audio,
     fetchCalls,
+    intervals,
     async initialize() { await documentListeners.get('DOMContentLoaded')(); },
     async playTrack(index = 0) {
       const trackList = elements.get('#track-list');
@@ -1306,7 +1311,7 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
       assert.ok(button, `expected track button ${index}`);
       await button.dispatch('click');
       assert.equal(typeof audio.onloadedmetadata, 'function');
-      audio.onloadedmetadata();
+      await audio.onloadedmetadata();
       return button;
     },
   };
@@ -1423,6 +1428,99 @@ test('Podcaster serializes progress writes and coalesces pending snapshots to th
   assert.equal(activeWrites, 0);
   assert.equal(maximumActiveWrites, 1, 'PUTs must never overlap');
   assert.equal(persistedState.items['podcaster-test:Book.m4b'].positionSeconds, 33);
+});
+
+test('Podcaster keeps playback available but blocks writes when saved state cannot be loaded', async () => {
+  const failures = [
+    ['network failure', async () => { throw new Error('network unavailable'); }],
+    ['HTTP 503', ({ response }) => response(503)],
+    ['malformed JSON', ({ response }) => ({
+      ...response(200),
+      async json() { throw new SyntaxError('invalid JSON'); },
+    })],
+    ['invalid state shape', ({ response }) => response(200, { items: [] })],
+  ];
+
+  for (const [label, createResponse] of failures) {
+    const app = podcasterHarness({ onStateLoad: createResponse });
+    await app.initialize();
+    await app.playTrack();
+    assert.equal(app.audio.playCalls, 1, `${label}: an unreadable progress file does not prevent playback`);
+
+    const retry = app.elements.get('#retry-state');
+    assert.ok(retry, `${label}: the persistent warning exposes a retry action`);
+    assert.equal(retry.hidden, false, `${label}: retry is visible while persistence is blocked`);
+    assert.equal(app.elements.get('#add-bookmark').disabled, true, `${label}: a bookmark cannot be changed while state is unreadable`);
+
+    app.audio.currentTime = 27;
+    await app.audio.dispatch('pause');
+    await app.audio.dispatch('ended');
+    app.audio.paused = false;
+    app.intervals.forEach((callback) => callback());
+    await app.elements.get('#add-bookmark').dispatch('click');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0,
+      `${label}: pause, ended, ticker and bookmark controls must not overwrite remote state`);
+  }
+});
+
+test('Podcaster treats a missing state file as empty and allows the first progress save', async () => {
+  const app = podcasterHarness({ onStateLoad: ({ response }) => response(404) });
+  await app.initialize();
+  assert.equal(app.elements.get('#retry-state').hidden, true);
+  await app.playTrack();
+  app.audio.currentTime = 19;
+  await app.audio.dispatch('pause');
+
+  const writes = app.fetchCalls.filter((call) => call.options.method === 'PUT');
+  assert.equal(writes.length, 1);
+  assert.equal(JSON.parse(writes[0].options.body).items['podcaster-test:Book.m4b'].positionSeconds, 19);
+});
+
+test('Podcaster retry reloads remote state before enabling progress writes', async () => {
+  const serverState = {
+    items: {
+      'podcaster-test:Book.m4b': {
+        positionSeconds: 8,
+        updatedAt: 123,
+        bookmarks: [{ positionSeconds: 4, note: 'keep this bookmark' }],
+      },
+      'podcaster-test:Other.m4b': {
+        positionSeconds: 41,
+        updatedAt: 456,
+        bookmarks: [{ positionSeconds: 37, note: 'keep other book' }],
+      },
+    },
+  };
+  let stateReads = 0;
+  const app = podcasterHarness({
+    onStateLoad: ({ response }) => ++stateReads === 1 ? response(503) : response(200, serverState),
+  });
+  await app.initialize();
+  await app.playTrack();
+  app.audio.currentTime = 23;
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0,
+    'the first failed read must not be followed by an empty-state PUT');
+
+  const retry = app.elements.get('#retry-state');
+  assert.equal(retry.hidden, false);
+  await retry.dispatch('click');
+  assert.equal(stateReads, 2, 'retry rereads the private state before writes are enabled');
+  assert.equal(retry.hidden, true);
+  assert.equal(app.elements.get('#add-bookmark').disabled, false);
+
+  await app.audio.dispatch('pause');
+  const writes = app.fetchCalls.filter((call) => call.options.method === 'PUT');
+  assert.ok(writes.length >= 1, 'a successful retry permits the next progress checkpoint');
+  const finalState = JSON.parse(writes.at(-1).options.body);
+  assert.equal(finalState.items['podcaster-test:Book.m4b'].positionSeconds, 23,
+    'the active track keeps its current playback position');
+  assert.equal(finalState.items['podcaster-test:Book.m4b'].bookmarks[0].note, 'keep this bookmark',
+    'the existing track bookmarks are preserved');
+  assert.equal(finalState.items['podcaster-test:Other.m4b'].positionSeconds, 41,
+    'unrelated remote progress remains intact');
+  assert.equal(finalState.items['podcaster-test:Other.m4b'].bookmarks[0].note, 'keep other book');
 });
 
 test('Wiki renders Markdown as text nodes and uses only documented file/grant/save APIs', () => {
