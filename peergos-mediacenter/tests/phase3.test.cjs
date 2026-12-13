@@ -95,6 +95,17 @@ test('search and scanner controls expose descriptive accessible names', () => {
   assert.match(scanName, /Scanner/i, 'the accessible scan name must include the visible label');
 });
 
+test('pagination buttons hidden by the page state are removed from the CSS layout', () => {
+  const css = fs.readFileSync(path.join(appRoot, 'assets', 'css', 'app.css'), 'utf8');
+  const hiddenButtonRule = css.match(/\.media-pagination\s+\.button\[hidden\]\s*\{([^}]*)\}/i);
+  assert.ok(hiddenButtonRule, 'pagination needs a specific hidden-button rule that beats its flex display rule');
+  assert.match(hiddenButtonRule[1], /(?:^|;)\s*display\s*:\s*none\s*;?/i);
+
+  const visibleButtonRule = css.match(/\.media-pagination\s+\.button\s*\{([^}]*)\}/i);
+  assert.ok(visibleButtonRule, 'pagination button layout rule must remain present');
+  assert.match(visibleButtonRule[1], /(?:^|;)\s*display\s*:\s*flex\s*;?/i);
+});
+
 test('hero theme colors stay readable over white banner art', () => {
   const cssPath = path.join(appRoot, 'assets', 'css', 'app.css');
   const css = fs.readFileSync(cssPath, 'utf8');
