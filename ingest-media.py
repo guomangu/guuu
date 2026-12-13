@@ -1878,8 +1878,11 @@ def _stage_command_unlocked(args: argparse.Namespace) -> None:
                         "audioFile": filename, "artist": args.artist, "album": album_title,
                         "source": {"provider": "manual"}, "tracks": [track]}
         if metadata.get("tracks"):
-            metadata.setdefault("trackNumber", metadata["tracks"][0].get("trackNumber"))
-            metadata.setdefault("discNumber", metadata["tracks"][0].get("discNumber"))
+            first_track = metadata["tracks"][0]
+            for field in ("trackNumber", "discNumber"):
+                number = first_track.get(field)
+                if number is not None:
+                    metadata.setdefault(field, number)
         metadata = _validated_metadata(metadata)
     else:
         existing = next((path for path in (destination, metadata_path) if path.exists() or path.is_symlink()), None)
