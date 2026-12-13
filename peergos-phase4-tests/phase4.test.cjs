@@ -695,7 +695,7 @@ test('all integrated manifests satisfy Peergos field limits and scoped permissio
     assert.equal(manifest.launchable, true, `${appName}: launchable`);
   }
 
-  assert.deepEqual([...manifestFor('peergos-pdf-studio').permissions].sort(), ['EDIT_CHOSEN_FILE', 'READ_CHOSEN_FOLDER']);
+  assert.deepEqual([...manifestFor('peergos-pdf-studio').permissions].sort(), ['READ_CHOSEN_FOLDER']);
   const kanban = manifestFor('peergos-kanban');
   assert.deepEqual([...kanban.permissions].sort(), ['EDIT_CHOSEN_FILE', 'STORE_APP_DATA']);
   assert.deepEqual(kanban.newFileExtensions, [{ extension: 'kanban', name: 'Tableau Kanban' }]);
@@ -807,9 +807,9 @@ test('PDF Studio pins its local UMD bundle and records the matching registry int
   assert.equal(reloaded.getPage(0).getRotation().angle, 90);
 });
 
-test('PDF Studio edit permission, controls, text signature and PDF operations are accessible and wired', () => {
+test('PDF Studio minimal read permission, controls, text signature and PDF operations are accessible and wired', () => {
   const manifest = manifestFor('peergos-pdf-studio');
-  assert.deepEqual([...manifest.permissions].sort(), ['EDIT_CHOSEN_FILE', 'READ_CHOSEN_FOLDER']);
+  assert.deepEqual([...manifest.permissions].sort(), ['READ_CHOSEN_FOLDER']);
 
   const html = read('peergos-pdf-studio/assets/index.html');
   const namedButtons = {
@@ -857,6 +857,8 @@ test('PDF Studio edit permission, controls, text signature and PDF operations ar
   assert.equal(htmlAttribute(canvas, 'aria-label'), 'Zone de signature manuscrite');
 
   const source = read('peergos-pdf-studio/assets/js/app.js');
+  assert.match(source, /\$\{API_BASE\}\/save\//, 'PDF outputs use the explicit Peergos save dialog');
+  assert.ok(!manifest.permissions.includes('EDIT_CHOSEN_FILE'), 'PDF Studio does not request direct source-file editing');
   for (const operation of [
     /async function mergePdfs\(/,
     /copyPages\(/,

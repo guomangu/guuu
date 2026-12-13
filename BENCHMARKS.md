@@ -1666,3 +1666,33 @@ Le checker n'a pas été exécuté contre les destinations de l'environnement
 utilisateur; les tests hermétiques utilisent seulement les serveurs éphémères
 sur loopback. Aucune disponibilité publique ni état Peergos/production n'est
 déduit de ce benchmark.
+
+## Cycle 71 — aligner les permissions Peergos sur les opérations réelles
+
+### Audit et comparaison
+
+Les huit applications ont des manifestes `peergos-app.json` et des opérations
+API de catégories différentes. La faiblesse confirmée était le droit
+`EDIT_CHOSEN_FILE` de PDF Studio : le code ne modifie pas le PDF source choisi;
+il lit le fichier, calcule une sortie en mémoire et transmet celle-ci à
+`/save/` pour le dialogue de destination.
+
+| Source | Comparaison documentaire | Idée retenue / limite |
+|---|---|---|
+| [Documentation officielle des Custom Apps Peergos](https://book.peergos.org/features/apps.html) — permissions, Drive API, Save et Granted folders | `STORE_APP_DATA` concerne l’espace privé de l’app; `EDIT_CHOSEN_FILE` la modification du fichier choisi; `/save/` ouvre un dialogue de destination; un grant folder exige un consentement runtime distinct et aucune permission de manifeste. | Ne pas assimiler chaque `PUT` à `EDIT_CHOSEN_FILE`; classer `/data/`, `/save/`, écritures directes et grants selon leur contrat. |
+| Manifestes et routes first-party `peergos-*/peergos-app.json` / `assets/js/` | Sept apps ont une correspondance cohérente entre droits et routes visibles. Kanban et Wiki modifient un fichier choisi; Media Center et Wiki vérifient les grants d’écriture; leurs permissions de manifeste restent distinctes. | Retirer seulement `EDIT_CHOSEN_FILE` de PDF Studio et conserver `READ_CHOSEN_FOLDER`. La matrice complète est dans [`PEERGOS_PERMISSION_AUDIT.md`](PEERGOS_PERMISSION_AUDIT.md). |
+| Règles internes dans `tools/audit_peergos_permissions.py` et tests synthétiques | Les routes et droits attendus sont explicités pour chaque application; les tests injectent des dérives de permission/route dans des copies temporaires. | Ajouter un contrôle statique de dérive ciblé, sans dépendance; il ne prétend pas faire une analyse exhaustive du JavaScript ni valider une installation runtime. |
+
+Aucun exemple de code externe n'a été repris et aucune dépendance ajoutée. Le
+score de l’amélioration retenue est **I=7, A=10, E=2, S=(I×A)/E=35** : elle
+réduit une permission inutile qui apparaît à l’installation et ajoute une
+régression vérifiable des huit contrats de manifeste/routes.
+
+Validation intégrée : permission audit **8/8**, suite Preview **61/61**,
+Phase 4 **157/157 sur 9 fichiers**, CLI **8/8 manifestes**, `py_compile`,
+test PDF ciblé, et `git diff --check` PASS. Ces comptes sont distincts; le
+test ciblé PDF est compris dans l’agrégat Phase 4. Aucun `.env`, secret,
+service, instance Peergos, grant, bucket ou média n’a été consulté. Le
+contrôle ne couvre que ses marqueurs et appels first-party; l’installation et
+la boîte de permissions de la version Peergos déployée restent non vérifiées.
+Voir [`QA_PERMISSION_AUDIT.md`](QA_PERMISSION_AUDIT.md).
