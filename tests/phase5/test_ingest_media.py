@@ -2228,17 +2228,21 @@ class MetadataTimestampCycle44Tests(unittest.TestCase):
         from datetime import datetime
         from jsonschema import ValidationError
 
-        value = "2016-12-31T23:59:60Z"  # leap second listed by RFC 3339 Appendix D
         # Python datetime cannot represent second=60; the runtime profile and
         # schema pattern deliberately reject leap seconds instead of
         # approximating them as :59 or rolling them into the next minute.
-        with self.assertRaises(ValueError):
-            datetime.fromisoformat(value[:-1] + "+00:00")
-        record = self._record(value)
-        with self.assertRaises(ValidationError):
-            self.validator.validate(record)
-        with self.assertRaises(ingest_media.IngestError):
-            ingest_media._validated_metadata(record)
+        for value in (
+            "1990-12-31T23:59:60Z",  # explicit RFC 3339 §5.8 example
+            "2016-12-31T23:59:60Z",  # leap second listed in Appendix D
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    datetime.fromisoformat(value[:-1] + "+00:00")
+                record = self._record(value)
+                with self.assertRaises(ValidationError):
+                    self.validator.validate(record)
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media._validated_metadata(record)
 
     def test_mocked_tmdb_video_producer_writes_a_valid_timestamp_sidecar(self):
         with tempfile.TemporaryDirectory() as temporary:
