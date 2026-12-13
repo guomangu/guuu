@@ -1374,8 +1374,8 @@ test('Player Back restores the view that launched playback instead of a stale se
     return card;
   };
   const playButton = (card) => {
-    const button = card.children[0]?.children.find((child) => child.className === 'card-play');
-    assert.ok(button, 'each synthetic media card exposes its direct Play control');
+    const button = card.children.find((child) => child.className === 'card-play');
+    assert.ok(button, 'each synthetic media card exposes its sibling Play control');
     return button;
   };
   const backFromPlayer = (harness) => harness.getElement('#player-back').dispatch('click');
@@ -1394,7 +1394,7 @@ test('Player Back restores the view that launched playback instead of a stale se
     const itemA = makeItem('movie-a', 'Film A', 'movie', 1);
     const itemB = makeItem('movie-b', 'Film B', 'movie', 2);
     const { harness, writes, counters } = makeHarness([itemA, itemB]);
-    await cardNamed(harness.getElement('#recent-row').children, 'Film A').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#recent-row').children, 'Film A'));
     assert.equal(harness.hooks.state.activeView, 'details');
     assert.strictEqual(harness.hooks.state.selected, itemA);
     await harness.homeNavButton.dispatch('click');
@@ -1484,7 +1484,7 @@ test('Player Back restores the view that launched playback instead of a stale se
   await t.test('Details playback returns to the selected movie Details', async () => {
     const movie = makeItem('details-movie', 'Film Details', 'movie', 1);
     const { harness, writes } = makeHarness([movie]);
-    await cardNamed(harness.getElement('#recent-row').children, 'Film Details').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#recent-row').children, 'Film Details'));
     await harness.getElement('#detail-play').dispatch('click');
     assert.equal(harness.hooks.state.playerReturnView, 'details');
     assertPlayerBackName(harness, 'Details launch');
@@ -1593,7 +1593,7 @@ test('Details Back restores its Home or Library source and detail close always r
   await t.test('Home card Details Back returns Home', async () => {
     const movie = makeItem('home-details', 'Film Home', 'movie', 1);
     const { harness, writes, counters } = makeHarness([movie]);
-    await cardNamed(harness.getElement('#recent-row').children, 'Film Home').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#recent-row').children, 'Film Home'));
     assert.equal(harness.hooks.state.activeView, 'details');
     assert.equal(harness.hooks.state.detailReturnView, 'home');
     assertDetailBackName(harness, 'Home details');
@@ -1616,7 +1616,7 @@ test('Details Back restores its Home or Library source and detail close always r
     await harness.getElement('#library-page-next').dispatch('click');
     assert.equal(harness.hooks.state.libraryPage, 2);
     const card = cardNamed(harness.getElement('#library-grid').children, 'Film 001');
-    await card.dispatch('click');
+    await openCardDetails(card);
     assert.equal(harness.hooks.state.detailReturnView, 'library');
     assertDetailBackName(harness, 'Library details');
     const libraryReplacements = counters.get('#library-grid')();
@@ -1642,7 +1642,7 @@ test('Details Back restores its Home or Library source and detail close always r
     await searchInput.dispatch('input');
     await harness.getElement('#search-page-next').dispatch('click');
     assert.equal(harness.hooks.state.searchPage, 2);
-    await cardNamed(harness.getElement('#search-results').children, 'Film 049').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#search-results').children, 'Film 049'));
     assert.equal(harness.hooks.state.detailReturnView, 'home');
     assertDetailBackName(harness, 'Search details');
     const searchReplacements = counters.get('#search-results')();
@@ -1678,7 +1678,7 @@ test('Details Back restores its Home or Library source and detail close always r
     };
     const { harness, writes } = makeHarness([series]);
     harness.hooks.openLibrary('series');
-    await cardNamed(harness.getElement('#library-grid').children, 'Serie Library').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#library-grid').children, 'Serie Library'));
     assert.equal(harness.hooks.state.detailReturnView, 'library');
     assertDetailBackName(harness, 'Series details');
     await harness.getElement('#detail-play').dispatch('click');
@@ -1700,7 +1700,7 @@ test('Details Back restores its Home or Library source and detail close always r
     const movie = makeItem('close-library', 'Film Close', 'movie', 1);
     const { harness, writes } = makeHarness([movie]);
     harness.hooks.openLibrary('movie');
-    await cardNamed(harness.getElement('#library-grid').children, 'Film Close').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#library-grid').children, 'Film Close'));
     assert.equal(harness.hooks.state.detailReturnView, 'library');
     await harness.getElement('#detail-close').dispatch('click');
     assert.equal(harness.hooks.state.activeView, 'home', 'Close remains an explicit Home action');
@@ -1751,7 +1751,7 @@ test('Escape returns from Details to its source and is a no-op in other views', 
   await t.test('Home Details returns Home and keeps the generic detail Back label', async () => {
     const movie = makeItem('escape-home', 'Film Home Escape');
     const { harness, writes } = createHarness([movie]);
-    await cardNamed(harness.getElement('#recent-row').children, movie.title).dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#recent-row').children, movie.title));
     assert.equal(harness.hooks.state.activeView, 'details');
     assert.equal(harness.hooks.state.detailReturnView, 'home');
     assertDetailBackName(harness, 'Home Details');
@@ -1768,7 +1768,7 @@ test('Escape returns from Details to its source and is a no-op in other views', 
     const { harness, writes } = createHarness(movies);
     harness.hooks.openLibrary('movie');
     await harness.getElement('#library-page-next').dispatch('click');
-    await cardNamed(harness.getElement('#library-grid').children, 'Escape Film 001').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#library-grid').children, 'Escape Film 001'));
     assert.equal(harness.hooks.state.activeView, 'details');
     assert.equal(harness.hooks.state.detailReturnView, 'library');
     assertDetailBackName(harness, 'Library Details');
@@ -1791,7 +1791,7 @@ test('Escape returns from Details to its source and is a no-op in other views', 
     searchInput.value = 'Escape Film';
     await searchInput.dispatch('input');
     await harness.getElement('#search-page-next').dispatch('click');
-    await cardNamed(harness.getElement('#search-results').children, 'Escape Film 049').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#search-results').children, 'Escape Film 049'));
     assert.equal(harness.hooks.state.activeView, 'details');
     assert.equal(harness.hooks.state.detailReturnView, 'home');
     assertDetailBackName(harness, 'Search Details');
@@ -1823,6 +1823,102 @@ test('Escape returns from Details to its source and is a no-op in other views', 
     assert.equal(harness.hooks.state.activeView, 'library', 'Player Back remains independent from Escape');
     assert.equal(writes.length, 0, 'Escape and Player Back navigation do not persist progress');
   });
+});
+
+test('Media Center cards expose independent, keyboard-operable Details and Play controls', async (t) => {
+  const item = {
+    id: 'card-controls',
+    type: 'movie',
+    title: 'Carte contrôles',
+    grantId: 'synthetic-grant',
+    relativePath: 'Synthetic/carte-controles.mp4',
+    mediaPath: 'Synthetic/carte-controles.mp4',
+    addedAt: 1,
+  };
+  const makeHarness = () => {
+    const harness = loadCatalogSaveHarness({ includeHomeNavigation: true, playerControls: true });
+    harness.hooks.state.items = [item];
+    harness.hooks.state.progressReady = true;
+    harness.hooks.state.progress = { items: {} };
+    const writes = [];
+    harness.hooks.state.client = {
+      fileUrl(grantId, path) { return `https://guuu.test/peergos-api/v0/folder/${grantId}/${path}`; },
+      async writeData(name, snapshot) {
+        writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+        return 200;
+      },
+    };
+    harness.hooks.bindEvents();
+    harness.hooks.renderHome();
+    return { harness, writes, card: harness.getElement('#recent-row').children[0] };
+  };
+  const assertActionTree = (card) => {
+    assert.equal(card.tagName, 'ARTICLE');
+    assert.equal(card.getAttribute('role'), null, 'the wrapper is not exposed as a button');
+    assert.equal(card.tabIndex, -1, 'the noninteractive card wrapper is not in the Tab order');
+    const details = detailsButton(card);
+    const play = playButton(card);
+    assert.ok(card.children.includes(details) && card.children.includes(play), 'Details and Play are direct sibling controls');
+    assert.equal(details.tagName, 'BUTTON');
+    assert.equal(play.tagName, 'BUTTON');
+    assert.equal(details.getAttribute('aria-label'), `Afficher ${item.title}`);
+    assert.equal(play.getAttribute('aria-label'), `Lire ${item.title}`);
+    const hasInteractiveDescendant = (node) => node.children.some((child) =>
+      ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA'].includes(child.tagName)
+      || ['button', 'link', 'checkbox', 'radio', 'switch'].includes(child.getAttribute('role') || '')
+      || hasInteractiveDescendant(child));
+    assert.equal(hasInteractiveDescendant(details), false, 'the Details button contains no interactive descendants');
+    assert.equal(hasInteractiveDescendant(play), false, 'the Play button contains no interactive descendants');
+    return { details, play };
+  };
+  const assertNoWrites = (writes) => assert.equal(writes.length, 0, 'card navigation does not save progress');
+
+  await t.test('DOM semantics and accessible names keep both native buttons independent', () => {
+    const { card } = makeHarness();
+    assertActionTree(card);
+  });
+
+  await t.test('clicking Details opens only Details', async () => {
+    const { harness, writes, card } = makeHarness();
+    const { details } = assertActionTree(card);
+    await details.dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'details');
+    assert.strictEqual(harness.hooks.state.selected, item);
+    assertNoWrites(writes);
+  });
+
+  await t.test('clicking Play opens only Player', async () => {
+    const { harness, writes, card } = makeHarness();
+    const { play } = assertActionTree(card);
+    await play.dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'player');
+    assert.strictEqual(harness.hooks.state.activeMedia, item);
+    assert.equal(harness.hooks.state.selected, null, 'Play does not first navigate to or select Details');
+    assertNoWrites(writes);
+  });
+
+  for (const key of ['Enter', ' ']) {
+    await t.test(`${key === ' ' ? 'Space' : key} activates Details without preventing the native button click`, async () => {
+      const { harness, writes, card } = makeHarness();
+      const { details } = assertActionTree(card);
+      await activateCardButtonByKeyboard(details, key);
+      assert.equal(details.lastDispatchedEvent.type, 'click', 'the native click follows an unprevented keydown');
+      assert.equal(harness.hooks.state.activeView, 'details');
+      assert.strictEqual(harness.hooks.state.selected, item);
+      assertNoWrites(writes);
+    });
+
+    await t.test(`${key === ' ' ? 'Space' : key} activates Play without opening Details`, async () => {
+      const { harness, writes, card } = makeHarness();
+      const { play } = assertActionTree(card);
+      await activateCardButtonByKeyboard(play, key);
+      assert.equal(play.lastDispatchedEvent.type, 'click', 'the native click follows an unprevented keydown');
+      assert.equal(harness.hooks.state.activeView, 'player');
+      assert.strictEqual(harness.hooks.state.activeMedia, item);
+      assert.equal(harness.hooks.state.selected, null, 'keyboard Play never triggers the sibling Details action');
+      assertNoWrites(writes);
+    });
+  }
 });
 
 test('Media Center Details navigation moves visible focus and preserves keyboard context without writes', async (t) => {
@@ -1885,7 +1981,7 @@ test('Media Center Details navigation moves visible focus and preserves keyboard
   await t.test('clicking a Home card focuses Details, and Retour returns focus to the visible Home title', async () => {
     const movie = makeItem('focus-home', 'Focus Home');
     const { harness, writes } = createHarness([movie]);
-    await cardNamed(harness.getElement('#recent-row').children, movie.title).dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#recent-row').children, movie.title));
     assert.equal(harness.hooks.state.activeView, 'details');
     assert.equal(harness.getElement('#detail-title').textContent, movie.title);
     focusIs(harness, '#detail-title', 'click activation focuses the newly displayed Details title');
@@ -1900,8 +1996,7 @@ test('Media Center Details navigation moves visible focus and preserves keyboard
     const movie = makeItem('focus-enter', 'Focus Enter');
     const { harness, writes } = createHarness([movie]);
     const card = cardNamed(harness.getElement('#recent-row').children, movie.title);
-    card.focus();
-    await card.dispatch('keydown', { key: 'Enter' });
+    await activateCardButtonByKeyboard(detailsButton(card), 'Enter');
     assert.equal(harness.hooks.state.activeView, 'details', 'Enter activates the focused media card');
     focusIs(harness, '#detail-title', 'keyboard activation moves focus into the new view');
     pressEscape(harness);
@@ -1909,7 +2004,7 @@ test('Media Center Details navigation moves visible focus and preserves keyboard
     focusIs(harness, '#hero-title', 'Escape restores focus to visible Home content');
 
     harness.hooks.openLibrary('movie');
-    await cardNamed(harness.getElement('#library-grid').children, movie.title).dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#library-grid').children, movie.title));
     await harness.getElement('#detail-close').dispatch('click');
     assert.equal(harness.hooks.state.activeView, 'home', 'Close continues to return Home');
     focusIs(harness, '#hero-title', 'closing Details places focus at Home content');
@@ -1925,7 +2020,7 @@ test('Media Center Details navigation moves visible focus and preserves keyboard
     harness.hooks.openLibrary('movie');
     await harness.getElement('#library-page-next').dispatch('click');
     const card = cardNamed(harness.getElement('#library-grid').children, 'Library Focus 001');
-    await card.dispatch('keydown', { key: 'Enter' });
+    await activateCardButtonByKeyboard(detailsButton(card), 'Enter');
     assert.equal(harness.hooks.state.activeView, 'details');
     focusIs(harness, '#detail-title', 'Library card Enter focuses Details');
     await harness.getElement('#detail-play').dispatch('click');
@@ -1953,7 +2048,7 @@ test('Media Center Details navigation moves visible focus and preserves keyboard
     searchInput.value = 'Search Focus';
     await searchInput.dispatch('input');
     await harness.getElement('#search-page-next').dispatch('click');
-    await cardNamed(harness.getElement('#search-results').children, 'Search Focus 049').dispatch('click');
+    await openCardDetails(cardNamed(harness.getElement('#search-results').children, 'Search Focus 049'));
     focusIs(harness, '#detail-title', 'search result activation focuses Details');
     pressEscape(harness);
     assert.equal(harness.hooks.state.activeView, 'home');
@@ -3239,11 +3334,12 @@ function catalogSaveTestElement(tagName = 'div', focusState = null) {
     hidden: false,
     disabled: false,
     className: '',
-    tabIndex: 0,
+    tabIndex: String(tagName).toUpperCase() === 'BUTTON' ? 0 : -1,
     value: '',
     src: '',
     alt: '',
     loading: '',
+    lastDispatchedEvent: null,
     classList: {
       add(name) { classes.add(name); },
       remove(name) { classes.delete(name); },
@@ -3277,6 +3373,7 @@ function catalogSaveTestElement(tagName = 'div', focusState = null) {
         preventDefault() { this.defaultPrevented = true; },
         stopPropagation() {},
       };
+      this.lastDispatchedEvent = event;
       return Promise.all((listeners.get(type) || []).map((callback) => callback(event)));
     },
     setAttribute(name, value) { attributes.set(name, String(value)); },
@@ -3525,7 +3622,27 @@ function catalogPendingDocument(value) {
 }
 
 function paginationCardTitle(card) {
-  return String(card.getAttribute('aria-label') || '').replace(/^Afficher\s+/, '');
+  const details = card.children.find((child) => child.className === 'card-details');
+  const label = details?.getAttribute('aria-label') || card.getAttribute('aria-label') || '';
+  return String(label).replace(/^(?:Afficher|Détails)\s+/, '');
+}
+
+function detailsButton(card) {
+  const button = card.children.find((child) => child.className === 'card-details');
+  assert.ok(button, 'each synthetic media card exposes a sibling Details control');
+  return button;
+}
+
+async function openCardDetails(card) {
+  return detailsButton(card).dispatch('click');
+}
+
+async function activateCardButtonByKeyboard(button, key) {
+  assert.ok(['Enter', ' '].includes(key), 'native button activation uses Enter or Space');
+  button.focus();
+  await button.dispatch('keydown', { key });
+  const keydown = button.lastDispatchedEvent;
+  if (!keydown?.defaultPrevented) await button.dispatch('click');
 }
 
 test('Media Center paginates category and search grids and keeps only the latest 12 resume cards', async () => {
