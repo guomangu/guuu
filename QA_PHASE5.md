@@ -30,24 +30,28 @@ python3 -m unittest -v tests.phase5.test_phase5_ingestion_runner
 Validations complémentaires depuis la racine du dépôt :
 
 ```sh
-python3 -m py_compile ingest-media.py tools/test_phase5_ingestion.py tests/phase5/test_ingest_media.py
+python3 -m py_compile ingest-media.py tools/test_phase5_ingestion.py tests/phase5/test_phase5_ingestion_runner.py tests/phase5/test_ingest_media.py
 python3 -m json.tool ingest-metadata.schema.json >/dev/null
 git diff --check
 ```
 
 ### Résultats Cycle 46
 
-À compléter après exécution et intégration du point d’entrée :
-
-- Suite de régressions du runner : **à confirmer**.
-- `python3 tools/test_phase5_ingestion.py` sur un checkout Git propre avec un venv temporaire : **à confirmer**.
-- Nettoyage vérifié après succès et échec d’installation/de test : **à confirmer**.
-- `py_compile`, parsing JSON et `git diff --check` : **à confirmer**.
+- `python3 -m unittest -v tests.phase5.test_phase5_ingestion_runner` : **7/7 réussis**.
+- Lancement du script par chemin absolu depuis un répertoire externe sur une archive Git propre de `24da7be` : installation du lock réussie, module `tests.phase5.test_ingest_media` **76/76**, code retour **0**.
+- L'installation a utilisé le cache pip; aucun accès réseau n'a été exercé. Elle a installé les cinq distributions du lock : `attrs==26.1.0`, `jsonschema==4.26.0`, `jsonschema-specifications==2025.9.1`, `referencing==0.37.0` et `rpds-py==2026.9.1`.
+- La suite runner vérifie la suppression du venv temporaire après succès et après échec d'installation ou de tests, ainsi que la propagation des codes de retour. Après l'exécution sur l'archive, aucun dossier `guuu-phase5-ingestion-*` ne restait.
+- `python3 -m py_compile ingest-media.py tools/test_phase5_ingestion.py tests/phase5/test_phase5_ingestion_runner.py tests/phase5/test_ingest_media.py` : **PASS**.
+- `git diff --check 07e6aab..HEAD` : **PASS**.
 
 Ce point d’entrée n’exécute que le module `tests.phase5.test_ingest_media`.
 Il ne représente pas la totalité des modules Phase 5 : les tests de ressources,
 configuration Peergos/Podman et preview nécessitent leurs propres commandes et
 garde-fous et ne sont ni lancés ni déclarés passants ici.
+Cycle46 n’a lu aucun `.env`, n’a traité aucun média réel, n’a lancé aucun
+`ffmpeg`/`ffprobe`, `systemd-run`, cgroup ou service, et n’a contacté aucun
+endpoint produit, Peergos, S3 ou bucket. L’accès réseau éventuellement requis
+est uniquement celui de pip pour le lock test-only.
 
 ## Portée de la suite d’ingestion et dépendances
 
