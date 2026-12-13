@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 74 — profil d’essai mémoire :** runner ciblé **68/68**; `tools/run_validation.py` **6/6** (P3 133/133, calendrier 23/23, P4 157/157 sur 9 fichiers, Preview 61/61, P5 safe 23/23, audit manifests 8/8); `py_compile`, `git diff --check` et dry-run code 0 PASS (argv omis). Le modèle sépare `memory.max` (hard, au plus 30 % de `MemAvailable`, minimum guarded 256 MiB) et `memory.high` initial (palier swap host de 15/20/28/30 %, borné par le hard); `memory.swap.max=0` ne couvre que le cgroup. Le scénario synthétique 1845 MiB donne hard 553/high 276 MiB; high 150 sous hard 300 est accepté, hard 255 refusé. Premier préflight historique arrêté avant config/conteneur à 1694 MiB contre 1707 requis avec l’ancien seuil 512 MiB/30 %. Après 60 s, snapshot passif 1845 MiB/16 CPU et swap-in 15253.2/out 50894.5 KiB/s, tier 15 %. Trois essais runtime n’ont pas produit d’instance joignable: (1) hard/high 288 MiB, swap.max 0, CPU 2; `exit=137`, `OOMKilled=true`; (2) hard413/high206, mêmes contrôles cgroup; `exit=137`, `OOMKilled=false` après 27 s; (3) tier 28 %, hard readback ~648 MiB/high ~605 MiB, swap.max 0, CPU 2; initialement running, puis `exit=143`, `OOMKilled=false` après 18 s. Les extraits de logs sanitisés et observables cgroup/kernel ne donnent pas de cause racine complète; aucun marqueur explicite d’écriture S3 n’a été observé, ce qui ne prouve pas l’absence d’opérations internes. Des erreurs génériques/exception ont été observées. Sur la fenêtre passive 60 s avant l’essai 3, MemAvailable 1999→2061 MiB, swap-in/out 490.5/75.3 KiB/s (tier 28 %). GET/HEAD anonymes `10.8.0.4:8888/:3333` expirent (curl 28), domaines `guuu.fr`/`api.guuu.fr` retournent 521. Les trois conteneurs de test sont arrêtés mais conservés; aucun `rm`, volume/config effacé ni changement du legacy. Aucun login, compte/grant, upload, test objet, accès direct S3 ou média; Peergos a démarré avec la configuration S3 existante et les effets internes éventuels restent inconnus. Cycle **BLOCKED**; reprise après ressources soutenues donnant un hard de 768 MiB à 30 % (au moins 2.56 GiB de `MemAvailable` et 768 MiB de marge parent) et routes joignables; cela ne promet pas un service utile. BrowserOS **BLOQUÉE/NON EXÉCUTÉE** faute de MCP. Voir [`QA_CYCLE74.md`](QA_CYCLE74.md).
 - **Cycle 75 — budgets adaptatifs :** `python3 tools/run_validation.py` PASS **6/6** suites nommées : Media Center P3 **133/133**, release catalog **23/23**, Phase 4 agrégée **157/157 sur 9 fichiers** (file d’upload comprise), Preview **61/61**, Phase 5 safe **23/23**, audit des manifests **8/8**. Le test ciblé `python3 -m unittest tests.phase5.test_run_peergos_podman` PASS **60/60**. Son compte est passé de 63 à 60 car les anciens tests de veto swap seul ont été retirés et remplacés par des tests de paliers/pression mémoire; aucun test n’a échoué. `py_compile`, `node --check` des scripts client et `git diff --check 6fda1b2..HEAD` PASS. Les tests simulés ne constituent pas un essai Peergos réel. Le préflight de démarrage limite le budget RAM par la part configurée, modulée par les paliers swap host (≤64 KiB/s 30 %, >64–512 28 %, >512–1024 20 %, >1024 15 %), sans veto swap isolé; ces compteurs host ne sont mesurés qu’au démarrage. En runtime, le contrôleur ne relit pas `/proc/vmstat` : il ajuste `memory.high` selon `PEERGOS_RESOURCE_SHARE_PERCENT × MemAvailable`, borné par le hard cap fixe `memory.max`. Le quota CPU dépend séparément de la part configurée de l’idle, avec un floor de survie 0,01 CPU visible. `memory.swap.max=0` avec readback borne uniquement le cgroup Peergos; cela ne limite ni n’élimine le swap du host. Le Compose legacy reste statique et sans garantie de zéro swap. Dans le Media Center, `deviceMemory`/`hardwareConcurrency` abaissent le duty cycle initial comme indices advisory, puis le retard event-loop peut encore le réduire; un bloc de 1 MiB reste le maximum en vol. BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : Neo lancé (PID 13784), MCP absent de la session orchestrateur; aucun autre navigateur ni preview utilisé. Aucun service/runtime, `.env`, compte, grant, S3, média ou appareil réel consulté; aucune validation matérielle ou garantie d’opération utile à faible budget. Voir [`QA_CYCLE75.md`](QA_CYCLE75.md).
 - **Cycle 71 — permissions Peergos : contrôle ciblé 8/8; suite Preview 61/61; Phase 4 agrégée 157/157 sur 9 fichiers.** Le manifeste PDF Studio ne demande plus `EDIT_CHOSEN_FILE` : son code lit la source et exporte par `/save/`; l’édition directe reste limitée aux apps qui modifient un fichier choisi. `tools/audit_peergos_permissions.py` contrôle les huit manifests et les classes de routes first-party, avec les grants write validés séparément des permissions de manifeste. Le contrôle détecte des dérives synthétiques de permission, `/data/`, `/grants/`, `/save/` et de consentement runtime. `py_compile`, le test Node ciblé et `git diff --check` passent. Aucun `.env`, secret, service, instance Peergos, grant, bucket ou média n’a été utilisé. Voir [`QA_PERMISSION_AUDIT.md`](QA_PERMISSION_AUDIT.md) et [`PEERGOS_PERMISSION_AUDIT.md`](PEERGOS_PERMISSION_AUDIT.md); contrôle ciblé de drift statique, pas une analyse JavaScript exhaustive ni une validation runtime.
 - **Cycle 70 — sondes Preview : tests ciblés 9/9; suite `tests/preview` 53/53, zéro échec/skip.** Le serveur statique et la Preview API répondent sur `/__health` avec des réponses constantes GET/HEAD, sans `Server`, `Date`, CORS ni lecture de l’état applicatif. Le CLI `tools/check_preview.py` est testé uniquement avec des serveurs éphémères loopback; il rejette les destinations non privées et ne valide pas de service persistant/public/production. `py_compile` et `git diff --check` passent. Voir [`QA_PREVIEW_HEALTH.md`](QA_PREVIEW_HEALTH.md); ces sondes ne prouvent ni guuu.fr, ni auth/session, grant Peergos, S3 ou santé production.
@@ -332,24 +333,32 @@ ne sont pas validés. Voir [`QA_CYCLE75.md`](QA_CYCLE75.md).
 
 ### Cycle 74 — seuil d’essai mémoire réduit
 
-`PEERGOS_RESOURCE_MEMORY_MIN=512m` est un plancher configurable pour autoriser
-une tentative de démarrage gardée après vérification du budget calculé et de la
-marge cgroup parente. Ce chiffre n’est ni une mémoire minimale garantie par
-Peergos ni une garantie de fonctionnement normal; la recommandation produit
-reste 2 GiB. À un budget synthétique de 517 MiB, le calcul vise `memory.max` =
-`memory.high` = 517 MiB, `Xmx=258 MiB`, `Xms=64 MiB`, `memory.swap.max=0`.
-Environ 259 MiB restent hors du heap, mais Oracle distingue le heap de
-Metaspace et des allocations natives : cette marge n’est pas une preuve de RSS
-suffisante. Le contrôleur peut réduire `memory.high` sous 512 MiB et provoquer
-reclaim/throttling; si les besoins JVM/natifs atteignent le hard cap, l’OOM
-peut arrêter Peergos dans son cgroup. Les limites cgroup ne garantissent ni la
-stabilité générale du host ni un débit utile. Aucun service réel, média,
-compte, grant, ou S3 n’a été utilisé pour ce changement. L’orchestrateur a
-vérifié uniquement la présence de `PEERGOS_RESOURCE_MEMORY_MIN` dans le `.env`
-local, sans afficher son contenu : la clé est absente et le fichier n’a pas
-été modifié.
-Validations ciblées et agrégées : en attente du rerun final après intégration;
-voir [`QA_CYCLE74.md`](QA_CYCLE74.md).
+`PEERGOS_RESOURCE_MEMORY_MIN=256m` autorise seulement une tentative gardée sur
+le hard `memory.max`; ce n’est pas une mémoire minimale garantie par Peergos.
+La spécification recommande 2 GiB de mémoire totale Peergos/JVM pour l’usage
+normal; le hard cap `.env.example` reste 1536 MiB, inférieur à cette
+recommandation et inchangé. Le scénario synthétique 1845 MiB `MemAvailable` au
+tier swap 15 % donne hard 553/high 276 MiB; le heap calculé est la moitié du
+hard, et le `memory.high` initial peut être inférieur au seuil. Trois essais
+réels n’ont pas fourni d’instance HTTP joignable: le premier (hard/high 288 MiB)
+s’est terminé `exit=137`, `OOMKilled=true`; le deuxième (hard413/high206)
+`exit=137`, `OOMKilled=false` après 27 s; le troisième (readback hard ~648/high
+~605 MiB, tier 28 %) a été lu `running`, puis `exit=143`, `OOMKilled=false`
+18 s après. Le journal kernel consulté ne montre pas d’OOM pour les essais 2/3;
+Podman ne fournit pas de source explicative au dernier signal. Les traces
+sanitisées ont des classes d’exception et des erreurs S3 génériques sans code
+HTTP/S3 exploitable; absence de marqueur explicite d’écriture ne prouve pas
+l’absence d’opérations internes. Le conteneur de chaque essai est arrêté et
+conservé; volumes/config préservés, conteneur legacy intact. GET/HEAD anonymes
+`10.8.0.4:8888/:3333` expirent; `guuu.fr` et `api.guuu.fr` retournent 521.
+Cycle **BLOCKED**; reprise si les ressources soutenues permettent un hard de
+768 MiB à 30 % (au moins 2.56 GiB de `MemAvailable`, marge parent de 768 MiB)
+et si les routes sont joignables, sans garantie de service utile. Aucun login,
+compte/grant, upload, test objet, accès direct S3 ou traitement média; Peergos a
+démarré avec la configuration S3 existante et les effets internes éventuels sur
+le bucket ne sont pas vérifiés. BrowserOS **BLOQUÉE/NON EXÉCUTÉE** faute de MCP.
+Tests ciblés 68/68, agrégat 6/6, `py_compile`, `git diff --check` et dry-run
+PASS; voir [`QA_CYCLE74.md`](QA_CYCLE74.md).
 
 | App | Contrôles et actions présents | API / stockage | État, écarts et preuves |
 |---|---|---|---|
