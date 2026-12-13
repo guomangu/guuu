@@ -104,6 +104,31 @@ def _music_stage_process_entry(
         outcomes.put((worker_id, "error", f"{type(error).__name__}: {error}"))
 
 
+def _media_lock_process_entry(temporary_directory, acquired, release, outcomes):
+    """Acquire the real media flock under a process-local temporary directory."""
+    lock_fd = None
+    original_gettempdir = tempfile.gettempdir
+    tempfile.gettempdir = lambda: temporary_directory
+    try:
+        lock_fd = ingest_media._media_process_lock()
+        acquired.set()
+        if not release.wait(10):
+            raise TimeoutError("test did not release the media lock")
+        ingest_media.fcntl.flock(lock_fd, ingest_media.fcntl.LOCK_UN)
+        os.close(lock_fd)
+        lock_fd = None
+        outcomes.put((os.getpid(), "ok", ""))
+    except BaseException as error:
+        outcomes.put((os.getpid(), "error", f"{type(error).__name__}: {error}"))
+    finally:
+        tempfile.gettempdir = original_gettempdir
+        if lock_fd is not None:
+            try:
+                ingest_media.fcntl.flock(lock_fd, ingest_media.fcntl.LOCK_UN)
+            finally:
+                os.close(lock_fd)
+
+
 class SafePathTests(unittest.TestCase):
     def test_safe_name_removes_path_components_and_control_chars(self):
         name = ingest_media.safe_name("../Film/../Saison\n01")
@@ -407,55 +432,173 @@ class FfmpegTests(unittest.TestCase):
             self.assertEqual("webvtt", calls[0][calls[0].index("-c:s") + 1])
             self.assertTrue((output_dir / "sub_fr.vtt").exists())
 
-    def test_run_program_applies_cgroup_limits_and_stops_timed_out_scope(self):
-        self.assertTrue(sys.platform.startswith("linux"), "the native CLI intentionally fails closed outside Linux cgroup v2")
-        units = []
-        build_command = ingest_media._systemd_media_command
+    def test_run_program_uses_limited_runner_and_stops_timed_out_scope(self):
+        if os.name != "posix" or ingest_media.fcntl is None:
+            self.skipTest("the media process lock uses POSIX flock")
 
-        def capture_unit(*args, **kwargs):
-            command, unit = build_command(*args, **kwargs)
+        units = []
+        launched_commands = []
+
+        def fake_systemd_command(argv, *, memory_limit_bytes, cpu_quota_percent):
+            self.assertEqual(["ffmpeg", "-version"], argv)
+            self.assertEqual(256 * 1024**2, memory_limit_bytes)
+            self.assertEqual(30, cpu_quota_percent)
+            unit = f"synthetic-{len(units) + 1}.scope"
             units.append(unit)
+            command = ["synthetic-systemd-run", "--", *argv]
+            launched_commands.append(command)
             return command, unit
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = io.BytesIO(b"bounded child\n")
+                self.stderr = io.BytesIO(b"")
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        processes = []
+
+        def fake_process_factory(command, **kwargs):
+            self.assertEqual(launched_commands[-1], command)
+            self.assertIs(subprocess.PIPE, kwargs["stdout"])
+            self.assertIs(subprocess.PIPE, kwargs["stderr"])
+            self.assertFalse(kwargs["shell"])
+            process = FakeProcess()
+            processes.append(process)
+            return process
 
         common_limits = {
             "memory_limit_bytes": 256 * 1024**2,
             "cpu_quota_percent": 30,
             "host_min_available_bytes": 512 * 1024**2,
         }
-        with (
-            mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=3 * 1024**3),
-            mock.patch.object(ingest_media, "_systemd_media_command", side_effect=capture_unit),
-        ):
-            completed = ingest_media.run_program(
-                [sys.executable, "-c", "print('bounded child')"],
-                timeout=5,
-                **common_limits,
-            )
-        self.assertEqual("bounded child", completed.stdout.strip())
-        self.assertEqual(0, completed.returncode)
-        self.assertEqual(1, len(units))
-        ingest_media._confirm_systemd_scope_inactive(units[0])
+        with tempfile.TemporaryDirectory() as lock_directory:
+            with mock.patch.object(ingest_media.tempfile, "gettempdir", return_value=lock_directory):
+                with (
+                    mock.patch.object(ingest_media, "_systemd_media_command", side_effect=fake_systemd_command),
+                    mock.patch.object(
+                        ingest_media.subprocess, "Popen",
+                        side_effect=AssertionError("run_program must use the injected fake process"),
+                    ),
+                    mock.patch.object(ingest_media, "_confirm_systemd_scope_inactive") as confirm_inactive,
+                ):
+                    completed = ingest_media.run_program(
+                        ["ffmpeg", "-version"],
+                        timeout=5,
+                        _process_factory=fake_process_factory,
+                        _headroom_checker=lambda: None,
+                        _initial_budget_waiter=lambda quota, **_kwargs: (quota, {0: (1, 1)}),
+                        **common_limits,
+                    )
+                self.assertEqual("bounded child", completed.stdout.strip())
+                self.assertEqual(0, completed.returncode)
+                self.assertEqual(1, len(units))
+                confirm_inactive.assert_called_once_with(units[0])
 
-        with (
-            mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=3 * 1024**3),
-            mock.patch.object(ingest_media, "_systemd_media_command", side_effect=capture_unit),
-        ):
-            with self.assertRaisesRegex(ingest_media.IngestError, "timed out after 1 seconds"):
-                ingest_media.run_program(
-                    [sys.executable, "-c", "import time; time.sleep(20)"],
-                    timeout=1,
-                    **common_limits,
-                )
-        self.assertEqual(2, len(units))
-        ingest_media._confirm_systemd_scope_inactive(units[1])
+                with (
+                    mock.patch.object(ingest_media, "_systemd_media_command", side_effect=fake_systemd_command),
+                    mock.patch.object(
+                        ingest_media.subprocess, "Popen",
+                        side_effect=AssertionError("run_program must use the injected fake process"),
+                    ),
+                    mock.patch.object(ingest_media, "_stop_systemd_scope", return_value=False) as stop_scope,
+                ):
+                    with self.assertRaisesRegex(ingest_media.IngestError, "timed out after 0 seconds"):
+                        ingest_media.run_program(
+                            ["ffmpeg", "-version"],
+                            timeout=0,
+                            _process_factory=fake_process_factory,
+                            _headroom_checker=lambda: None,
+                            _initial_budget_waiter=lambda quota, **_kwargs: (quota, {0: (1, 1)}),
+                            **common_limits,
+                        )
+                self.assertEqual(2, len(units))
+                stop_scope.assert_called_once_with(units[1])
+                self.assertEqual(2, len(processes))
+                self.assertEqual(2, len(launched_commands))
 
     def test_native_runner_fails_closed_when_systemd_cgroup_runner_is_unavailable(self):
-        with (
-            mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=3 * 1024**3),
-            mock.patch.object(ingest_media.shutil, "which", return_value=None),
-        ):
-            with self.assertRaisesRegex(ingest_media.IngestError, "systemd-run/systemctl est requis"):
-                ingest_media.run_program([sys.executable, "-c", "raise SystemExit(99)"])
+        with tempfile.TemporaryDirectory() as lock_directory:
+            with (
+                mock.patch.object(ingest_media.tempfile, "gettempdir", return_value=lock_directory),
+                mock.patch.object(ingest_media, "read_host_mem_available_bytes", return_value=3 * 1024**3),
+                mock.patch.object(ingest_media.shutil, "which", return_value=None),
+            ):
+                factory = mock.Mock(side_effect=AssertionError("process factory must not run"))
+                with self.assertRaisesRegex(ingest_media.IngestError, "systemd-run/systemctl est requis"):
+                    ingest_media.run_program(
+                        [sys.executable, "-c", "raise SystemExit(99)"],
+                        _process_factory=factory,
+                        _headroom_checker=lambda: None,
+                        _initial_budget_waiter=lambda quota, **_kwargs: (quota, {0: (1, 1)}),
+                    )
+                factory.assert_not_called()
+                self.assertTrue((Path(lock_directory) / f"guuu-ffmpeg-{os.getuid()}.lock").exists())
+
+    def test_media_process_lock_preserves_same_directory_contention(self):
+        if os.name != "posix" or ingest_media.fcntl is None:
+            self.skipTest("the media process lock uses POSIX flock")
+
+        with tempfile.TemporaryDirectory() as lock_directory:
+            with mock.patch.object(ingest_media.tempfile, "gettempdir", return_value=lock_directory):
+                first_fd = ingest_media._media_process_lock()
+                unexpected_second_fd = None
+                try:
+                    with self.assertRaisesRegex(ingest_media.IngestError, "Une autre tâche FFmpeg est déjà active"):
+                        unexpected_second_fd = ingest_media._media_process_lock()
+                finally:
+                    if unexpected_second_fd is not None:
+                        ingest_media.fcntl.flock(unexpected_second_fd, ingest_media.fcntl.LOCK_UN)
+                        os.close(unexpected_second_fd)
+                    ingest_media.fcntl.flock(first_fd, ingest_media.fcntl.LOCK_UN)
+                    os.close(first_fd)
+
+    def test_media_process_lock_isolated_directories_allow_parallel_processes(self):
+        if os.name != "posix" or ingest_media.fcntl is None:
+            self.skipTest("the media process lock uses POSIX flock")
+        try:
+            context = multiprocessing.get_context("spawn")
+        except ValueError:
+            self.skipTest("spawn multiprocessing context is unavailable")
+
+        with tempfile.TemporaryDirectory() as first_directory, tempfile.TemporaryDirectory() as second_directory:
+            first_acquired = context.Event()
+            second_acquired = context.Event()
+            release = context.Event()
+            outcomes = context.Queue()
+            processes = [
+                context.Process(
+                    target=_media_lock_process_entry,
+                    args=(directory, acquired, release, outcomes),
+                )
+                for directory, acquired in (
+                    (first_directory, first_acquired),
+                    (second_directory, second_acquired),
+                )
+            ]
+            for process in processes:
+                process.start()
+            try:
+                both_acquired = first_acquired.wait(10) and second_acquired.wait(10)
+                self.assertTrue(both_acquired, "both isolated media locks should be held concurrently")
+            finally:
+                release.set()
+                for process in processes:
+                    process.join(10)
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(5)
+
+            self.assertTrue(all(process.exitcode == 0 for process in processes), [p.exitcode for p in processes])
+            self.assertEqual(
+                {(process.pid, "ok", "") for process in processes},
+                {outcomes.get(timeout=2) for _ in processes},
+            )
+            lock_name = f"guuu-ffmpeg-{os.getuid()}.lock"
+            self.assertTrue((Path(first_directory) / lock_name).is_file())
+            self.assertTrue((Path(second_directory) / lock_name).is_file())
 
 
 class StagingTests(unittest.TestCase):
