@@ -1595,3 +1595,43 @@ retenu. Score : **I=7, A=10, E=1, S=(I×A)/E=70**.
 Les validations intégrées et la revue BrowserOS de cette correction sont
 consignées dans [`QA_CYCLE68.md`](QA_CYCLE68.md) et dans la matrice
 fonctionnelle; leurs périmètres et limites restent distincts.
+
+## Phase Cast — frontière sûre du lecteur Peergos
+
+### Audit interne et sources comparées
+
+Le lecteur lit une URL de fichier construite depuis un grant Peergos. Le contrat
+Custom Apps documente que les requêtes partent via le service worker puis le
+contexte Peergos parent, où les permissions sont contrôlées. Le receiver d’un
+téléviseur n’a pas ce contexte. Aucun modèle d’autorisation receiver, app TV,
+pairing, canal de lecture distant ou synchronisation remote n’existe dans le
+code.
+
+| Source | Comparaison documentaire | Idée retenue / limite |
+|---|---|---|
+| [Peergos Custom Apps](https://book.peergos.org/features/apps.html) | Contrat public Peergos; aucune implémentation reprise. | Ne pas transformer le grant du contexte app en URL destinée à un périphérique distant. |
+| [Google Cast Web Sender](https://developers.google.com/cast/docs/web_sender/integrate) et [Default Receiver](https://developers.google.com/cast/docs/web_receiver) | SDK Sender chargé depuis gstatic; le Default Receiver lit l’URL remise par le Sender. | Aucun SDK/CDN ajouté; le receiver actuel ne peut ni contrôler ni autoriser la route privée. |
+| [WebKit AirPlay](https://webkit.org/blog/15036/how-to-use-media-source-extensions-with-airplay/) et [API Safari](https://developer.apple.com/documentation/webkitjs/adding_an_airplay_button_to_your_safari_media_controls) | Handoff exige une URL unique que le receiver peut lire; l’API native ne fournit pas le contexte Peergos parent. | Ne pas activer le picker pour la route grant actuelle. |
+| [W3C Remote Playback](https://www.w3.org/TR/remote-playback/) | Standard en Candidate Recommendation Draft; le navigateur choisit source/transport, avec consentement de l’utilisateur au périphérique. | Une source URL peut être transmise au receiver; API générique non activée sur une capability Peergos. |
+| [Samsung Smart View JavaScript Sender](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/sender-apps/javascript-sender-app.html), [prérequis](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/getting-started.html), [modèles supportés](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/supported-device/supported-tvs.html) | Sender et receiver sont requis; modèle/région bornés; l’API complète exige notamment un App ID publié. | Pas de sender/receiver Samsung ni de distribution TV dans ce dépôt. |
+
+Aucun code externe, SDK, bundle ou licence d’implémentation n’est repris ou
+ajouté; seules les documentations officielles ont été comparées. L’article
+WebKit précise qu’AirPlay utilise une URL de lecture accessible au téléviseur;
+le fichier Peergos courant est servi via une route de grant qui dépend du
+service worker/app parent. Il est donc refusé de transmettre cette URL au
+receiver sans architecture et approbation explicites.
+
+### Priorisation
+
+Les scores sont des estimations relatives de l’équipe, sur 10.
+
+| Option | I | A | E | S=(I×A)/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Contrôle UI désactivé avec explication, Remote Playback natif bloqué; lecteur local et progression conservés | 7 | 10 | 1 | 70 | Retenue comme tranche fail-closed et honnête; ce n’est pas une fonctionnalité de cast. |
+| Transmettre directement l’URL grant au receiver (Google Cast, AirPlay ou Remote Playback) | 10 | 1 | 2 | 5 | Rejetée car A<5; le receiver n’a pas l’autorisation du contexte Peergos et la route expose une capacité privée. |
+| Receiver TV appairé avec identité et canal local de session E2EE, droits éphémères, révocation, transport/seek et progression | 10 | 10 | 10 | 10 | Blocage d’architecture; reconsidérer après décision explicite et provisionnement du receiver. |
+
+Les tests automatisés portent sur le markup local seulement. Aucun navigateur
+Safari, téléviseur Apple, Chromecast, Android TV ou Samsung TV réel n’a été
+utilisé; la compatibilité hardware reste à établir par modèle/version.
