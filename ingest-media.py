@@ -1485,6 +1485,9 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
     unknown = set(value) - allowed
     if unknown:
         raise IngestError("Metadata contains fields outside the supported schema.")
+    for field in ("trackNumber", "discNumber"):
+        if field in value and value[field] is None:
+            raise IngestError(f"Metadata {field} has an invalid value.")
     normalized = {key: item for key, item in value.items() if item is not None}
     media_type = normalized["type"]
     required_file = {"movie": "videoFile", "episode": "videoFile", "music": "audioFile",
