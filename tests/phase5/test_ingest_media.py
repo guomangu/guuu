@@ -1142,6 +1142,71 @@ class StagingTests(unittest.TestCase):
             self.assertFalse("audioFile" in metadata)
             assert_schema_record(self, metadata)
 
+    def test_comic_stage_rejects_metadata_over_schema_limits_without_publication(self):
+        invalid_fields = (
+            ("overview", "x" * 20001),
+            ("credits", "x" * 501),
+            ("volume_number", 0),
+            ("volume_number", 10000),
+            ("page_count", 100001),
+        )
+        for field, value in invalid_fields:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "issue.cbz"
+                original = b"tiny synthetic comic fixture"
+                source.write_bytes(original)
+                output = root / "out"
+                args = type("Args", (), {
+                    "input": str(source), "output_dir": str(output), "category": "comics",
+                    "title": "Issue", "artist": None, "year": 2021,
+                    "overview": "Synthetic issue",
+                })()
+                setattr(args, field, value)
+
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media.stage_command(args)
+
+                staged = output / "BD" / "Issue" / source.name
+                sidecar = staged.parent / "metadata.json"
+                self.assertFalse(staged.exists(), "invalid metadata must be rejected before copying the source")
+                self.assertFalse(sidecar.exists(), "invalid metadata must not publish metadata.json")
+                self.assertEqual(original, source.read_bytes())
+                self.assertEqual([], list(root.rglob("*.part*")))
+
+    def test_comic_stage_accepts_exact_schema_boundaries(self):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        for label, volume, pages in (("minimum", 1, 1), ("maximum", 9999, 100000)):
+            with self.subTest(boundary=label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "issue.cbz"
+                original = b"tiny synthetic comic fixture"
+                source.write_bytes(original)
+                output = root / "out"
+                args = type("Args", (), {
+                    "input": str(source), "output_dir": str(output), "category": "comics",
+                    "title": "Issue", "artist": None, "year": 2021,
+                    "overview": "x" * 20000, "credits": "c" * 500,
+                    "volume_number": volume, "page_count": pages,
+                })()
+
+                ingest_media.stage_command(args)
+
+                staged = output / "BD" / "Issue" / source.name
+                sidecar = staged.parent / "metadata.json"
+                metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+                validator.validate(metadata)
+                self.assertEqual(volume, metadata["volumeNumber"])
+                self.assertEqual(pages, metadata["pageCount"])
+                self.assertEqual(500, len(metadata["credits"]["text"]))
+                self.assertEqual(20000, len(metadata["overview"]))
+                self.assertEqual(original, source.read_bytes())
+                self.assertEqual(original, staged.read_bytes())
+
     def test_stage_refuses_to_replace_existing_output(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1253,6 +1318,204 @@ class VideoCommandTests(unittest.TestCase):
             self.assertEqual(original, source.read_bytes())
             assert_schema_record(self, episode_metadata)
             assert_schema_record(self, series_metadata)
+
+    def test_tv_ingest_rejects_episode_numbers_outside_schema_bounds_without_outputs(self):
+        invalid_bounds = (
+            ("seasonNumber", 1000, 1),
+            ("episodeNumber", 1, 10000),
+        )
+        for field, season, episode in invalid_bounds:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "episode-source.mkv"
+                original = b"tiny synthetic episode source"
+                source.write_bytes(original)
+                output = root / "selected-output"
+                args = self._args(source, output, "tv", season, episode)
+                streams = [
+                    {"codec_type": "video", "codec_name": "h264"},
+                    {"codec_type": "audio", "codec_name": "aac"},
+                ]
+
+                def transcode(_source, destination, **_kwargs):
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(b"mock converted output")
+                    return {"strategy": "remux-copy", "videoCodec": "h264", "audioCodecs": ["aac"]}
+
+                with (
+                    mock.patch.object(ingest_media, "load_media_limits", return_value={
+                        "MEDIA_FFMPEG_THREADS": 1,
+                        "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 30,
+                        "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60,
+                        "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+                        "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+                        "MEDIA_MAX_INPUT_BYTES": 1024**2,
+                        "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+                    }),
+                    mock.patch.object(ingest_media, "require_program", side_effect=lambda name: name),
+                    mock.patch.object(ingest_media, "probe_media", return_value={"streams": streams}),
+                    mock.patch.object(ingest_media, "transcode_video", side_effect=transcode) as transcode_mock,
+                    mock.patch.object(ingest_media, "extract_subtitles", return_value=[]),
+                ):
+                    with self.assertRaises(ingest_media.IngestError):
+                        ingest_media.video_command(args)
+
+                transcode_mock.assert_not_called()
+                self.assertFalse(output.exists(), "invalid episode numbers must be rejected before publication")
+                self.assertEqual(original, source.read_bytes())
+
+    def test_tv_ingest_accepts_exact_season_and_episode_schema_boundaries(self):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        valid_bounds = (("minimum", 0, 1), ("maximum", 999, 9999))
+        for label, season, episode in valid_bounds:
+            with self.subTest(boundary=label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "episode-source.mkv"
+                original = b"tiny synthetic episode source"
+                source.write_bytes(original)
+                output = root / "selected-output"
+                args = self._args(source, output, "tv", season, episode)
+                streams = [
+                    {"codec_type": "video", "codec_name": "h264"},
+                    {"codec_type": "audio", "codec_name": "aac"},
+                ]
+
+                def transcode(_source, destination, **_kwargs):
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(b"mock converted output")
+                    return {"strategy": "remux-copy", "videoCodec": "h264", "audioCodecs": ["aac"]}
+
+                with (
+                    mock.patch.object(ingest_media, "load_media_limits", return_value={
+                        "MEDIA_FFMPEG_THREADS": 1,
+                        "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 30,
+                        "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60,
+                        "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+                        "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+                        "MEDIA_MAX_INPUT_BYTES": 1024**2,
+                        "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+                    }),
+                    mock.patch.object(ingest_media, "require_program", side_effect=lambda name: name),
+                    mock.patch.object(ingest_media, "probe_media", return_value={"streams": streams}),
+                    mock.patch.object(ingest_media, "transcode_video", side_effect=transcode),
+                    mock.patch.object(ingest_media, "extract_subtitles", return_value=[]),
+                ):
+                    ingest_media.video_command(args)
+
+                series_dir = output / "Series" / "Example Series (2024)"
+                episode_dir = series_dir / f"Saison {season:02d}" / f"S{season:02d}E{episode:02d} - Pilot"
+                episode_metadata = json.loads((episode_dir / "metadata.json").read_text(encoding="utf-8"))
+                series_metadata = json.loads((series_dir / "metadata.json").read_text(encoding="utf-8"))
+                validator.validate(episode_metadata)
+                validator.validate(series_metadata)
+                self.assertEqual(season, episode_metadata["seasonNumber"])
+                self.assertEqual(episode, episode_metadata["episodeNumber"])
+                self.assertEqual(original, source.read_bytes())
+
+    def test_tv_subtitle_language_name_is_normalized_to_a_schema_valid_tag(self):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "episode-source.mkv"
+            original = b"tiny synthetic episode source"
+            source.write_bytes(original)
+            output = root / "selected-output"
+            args = self._args(source, output, "tv", 1, 2)
+            streams = [
+                {"codec_type": "video", "codec_name": "h264"},
+                {"codec_type": "audio", "codec_name": "aac"},
+                {"codec_type": "subtitle", "codec_name": "subrip", "index": 2,
+                 "tags": {"language": "english"}},
+            ]
+
+            def transcode(_source, destination, **_kwargs):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(b"mock converted output")
+                return {"strategy": "remux-copy", "videoCodec": "h264", "audioCodecs": ["aac"]}
+
+            def extract_vtt(argv, **_kwargs):
+                Path(argv[-1]).write_bytes(b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nsynthetic\n")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(ingest_media, "load_media_limits", return_value={
+                    "MEDIA_FFMPEG_THREADS": 1,
+                    "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 30,
+                    "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60,
+                    "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+                    "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+                    "MEDIA_MAX_INPUT_BYTES": 1024**2,
+                    "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+                }),
+                mock.patch.object(ingest_media, "require_program", side_effect=lambda name: name),
+                mock.patch.object(ingest_media, "probe_media", return_value={"streams": streams}),
+                mock.patch.object(ingest_media, "transcode_video", side_effect=transcode),
+                mock.patch.object(ingest_media, "run_program", side_effect=extract_vtt),
+            ):
+                ingest_media.video_command(args)
+
+            episode_metadata_path = (
+                output / "Series" / "Example Series (2024)" / "Saison 01" /
+                "S01E02 - Pilot" / "metadata.json"
+            )
+            metadata = json.loads(episode_metadata_path.read_text(encoding="utf-8"))
+            validator.validate(metadata)
+            language_tag = metadata["subtitles"][0]["lang"]
+            self.assertNotEqual("english", language_tag)
+            self.assertEqual(original, source.read_bytes())
+
+    def test_tv_ingest_rejects_more_than_thirty_two_srt_tracks_before_transcode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "episode-source.mkv"
+            original = b"tiny synthetic episode source"
+            source.write_bytes(original)
+            output = root / "selected-output"
+            args = self._args(source, output, "tv", 1, 2)
+            streams = [
+                {"codec_type": "video", "codec_name": "h264"},
+                {"codec_type": "audio", "codec_name": "aac"},
+                *[
+                    {"codec_type": "subtitle", "codec_name": "subrip", "index": index + 2,
+                     "tags": {"language": "en"}}
+                    for index in range(33)
+                ],
+            ]
+            transcode_mock = mock.Mock()
+            extract_mock = mock.Mock(return_value=[])
+            limits = {
+                "MEDIA_FFMPEG_THREADS": 1,
+                "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 30,
+                "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60,
+                "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+                "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+                "MEDIA_MAX_INPUT_BYTES": 1024**2,
+                "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+            }
+            with (
+                mock.patch.object(ingest_media, "load_media_limits", return_value=limits),
+                mock.patch.object(ingest_media, "require_program", side_effect=lambda name: name),
+                mock.patch.object(ingest_media, "probe_media", return_value={"streams": streams}),
+                mock.patch.object(ingest_media, "transcode_video", transcode_mock),
+                mock.patch.object(ingest_media, "extract_subtitles", extract_mock),
+                mock.patch.object(ingest_media, "run_program") as run_mock,
+            ):
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media.video_command(args)
+
+            transcode_mock.assert_not_called()
+            extract_mock.assert_not_called()
+            run_mock.assert_not_called()
+            self.assertFalse(output.exists(), "subtitle overflow must be rejected before output creation")
+            self.assertEqual(original, source.read_bytes())
 
     def test_tv_air_date_is_written_for_an_episode_and_invalid_dates_are_rejected_before_conversion(self):
         with tempfile.TemporaryDirectory() as temporary:
