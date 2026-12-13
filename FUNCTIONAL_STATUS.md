@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 68 — Media Center : upload ciblé 23/23; Phase 3 130/130; Phase 4 agrégée 157/157 sur 9 fichiers, zéro fail/skip.** Les trois comptes sont distincts et non additionnés. Le texte d’introduction annonce maintenant 30 % de temps actif maximal et qualifie l’ajustement d’approximation fondée sur le retard event-loop, sans le présenter comme un quota CPU ni une garantie de consommation. Voir [`QA_CYCLE68.md`](QA_CYCLE68.md).
 - **Cycle 67 — Media Center : ciblé état du tri 1/1; Phase 3 130/130; Phase 4 agrégée 156/156 sur 9 fichiers, zéro fail/skip.** Ces comptes restent séparés et non additionnés. `node --check` sur `peergos-mediacenter/assets/js/app.js` et `peergos-mediacenter/tests/phase3.test.cjs`, ainsi que `git diff --check 60843aa..HEAD`, passent. Voir [`QA_CYCLE67.md`](QA_CYCLE67.md).
 - **Cycle 66 — Media Center : ciblé état courant 1/1; Phase 3 130/130 (68 suites); Phase 4 agrégée 156/156 sur 9 fichiers, zéro fail/skip.** Ces comptes sont distincts et non additionnés. `node --check` sur `peergos-mediacenter/assets/js/app.js` et `peergos-mediacenter/tests/phase3.test.cjs`, ainsi que `git diff --check 2a125ee..HEAD`, passent. Voir [`QA_CYCLE66.md`](QA_CYCLE66.md).
 - **Cycle 65 — Kanban : ciblé 1/1; Phase 4 agrégée 156/156 sur 9 fichiers.** Les périmètres sont séparés et non additionnés. `node --check` sur `peergos-kanban/assets/js/app.js` et `peergos-phase4-tests/phase4.test.cjs`, ainsi que `git diff --check 0bc14e3..HEAD`, passent. BrowserOS Neo PASS dans l’onglet local 17 : action Modifier par clic/Enter/Space, clic sur surface de carte non interactive, et trois liens synthétiques indépendants sans navigation; API mémoire read-only GET=1, PUT=0, autres=0. Focus visible; contraste 5,34:1 sur fond blanc. Aucun Peergos réel ni stockage distant. Voir [`QA_CYCLE65.md`](QA_CYCLE65.md).
@@ -68,9 +69,17 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-Le contrôle BrowserOS applicatif le plus récent est le Cycle 67 Media Center,
-sur l’onglet local 17 `http://127.0.0.1:18892/?theme=light&lang=fr` avec
-catalogue synthétique et API mémoire read-only. Au premier affichage Récents est
+Le contrôle BrowserOS applicatif le plus récent est le Cycle 68 Media Center,
+sur l’onglet local unique 2 `http://127.0.0.1:18892/` en preview local. Le
+snapshot accessible confirme l’introduction à 30 % maximum de temps actif, avec
+l’adaptation event-loop décrite comme signal indirect et sans quota CPU,
+mesure globale ou garantie. Aucune valeur 50 % ne reste dans ce message.
+Aucun parcours upload Peergos réel ni fichier utilisateur n’a été utilisé; les
+preuves et limites figurent dans [`QA_CYCLE68.md`](QA_CYCLE68.md).
+
+La preuve BrowserOS précédente est le Cycle 67 Media Center, sur l’onglet local
+17 `http://127.0.0.1:18892/?theme=light&lang=fr` avec catalogue synthétique et
+API mémoire read-only. Au premier affichage Récents est
 actif/`aria-pressed=true`, Titre est inactif/`false`; clic Titre, Entrée
 Récents, Espace Titre/Récents et Entrée Titre conservent exactement un bouton
 pressé aligné avec `.is-active`. Les ordres observés sont `alpha, middle, zulu`
