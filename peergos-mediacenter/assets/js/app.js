@@ -15,8 +15,10 @@
     progressSavePump: null,
     progressPendingLocal: new Map(),
     progressLoadPromise: null,
+    progressRetryPromise: null,
     progressReadError: '',
     progressWriteError: '',
+    progressRetryReadError: '',
     activeView: 'home',
     activeCategory: 'movie',
     selected: null,
@@ -748,8 +750,13 @@
     banner.hidden = !visible;
     if (!visible) return;
     if (state.progressSaveBlocked) {
-      if (message) message.textContent = 'La progression n’a pas pu être sauvegardée. La lecture reste disponible et les changements locaux sont conservés en mémoire. Réessayez pour envoyer la dernière version.';
-      if (retry) retry.textContent = 'Réessayer la sauvegarde';
+      if (state.progressRetryReadError) {
+        if (message) message.textContent = 'La progression distante n’a pas pu être relue avant la nouvelle tentative. Aucun nouvel envoi n’a été fait; vos changements restent en attente. Réessayez la vérification.';
+        if (retry) retry.textContent = 'Relire et réessayer';
+      } else {
+        if (message) message.textContent = 'La progression n’a pas pu être sauvegardée. La lecture reste disponible et les changements locaux sont conservés en mémoire. Réessayez pour vérifier l’état distant puis envoyer la dernière version.';
+        if (retry) retry.textContent = 'Vérifier et réessayer';
+      }
     } else {
       if (message) message.textContent = 'La progression n’a pas pu être lue. La lecture reste disponible, mais aucune sauvegarde ne sera envoyée avant une nouvelle lecture réussie.';
       if (retry) retry.textContent = 'Réessayer la lecture';
@@ -766,6 +773,7 @@
     const mergedItems = { ...remoteItems };
     let localChangeWon = false;
     for (const [key, local] of localProgress) {
+      if (!local || typeof local !== 'object' || Array.isArray(local)) continue;
       const remote = remoteItems[key];
       const hasRemoteRecord = Boolean(remote && typeof remote === 'object' && !Array.isArray(remote));
       const remoteCompleted = hasRemoteRecord && remote.completed === true;
@@ -774,9 +782,11 @@
       const localPosition = Number.isFinite(local.positionSeconds) ? local.positionSeconds : -1;
       const localUpdatedAt = Number.isFinite(local.updatedAt) ? local.updatedAt : -1;
       const remoteUpdatedAt = hasRemoteRecord && Number.isFinite(remote.updatedAt) ? remote.updatedAt : -1;
-      const localWins = !hasRemoteRecord
-        || (localCompleted !== remoteCompleted ? localCompleted
-          : localPosition > remotePosition || (localPosition === remotePosition && localUpdatedAt > remoteUpdatedAt));
+      const localWins = !hasRemoteRecord || (localCompleted !== remoteCompleted
+        ? (localUpdatedAt >= 0 && remoteUpdatedAt >= 0 && localUpdatedAt !== remoteUpdatedAt
+          ? localUpdatedAt > remoteUpdatedAt
+          : localCompleted)
+        : localPosition > remotePosition || (localPosition === remotePosition && localUpdatedAt > remoteUpdatedAt));
       if (localWins) {
         mergedItems[key] = local;
         localChangeWon = true;
@@ -786,6 +796,13 @@
       progress: { ...remoteProgress, items: mergedItems },
       localChangeWon
     };
+  }
+
+  async function readProgressStore() {
+    if (!state.client || typeof state.client.readData !== 'function') throw new Error('Progress storage is unavailable.');
+    const value = await state.client.readData('watch-progress.json');
+    if (value !== null && !isProgressStore(value)) throw new Error('Invalid playback progress format');
+    return value === null ? { items: {} } : value;
   }
 
   function reconcileActivePlayerProgress() {
@@ -811,9 +828,7 @@
 
     const request = (async () => {
       try {
-        const value = await state.client.readData('watch-progress.json');
-        if (value !== null && !isProgressStore(value)) throw new Error('Invalid playback progress format');
-        const remoteProgress = value === null ? { items: {} } : value;
+        const remoteProgress = await readProgressStore();
         const localEntries = new Map(state.progressPendingLocal);
         const merged = mergeLocalProgress(remoteProgress, localEntries);
         state.progress = merged.progress;
@@ -822,6 +837,7 @@
         state.progressSaveBlocked = false;
         state.progressReadError = '';
         state.progressWriteError = '';
+        state.progressRetryReadError = '';
         updateProgressWarning();
         if (state.items.length) renderHome();
         if (localEntries.size) {
@@ -900,22 +916,54 @@
     return queueProgressSave();
   }
 
+  function captureActiveProgress() {
+    if (!state.activeMedia) return;
+    const player = $('#video-player').hidden ? $('#audio-player') : $('#video-player');
+    const key = mediaPath(state.activeMedia);
+    const pending = key && state.progressPendingLocal.get(key);
+    const completed = Boolean(player.ended || (pending && pending.completed && player.ended !== false));
+    persistProgress(state.activeMedia, player, completed);
+  }
+
   async function retryProgressState() {
+    if (state.progressRetryPromise) return state.progressRetryPromise;
     if (!state.progressReady) {
-      if (state.activeMedia) {
-        const player = $('#video-player').hidden ? $('#audio-player') : $('#video-player');
-        const key = mediaPath(state.activeMedia);
-        const pending = key && state.progressPendingLocal.get(key);
-        const completed = Boolean(player.ended || (pending && pending.completed && player.ended !== false));
-        persistProgress(state.activeMedia, player, completed);
-      }
+      if (state.activeMedia) captureActiveProgress();
       return loadProgress();
     }
     if (!state.progressSaveBlocked) return true;
-    state.progressSaveBlocked = false;
-    state.progressWriteError = '';
-    updateProgressWarning();
-    return queueProgressSave();
+
+    const retry = (async () => {
+      captureActiveProgress();
+      try {
+        const remoteProgress = await readProgressStore();
+        const localEntries = new Map(Object.entries((state.progress && state.progress.items) || {}));
+        const merged = mergeLocalProgress(remoteProgress, localEntries);
+        state.progress = merged.progress;
+        state.progressPendingSnapshot = JSON.stringify(state.progress);
+        state.progressRetryReadError = '';
+        state.progressReadError = '';
+        state.progressWriteError = '';
+        reconcileActivePlayerProgress();
+        if (state.items.length) renderHome();
+        state.progressSaveBlocked = false;
+        updateProgressWarning();
+        return queueProgressSave();
+      } catch (error) {
+        console.warn('Impossible de relire la progression avant une nouvelle sauvegarde', error);
+        state.progressRetryReadError = 'Progress could not be reloaded before retrying the save.';
+        state.progressPendingSnapshot = JSON.stringify(state.progress);
+        state.progressSaveBlocked = true;
+        updateProgressWarning();
+        return false;
+      }
+    })();
+    state.progressRetryPromise = retry;
+    try {
+      return await retry;
+    } finally {
+      if (state.progressRetryPromise === retry) state.progressRetryPromise = null;
+    }
   }
 
   function openPlayer(item) {
