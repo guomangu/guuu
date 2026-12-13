@@ -953,6 +953,155 @@ class CgroupIntegrationTests(unittest.TestCase):
             )
 
 
+class MediaProcessLockTests(unittest.TestCase):
+    LOCK_FD = 45678
+    UID = 1234
+
+    @classmethod
+    def regular_file_stat(cls, *, owner=None):
+        return mock.Mock(
+            st_mode=ingest_media.stat.S_IFREG | 0o600,
+            st_uid=cls.UID if owner is None else owner,
+        )
+
+    def test_post_open_fstat_fchmod_and_flock_errors_close_once_and_preserve_cause(self):
+        for failing_step in ("fstat", "fchmod", "flock"):
+            with self.subTest(failing_step=failing_step):
+                primary = OSError(f"synthetic {failing_step} failure")
+                options = {
+                    "fstat_side_effect": primary if failing_step == "fstat" else None,
+                    "fchmod_side_effect": primary if failing_step == "fchmod" else None,
+                    "flock_side_effect": primary if failing_step == "flock" else None,
+                }
+                with mock.patch.object(ingest_media.tempfile, "gettempdir", return_value="/mock/tmp"), \
+                     mock.patch.object(ingest_media.os, "getuid", return_value=self.UID), \
+                     mock.patch.object(ingest_media.os, "open", return_value=self.LOCK_FD) as open_mock, \
+                     mock.patch.object(ingest_media.os, "fstat", side_effect=options["fstat_side_effect"], return_value=self.regular_file_stat()) as fstat_mock, \
+                     mock.patch.object(ingest_media.os, "fchmod", side_effect=options["fchmod_side_effect"]) as fchmod_mock, \
+                     mock.patch.object(ingest_media.fcntl, "flock", side_effect=options["flock_side_effect"]) as flock_mock, \
+                     mock.patch.object(ingest_media.os, "close") as close_mock:
+                    with self.assertRaises(ingest_media.IngestError) as caught:
+                        ingest_media._media_process_lock()
+
+                self.assertEqual(1, open_mock.call_count)
+                self.assertEqual(1, close_mock.call_count, "an opened descriptor must be closed exactly once on setup failure")
+                close_mock.assert_called_once_with(self.LOCK_FD)
+                self.assertIs(caught.exception.__cause__, primary)
+                self.assertEqual(f"synthetic {failing_step} failure", str(caught.exception.__cause__))
+                self.assertEqual(failing_step != "fstat", fchmod_mock.called)
+                self.assertEqual(failing_step == "flock", flock_mock.called)
+                if failing_step == "fstat":
+                    fstat_mock.assert_called_once_with(self.LOCK_FD)
+
+    def test_fstat_error_survives_close_error_without_a_second_close(self):
+        primary = OSError("primary fstat failure")
+        close_failure = OSError("secondary close failure")
+        with (
+            mock.patch.object(ingest_media.tempfile, "gettempdir", return_value="/mock/tmp"),
+            mock.patch.object(ingest_media.os, "getuid", return_value=self.UID),
+            mock.patch.object(ingest_media.os, "open", return_value=self.LOCK_FD),
+            mock.patch.object(ingest_media.os, "fstat", side_effect=primary),
+            mock.patch.object(ingest_media.os, "fchmod") as fchmod_mock,
+            mock.patch.object(ingest_media.fcntl, "flock") as flock_mock,
+            mock.patch.object(ingest_media.os, "close", side_effect=close_failure) as close_mock,
+        ):
+            with self.assertRaises(ingest_media.IngestError) as caught:
+                ingest_media._media_process_lock()
+
+        close_mock.assert_called_once_with(self.LOCK_FD)
+        self.assertIs(caught.exception.__cause__, primary)
+        self.assertEqual("primary fstat failure", str(caught.exception.__cause__))
+        self.assertNotEqual("secondary close failure", str(caught.exception.__cause__))
+        fchmod_mock.assert_not_called()
+        flock_mock.assert_not_called()
+
+    def test_busy_lock_closes_open_descriptor_once(self):
+        busy = BlockingIOError("synthetic lock contention")
+        with (
+            mock.patch.object(ingest_media.tempfile, "gettempdir", return_value="/mock/tmp"),
+            mock.patch.object(ingest_media.os, "getuid", return_value=self.UID),
+            mock.patch.object(ingest_media.os, "open", return_value=self.LOCK_FD),
+            mock.patch.object(ingest_media.os, "fstat", return_value=self.regular_file_stat()),
+            mock.patch.object(ingest_media.os, "fchmod"),
+            mock.patch.object(ingest_media.fcntl, "flock", side_effect=busy),
+            mock.patch.object(ingest_media.os, "close") as close_mock,
+        ):
+            with self.assertRaisesRegex(ingest_media.IngestError, "Une autre tâche FFmpeg est déjà active"):
+                ingest_media._media_process_lock()
+
+        close_mock.assert_called_once_with(self.LOCK_FD)
+
+    def test_unsafe_lock_metadata_closes_descriptor_once(self):
+        unsafe_metadata = (
+            ("non_regular", mock.Mock(st_mode=ingest_media.stat.S_IFDIR | 0o700, st_uid=self.UID)),
+            ("wrong_owner", self.regular_file_stat(owner=self.UID + 1)),
+        )
+        for label, details in unsafe_metadata:
+            with self.subTest(label=label), \
+                 mock.patch.object(ingest_media.tempfile, "gettempdir", return_value="/mock/tmp"), \
+                 mock.patch.object(ingest_media.os, "getuid", return_value=self.UID), \
+                 mock.patch.object(ingest_media.os, "open", return_value=self.LOCK_FD), \
+                 mock.patch.object(ingest_media.os, "fstat", return_value=details), \
+                 mock.patch.object(ingest_media.os, "fchmod") as fchmod_mock, \
+                 mock.patch.object(ingest_media.fcntl, "flock") as flock_mock, \
+                 mock.patch.object(ingest_media.os, "close") as close_mock:
+                with self.assertRaisesRegex(ingest_media.IngestError, "fichier de verrouillage FFmpeg est invalide"):
+                    ingest_media._media_process_lock()
+
+                close_mock.assert_called_once_with(self.LOCK_FD)
+                fchmod_mock.assert_not_called()
+                flock_mock.assert_not_called()
+
+    def test_successful_acquisition_retains_descriptor_until_release(self):
+        with (
+            mock.patch.object(ingest_media.tempfile, "gettempdir", return_value="/mock/tmp"),
+            mock.patch.object(ingest_media.os, "getuid", return_value=self.UID),
+            mock.patch.object(ingest_media.os, "open", return_value=self.LOCK_FD) as open_mock,
+            mock.patch.object(ingest_media.os, "fstat", return_value=self.regular_file_stat()),
+            mock.patch.object(ingest_media.os, "fchmod") as fchmod_mock,
+            mock.patch.object(ingest_media.fcntl, "flock") as flock_mock,
+            mock.patch.object(ingest_media.os, "close") as close_mock,
+        ):
+            lock_fd = ingest_media._media_process_lock()
+            self.assertEqual(self.LOCK_FD, lock_fd)
+            close_mock.assert_not_called()
+            fchmod_mock.assert_called_once_with(self.LOCK_FD, 0o600)
+            flock_mock.assert_called_once_with(
+                self.LOCK_FD,
+                ingest_media.fcntl.LOCK_EX | ingest_media.fcntl.LOCK_NB,
+            )
+
+            # Model the normal run_program release sequence after acquisition.
+            ingest_media.fcntl.flock(lock_fd, ingest_media.fcntl.LOCK_UN)
+            ingest_media.os.close(lock_fd)
+
+        flock_mock.assert_has_calls([
+            mock.call(self.LOCK_FD, ingest_media.fcntl.LOCK_EX | ingest_media.fcntl.LOCK_NB),
+            mock.call(self.LOCK_FD, ingest_media.fcntl.LOCK_UN),
+        ])
+        close_mock.assert_called_once_with(self.LOCK_FD)
+        self.assertEqual(2, flock_mock.call_count)
+
+    def test_open_error_before_fd_never_closes(self):
+        open_failure = OSError("synthetic open failure")
+        with (
+            mock.patch.object(ingest_media.tempfile, "gettempdir", return_value="/mock/tmp"),
+            mock.patch.object(ingest_media.os, "getuid", return_value=self.UID),
+            mock.patch.object(ingest_media.os, "open", side_effect=open_failure),
+            mock.patch.object(ingest_media.os, "fstat") as fstat_mock,
+            mock.patch.object(ingest_media.os, "fchmod") as fchmod_mock,
+            mock.patch.object(ingest_media.fcntl, "flock") as flock_mock,
+            mock.patch.object(ingest_media.os, "close") as close_mock,
+        ):
+            with self.assertRaises(ingest_media.IngestError):
+                ingest_media._media_process_lock()
+
+        close_mock.assert_not_called()
+        fstat_mock.assert_not_called()
+        fchmod_mock.assert_not_called()
+        flock_mock.assert_not_called()
+
+
 class HostMemoryGateTests(unittest.TestCase):
     def test_memavailable_parser_reads_bytes_and_rejects_bad_telemetry(self):
         with tempfile.TemporaryDirectory() as temporary:
