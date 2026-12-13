@@ -8,6 +8,7 @@ import io
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RUNNER_PATH = PROJECT_ROOT / "tools" / "run_peergos_podman.py"
+SYNTHETIC_CONTAINER_ID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 
 def load_runner():
@@ -27,6 +29,65 @@ def load_runner():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_resource_budget():
+    budget_path = PROJECT_ROOT / "tools" / "peergos_resource_budget.py"
+    if not budget_path.is_file():
+        raise AssertionError(f"Peergos adaptive resource budget module is missing: {budget_path}")
+    spec = importlib.util.spec_from_file_location("peergos_resource_budget", budget_path)
+    if spec is None or spec.loader is None:
+        raise AssertionError(f"Could not load adaptive resource budget module at {budget_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_resource_controller():
+    tools_path = PROJECT_ROOT / "tools"
+    if str(tools_path) not in sys.path:
+        sys.path.insert(0, str(tools_path))
+    controller_path = tools_path / "peergos_resource_controller.py"
+    if not controller_path.is_file():
+        raise AssertionError(f"Peergos adaptive resource controller is missing: {controller_path}")
+    spec = importlib.util.spec_from_file_location("peergos_resource_controller", controller_path)
+    if spec is None or spec.loader is None:
+        raise AssertionError(f"Could not load adaptive resource controller at {controller_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@contextlib.contextmanager
+def mock_adaptive_host_metrics(runner, mem_available_bytes=8 * 1024**3, idle_fraction=0.5):
+    """Keep runner tests hermetic while supplying synthetic host resource samples."""
+    budget_module = load_resource_budget()
+    controller_module = load_resource_controller()
+    cpu_ids = frozenset({0, 1})
+    sample = {0: (100, 50), 1: (100, 50)}
+    module_map = {
+        "peergos_resource_budget": budget_module,
+        "peergos_resource_controller": controller_module,
+    }
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(
+            runner, "_load_local_module", side_effect=lambda name: module_map[name],
+        ))
+        stack.enter_context(mock.patch.object(
+            controller_module, "allowed_cpu_ids", return_value=cpu_ids,
+        ))
+        stack.enter_context(mock.patch.object(
+            controller_module, "read_cpu_snapshot", return_value=sample,
+        ))
+        stack.enter_context(mock.patch.object(
+            controller_module, "idle_fraction_between", return_value=idle_fraction,
+        ))
+        stack.enter_context(mock.patch.object(
+            runner, "_read_meminfo", return_value=mem_available_bytes,
+        ))
+        yield budget_module, controller_module
 
 
 class HermeticRunnerTestCase(unittest.TestCase):
@@ -286,8 +347,12 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
 
         command = runner.build_run_command(values, config_path)
         self.assertEqual("1536m", command[command.index("--memory") + 1])
-        self.assertEqual("2g", command[command.index("--memory-swap") + 1])
         self.assertEqual("2", command[command.index("--cpus") + 1])
+        self.assertTrue(any(command[index:index + 2] == ["--cgroup-conf", "memory.high=1610612736"]
+                            for index in range(len(command) - 1)))
+        self.assertTrue(any(command[index:index + 2] == ["--cgroup-conf", "memory.swap.max=0"]
+                            for index in range(len(command) - 1)))
+        self.assertFalse(any(value == "--memory-swap" or value.startswith("--memory-swap=") for value in command))
         self.assertEqual("guuu-peergos-runtime-test", command[command.index("--name") + 1])
         env_pairs = [command[index + 1] for index, value in enumerate(command[:-1]) if value == "--env"]
         self.assertEqual(
@@ -432,6 +497,8 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         runner = load_runner()
         calls = []
         process_envs = []
+        container_id = SYNTHETIC_CONTAINER_ID
+        cgroup_output = "1610612736\n1610612736\n0\n30000 100000\n"
 
         def fake_command(args, **kwargs):
             calls.append(list(args))
@@ -439,20 +506,22 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             if args[:3] == ["podman", "info", "--format"]:
                 return self.completed(stdout="true v2\n")
             if args[:3] == ["podman", "run", "--rm"]:
-                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+                return self.completed(stdout=cgroup_output)
             if args[:3] == ["podman", "container", "exists"]:
                 return self.completed(returncode=1)
             if args[:3] == ["podman", "run", "--detach"]:
-                return self.completed(stdout="synthetic-container-id\n")
-            if args[:3] == ["podman", "exec", runner.CONTAINER_NAME]:
-                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+                return self.completed(stdout=container_id + "\n")
+            if args[:3] == ["podman", "exec", container_id]:
+                return self.completed(stdout=cgroup_output)
             self.fail("unexpected mocked command")
 
         stdout = io.StringIO()
         stderr = io.StringIO()
         with (
+            mock_adaptive_host_metrics(runner),
             mock.patch.object(runner, "_assert_ports_free"),
-            mock.patch.object(runner, "check_resource_gate"),
+            mock.patch.object(runner, "check_resource_gate") as resource_gate,
+            mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit") as start_controller,
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
@@ -463,6 +532,8 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             )
 
         self.assertEqual(0, result, stderr.getvalue())
+        resource_gate.assert_called_once()
+        self.assertEqual(768 * 1024**2 * 100 // 30, resource_gate.call_args.kwargs["minimum_available_bytes"])
         rendered_calls = repr(calls)
         self.assertNotIn("preview_api.py", rendered_calls)
         self.assertNotIn("preview_api", rendered_calls)
@@ -470,6 +541,10 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         start = next(call for call in calls if call[:3] == ["podman", "run", "--detach"])
         self.assertIn("10.8.0.4:8888:8000/tcp", start)
         self.assertIn("10.8.0.4:3333:8000/tcp", start)
+        start_controller.assert_called_once()
+        self.assertEqual(container_id, start_controller.call_args.args[0])
+        self.assertEqual(1536 * 1024**2, start_controller.call_args.args[1])
+        self.assertAlmostEqual(0.3, start_controller.call_args.args[2])
         self.assertNotIn(self.access_sentinel, rendered_calls)
         self.assertNotIn(self.secret_sentinel, rendered_calls)
         self.assertNotIn(self.access_sentinel, stdout.getvalue() + stderr.getvalue())
@@ -519,7 +594,8 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         self.assertNotIn(self.secret_sentinel, combined)
         self.assertNotIn("S3_ACCESS_KEY", combined)
         self.assertNotIn("S3_SECRET_KEY", combined)
-        self.assertIn("--memory-swap 2g", stdout.getvalue())
+        self.assertIn("--cgroup-conf memory.swap.max=0", stdout.getvalue())
+        self.assertNotIn("--memory-swap", stdout.getvalue())
         self.assertIn("10.8.0.4:8888:8000/tcp", stdout.getvalue())
         for process_env in process_envs:
             self.assertTrue(set(process_env).issubset(runner.SAFE_PROCESS_ENV))
@@ -552,14 +628,16 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         self.assertEqual(stale, config_path.read_bytes(), "dry-run must report stale config without repairing it")
         command.assert_not_called()
 
-    def test_memory_swap_must_be_at_least_memory(self):
+    def test_runner_does_not_require_a_swap_total_and_requests_no_container_swap(self):
         runner = load_runner()
         builder = runner._load_builder()
         values = builder.parse_env(self.env_file)
-        values["PEERGOS_MEMORY_SWAP_LIMIT"] = "1g"
+        values.pop("PEERGOS_MEMORY_SWAP_LIMIT", None)
         config_path = self.make_config()
-        with self.assertRaisesRegex(runner.RunnerError, "at least"):
-            runner.build_run_command(values, config_path)
+        command = runner.build_run_command(values, config_path)
+        self.assertNotIn("--memory-swap", command)
+        self.assertTrue(any(command[index:index + 2] == ["--cgroup-conf", "memory.swap.max=0"]
+                            for index in range(len(command) - 1)))
 
     def test_runner_rejects_missing_or_insecure_config(self):
         runner = load_runner()
@@ -580,7 +658,6 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         config_path = self.make_config()
         invalid_settings = (
             ("PEERGOS_MEMORY_LIMIT", "1.5g"),
-            ("PEERGOS_MEMORY_SWAP_LIMIT", "not-a-size"),
             ("PEERGOS_CPU_LIMIT", "0"),
             ("PEERGOS_CPU_LIMIT", "2; touch /tmp/unexpected"),
             ("PEERGOS_IMAGE", "registry.invalid/peergos:latest extra"),
@@ -593,14 +670,13 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 with self.assertRaises(runner.RunnerError):
                     runner.build_run_command(values, config_path)
 
-    def test_cgroup_verification_reads_memory_swap_and_cpu_files(self):
+    def test_cgroup_verification_requires_fixed_memory_high_zero_swap_and_cpu_files(self):
         runner = load_runner()
-        command = mock.Mock(return_value=self.completed(stdout="1610612736\n536870912\n200000 100000\n"))
+        command = mock.Mock(return_value=self.completed(stdout="1610612736\n1610612736\n0\n200000 100000\n"))
 
         result = runner.verify_cgroup_limits(
-            "synthetic-peergos",
+            SYNTHETIC_CONTAINER_ID,
             1536 * 1024**2,
-            2 * 1024**3,
             2.0,
             command_runner=command,
         )
@@ -608,6 +684,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         self.assertTrue(result)
         args = command.call_args.args[0]
         self.assertIn("/sys/fs/cgroup/memory.max", args)
+        self.assertIn("/sys/fs/cgroup/memory.high", args)
         self.assertIn("/sys/fs/cgroup/memory.swap.max", args)
         self.assertIn("/sys/fs/cgroup/cpu.max", args)
         self.assertEqual("cat", args[3])
@@ -615,26 +692,25 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
     def test_cgroup_mismatch_or_unreadable_values_fail_closed(self):
         runner = load_runner()
         responses = (
-            "1073741824\n536870912\n200000 100000\n",
-            "1610612736\n1073741824\n200000 100000\n",
-            "1610612736\n536870912\n300000 100000\n",
-            "max\n536870912\n200000 100000\n",
+            "1073741824\n1073741824\n0\n200000 100000\n",
+            "1610612736\n1073741824\n0\n200000 100000\n",
+            "1610612736\n1610612736\n1\n200000 100000\n",
+            "1610612736\n1610612736\n0\n300000 100000\n",
+            "max\nmax\n0\n200000 100000\n",
         )
         for response in responses:
             with self.subTest(response=response), self.assertRaises(runner.RunnerError):
                 runner.verify_cgroup_limits(
-                    "synthetic-peergos",
+                    SYNTHETIC_CONTAINER_ID,
                     1536 * 1024**2,
-                    2 * 1024**3,
                     2.0,
                     command_runner=mock.Mock(return_value=self.completed(stdout=response)),
                 )
 
         with self.assertRaises(runner.RunnerError):
             runner.verify_cgroup_limits(
-                "synthetic-peergos",
+                SYNTHETIC_CONTAINER_ID,
                 1536 * 1024**2,
-                2 * 1024**3,
                 2.0,
                 command_runner=mock.Mock(return_value=self.completed(returncode=1)),
             )
@@ -643,6 +719,8 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         runner = load_runner()
         calls = []
         process_envs = []
+        container_id = SYNTHETIC_CONTAINER_ID
+        cgroup_output = "1610612736\n1610612736\n0\n30000 100000\n"
 
         def fake_command(args, **kwargs):
             calls.append(list(args))
@@ -651,21 +729,23 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 return self.completed(stdout="true v2\n")
             if args[:3] == ["podman", "run", "--rm"]:
                 self.assertFalse((self.data_dir / "config").exists(), "S3 config must not exist during isolated probe")
-                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+                return self.completed(stdout=cgroup_output)
             if args[:3] == ["podman", "container", "exists"]:
                 return self.completed(returncode=1)
             if args[:3] == ["podman", "run", "--detach"]:
                 self.assertTrue((self.data_dir / "config").is_file(), "config is generated after successful probe")
-                return self.completed(stdout="synthetic-container-id\n")
-            if args[:3] == ["podman", "exec", runner.CONTAINER_NAME]:
-                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+                return self.completed(stdout=container_id + "\n")
+            if args[:3] == ["podman", "exec", container_id]:
+                return self.completed(stdout=cgroup_output)
             self.fail("unexpected mocked command")
 
         stdout = io.StringIO()
         stderr = io.StringIO()
         with (
+            mock_adaptive_host_metrics(runner),
             mock.patch.object(runner, "_assert_ports_free"),
             mock.patch.object(runner, "check_resource_gate"),
+            mock.patch.object(runner, "start_resource_controller", return_value="synthetic-unit") as start_controller,
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
@@ -682,15 +762,21 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         probe = calls[probe_index]
         self.assertIn("--pull=never", probe)
         self.assertEqual("none", probe[probe.index("--network") + 1])
-        self.assertEqual("1536m", probe[probe.index("--memory") + 1])
-        self.assertEqual("2g", probe[probe.index("--memory-swap") + 1])
-        self.assertEqual("2", probe[probe.index("--cpus") + 1])
+        self.assertEqual("1610612736b", probe[probe.index("--memory") + 1])
+        self.assertTrue(any(probe[index:index + 2] == ["--cgroup-conf", "memory.high=1610612736"]
+                            for index in range(len(probe) - 1)))
+        self.assertTrue(any(probe[index:index + 2] == ["--cgroup-conf", "memory.swap.max=0"]
+                            for index in range(len(probe) - 1)))
+        self.assertFalse(any(value == "--memory-swap" or value.startswith("--memory-swap=") for value in probe))
+        self.assertEqual("0.300", probe[probe.index("--cpus") + 1])
         self.assertEqual("cat", probe[probe.index("--entrypoint") + 1])
         self.assertIn("registry.invalid/peergos:synthetic-tag", probe)
         self.assertFalse(any(value in {"--volume", "--env"} for value in probe))
         self.assertNotIn(str(self.data_dir / "config"), repr(probe))
         self.assertIn("registry.invalid/peergos:synthetic-tag", calls[server_index])
         self.assertIn("--pull=never", calls[server_index])
+        start_controller.assert_called_once()
+        self.assertEqual(container_id, start_controller.call_args.args[0])
         self.assertNotIn(self.access_sentinel, repr(calls))
         self.assertNotIn(self.secret_sentinel, repr(calls))
         for process_env in process_envs:
@@ -710,12 +796,13 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             if args[:3] == ["podman", "container", "exists"]:
                 return self.completed(returncode=1)
             if args[:3] == ["podman", "run", "--rm"]:
-                return self.completed(stdout="1073741824\n536870912\n200000 100000\n")
+                return self.completed(stdout="1073741824\n1073741824\n0\n200000 100000\n")
             self.fail("server or later Podman commands must not run after a cgroup mismatch")
 
         stdout = io.StringIO()
         stderr = io.StringIO()
         with (
+            mock_adaptive_host_metrics(runner),
             mock.patch.object(runner, "_assert_ports_free"),
             mock.patch.object(runner, "check_resource_gate"),
             contextlib.redirect_stdout(stdout),
@@ -740,7 +827,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             if args[:3] == ["podman", "info", "--format"]:
                 return self.completed(stdout="true v2\n")
             if args[:3] == ["podman", "run", "--rm"]:
-                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+                return self.completed(stdout="1610612736\n1610612736\n0\n200000 100000\n")
             if args[:3] == ["podman", "container", "exists"]:
                 return self.completed(returncode=1)
             self.fail("runtime must stop at the occupied preview port")
@@ -768,6 +855,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         runner = load_runner()
         calls = []
         selected_name = "guuu-cycle74-isolated"
+        container_id = SYNTHETIC_CONTAINER_ID
         self.write_env({"PEERGOS_CONTAINER_NAME": selected_name})
 
         def fake_command(args, **kwargs):
@@ -778,12 +866,12 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 self.assertEqual(["podman", "container", "exists", selected_name], args)
                 return self.completed(returncode=1)
             if args[:3] == ["podman", "run", "--rm"]:
-                return self.completed(stdout="1610612736\n536870912\n200000 100000\n")
+                return self.completed(stdout="1610612736\n1610612736\n0\n30000 100000\n")
             if args[:3] == ["podman", "run", "--detach"]:
                 self.assertEqual(selected_name, args[args.index("--name") + 1])
-                return self.completed(stdout="synthetic-container-id\n")
-            if args[:3] == ["podman", "exec", selected_name]:
-                return self.completed(stdout="1073741824\n536870912\n200000 100000\n")
+                return self.completed(stdout=container_id + "\n")
+            if args[:3] == ["podman", "exec", container_id]:
+                return self.completed(stdout="1073741824\n1073741824\n0\n30000 100000\n")
             if args[:3] == ["podman", "stop", "--time"]:
                 return self.completed()
             self.fail("unexpected mocked command")
@@ -791,6 +879,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with (
+            mock_adaptive_host_metrics(runner),
             mock.patch.object(runner, "check_resource_gate"),
             mock.patch.object(runner, "_assert_ports_free"),
             contextlib.redirect_stdout(stdout),
@@ -799,17 +888,374 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             result = runner.main(["--env-file", str(self.env_file)], command_runner=fake_command)
 
         self.assertEqual(2, result)
-        self.assertIn(["podman", "stop", "--time", "10", selected_name], calls)
+        self.assertIn(["podman", "stop", "--time", "10", container_id], calls)
         name_free_call = next(call for call in calls if call[:3] == ["podman", "container", "exists"])
         run_call = next(call for call in calls if call[:3] == ["podman", "run", "--detach"])
-        cgroup_call = next(call for call in calls if call[:3] == ["podman", "exec", selected_name])
+        cgroup_call = next(call for call in calls if call[:3] == ["podman", "exec", container_id])
         stop_call = next(call for call in calls if call[:3] == ["podman", "stop", "--time"])
         self.assertEqual(selected_name, name_free_call[3])
         self.assertEqual(selected_name, run_call[run_call.index("--name") + 1])
-        self.assertEqual(selected_name, cgroup_call[2])
-        self.assertEqual(selected_name, stop_call[-1])
+        self.assertEqual(container_id, cgroup_call[2])
+        self.assertEqual(container_id, stop_call[-1])
         self.assertNotIn(self.access_sentinel, stdout.getvalue() + stderr.getvalue())
         self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
+
+
+class PeergosAdaptiveResourceBudgetTests(unittest.TestCase):
+    GIB = 1024**3
+    MIB = 1024**2
+
+    def test_startup_budget_is_capped_by_free_ram_and_idle_cpu(self):
+        budget = load_resource_budget().compute_startup_budget(
+            mem_available_bytes=8 * self.GIB,
+            idle_fraction=0.5,
+            available_cpus=8,
+            configured_memory_cap_bytes=3 * self.GIB,
+            configured_cpu_cap_cpus=4,
+            minimum_memory_bytes=768 * self.MIB,
+            minimum_cpu_cap_cpus=0.1,
+            share_percent=30,
+        )
+
+        self.assertEqual((8 * self.GIB * 30 // 100 // self.MIB) * self.MIB, budget.memory_limit_bytes)
+        self.assertLessEqual(budget.memory_limit_bytes, 8 * self.GIB * 0.30)
+        self.assertAlmostEqual(1.2, budget.cpu_limit_cpus)
+        self.assertLessEqual(budget.cpu_limit_cpus, 8 * 0.5 * 0.30)
+        self.assertGreaterEqual(budget.memory_high_bytes, self.MIB)
+        self.assertLessEqual(budget.memory_high_bytes, budget.memory_limit_bytes)
+        self.assertGreaterEqual(budget.java_heap_bytes, 64 * self.MIB)
+        self.assertLessEqual(budget.java_heap_bytes, budget.memory_limit_bytes // 2)
+        self.assertEqual(1, budget.java_active_processors)
+
+    def test_startup_budget_respects_configured_hard_caps(self):
+        budget = load_resource_budget().compute_startup_budget(
+            mem_available_bytes=64 * self.GIB,
+            idle_fraction=1.0,
+            available_cpus=32,
+            configured_memory_cap_bytes=2 * self.GIB,
+            configured_cpu_cap_cpus=1.0,
+            minimum_memory_bytes=768 * self.MIB,
+            minimum_cpu_cap_cpus=0.1,
+            share_percent=30,
+        )
+
+        self.assertEqual(2 * self.GIB, budget.memory_limit_bytes)
+        self.assertEqual(1.0, budget.cpu_limit_cpus)
+        self.assertLessEqual(budget.java_heap_bytes, budget.memory_limit_bytes // 2)
+
+    def test_startup_fails_closed_when_available_budget_is_below_minimum(self):
+        budget_module = load_resource_budget()
+        case = {
+            "mem_available_bytes": self.GIB,
+            "idle_fraction": 1.0,
+            "available_cpus": 8,
+            "configured_memory_cap_bytes": 2 * self.GIB,
+            "configured_cpu_cap_cpus": 2,
+            "minimum_memory_bytes": 768 * self.MIB,
+            "minimum_cpu_cap_cpus": 0.01,
+        }
+        with self.assertRaisesRegex(budget_module.ResourceBudgetError, "RAM budget is below"):
+            budget_module.compute_startup_budget(**case)
+
+    def test_startup_cpu_floor_is_flagged_but_does_not_claim_useful_service(self):
+        budget = load_resource_budget().compute_startup_budget(
+            mem_available_bytes=8 * self.GIB,
+            idle_fraction=0,
+            available_cpus=8,
+            configured_memory_cap_bytes=2 * self.GIB,
+            configured_cpu_cap_cpus=2,
+            minimum_memory_bytes=768 * self.MIB,
+            minimum_cpu_cap_cpus=0.01,
+            share_percent=30,
+        )
+
+        self.assertEqual(0.01, budget.cpu_limit_cpus)
+        self.assertTrue(budget.cpu_floor_applied)
+        self.assertEqual(1, budget.java_active_processors)
+
+    def test_budget_rejects_malformed_resource_measurements_and_shares(self):
+        budget_module = load_resource_budget()
+        valid = {
+            "mem_available_bytes": 8 * self.GIB,
+            "idle_fraction": 0.5,
+            "available_cpus": 8,
+            "configured_memory_cap_bytes": 2 * self.GIB,
+            "configured_cpu_cap_cpus": 2,
+            "minimum_memory_bytes": 768 * self.MIB,
+            "minimum_cpu_cap_cpus": 0.01,
+        }
+        invalid_cases = (
+            {"share_percent": 31},
+            {"share_percent": 0},
+            {"idle_fraction": float("nan")},
+            {"idle_fraction": 1.01},
+            {"available_cpus": 0},
+            {"configured_cpu_cap_cpus": 0.005},
+        )
+        for override in invalid_cases:
+            with self.subTest(override=override), self.assertRaises(budget_module.ResourceBudgetError):
+                budget_module.compute_startup_budget(**(valid | override))
+
+    def test_runtime_budget_uses_soft_memory_headroom_and_cpu_share(self):
+        targets = load_resource_budget().compute_runtime_targets(
+            mem_available_bytes=4 * self.GIB,
+            memory_current_bytes=512 * self.MIB,
+            idle_fraction=0.5,
+            effective_cpus=4,
+            memory_hard_limit_bytes=2 * self.GIB,
+            cpu_hard_limit_cpus=2,
+            share_percent=30,
+            minimum_runtime_cpu_cpus=0.01,
+        )
+
+        expected_high = (4 * self.GIB * 30 // 100 // self.MIB) * self.MIB
+        self.assertEqual(expected_high, targets.memory_high_bytes)
+        self.assertGreater(targets.memory_high_bytes, 512 * self.MIB)
+        self.assertAlmostEqual(0.6, targets.cpu_limit_cpus)
+        self.assertLessEqual(targets.cpu_limit_cpus, 4 * 0.5 * 0.30)
+        self.assertFalse(targets.memory_high_below_startup_minimum)
+        self.assertFalse(targets.cpu_floor_applied)
+        self.assertFalse(targets.memory_high_below_current)
+
+    def test_runtime_zero_free_resources_keeps_memory_target_at_zero_and_flags_cpu_floor(self):
+        targets = load_resource_budget().compute_runtime_targets(
+            mem_available_bytes=0,
+            memory_current_bytes=2 * self.GIB,
+            idle_fraction=0,
+            effective_cpus=4,
+            memory_hard_limit_bytes=2 * self.GIB,
+            cpu_hard_limit_cpus=2,
+            share_percent=30,
+            minimum_runtime_cpu_cpus=0.01,
+        )
+
+        self.assertEqual(0, targets.memory_high_bytes, "runtime memory.high must not exceed 30% of zero available RAM")
+        self.assertEqual(0.01, targets.cpu_limit_cpus)
+        self.assertTrue(targets.memory_high_below_startup_minimum)
+        self.assertTrue(targets.cpu_floor_applied, "the floor is an explicit exception to the free-CPU share")
+        self.assertTrue(targets.memory_high_below_current)
+
+
+class PeergosAdaptiveControllerTests(unittest.TestCase):
+    GIB = 1024**3
+    MIB = 1024**2
+    CONTAINER_ID = SYNTHETIC_CONTAINER_ID
+    HARD_MEMORY = 2 * GIB
+    HARD_CPU = 1.0
+
+    @staticmethod
+    def completed(returncode=0, stdout="", stderr=""):
+        return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+
+    def cgroup_output(self, memory_high, cpu_quota, memory_current=512 * 1024**2, swap_max=0):
+        return (
+            f"{self.HARD_MEMORY}\n{memory_current}\n{memory_high}\n{swap_max}\n"
+            f"{int(cpu_quota * 100000)} 100000\n"
+        )
+
+    def test_controller_cgroup_read_requires_zero_swap_and_exact_hard_limits(self):
+        controller = load_resource_controller()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append((list(args), kwargs))
+            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
+                return self.completed(stdout=self.cgroup_output(1024 * self.MIB, 0.5))
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        with mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}):
+            sample = controller.read_cgroup_sample(
+                self.CONTAINER_ID, self.HARD_MEMORY, self.HARD_CPU,
+                command_runner=fake_command,
+            )
+
+        self.assertEqual(self.HARD_MEMORY, sample.memory_max_bytes)
+        self.assertEqual(0, sample.memory_swap_max_bytes)
+        self.assertEqual(0.5, sample.cpu_limit_cpus)
+        self.assertIn("/sys/fs/cgroup/memory.swap.max", calls[0][0])
+        self.assertNotIn("S3_SECRET_KEY", calls[0][1]["env"])
+        self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", repr(calls))
+
+    def test_controller_cgroup_read_fails_closed_for_swap_or_limit_mismatch(self):
+        controller = load_resource_controller()
+        responses = (
+            self.cgroup_output(1024 * self.MIB, 0.5, swap_max=1),
+            self.cgroup_output(1024 * self.MIB, 0.5).replace(str(self.HARD_MEMORY), str(self.HARD_MEMORY + 1), 1),
+            self.cgroup_output(1024 * self.MIB, 2.0),
+        )
+        for response in responses:
+            with self.subTest(response=response):
+                fake_command = mock.Mock(return_value=self.completed(stdout=response))
+                with self.assertRaises(controller.ResourceBudgetError):
+                    controller.read_cgroup_sample(
+                        self.CONTAINER_ID, self.HARD_MEMORY, self.HARD_CPU,
+                        command_runner=fake_command,
+                    )
+
+    def test_controller_applies_and_verifies_only_requested_container_limits(self):
+        controller = load_resource_controller()
+        budget = load_resource_budget()
+        targets = budget.compute_runtime_targets(
+            mem_available_bytes=4 * self.GIB,
+            memory_current_bytes=512 * self.MIB,
+            idle_fraction=0.5,
+            effective_cpus=2,
+            memory_hard_limit_bytes=self.HARD_MEMORY,
+            cpu_hard_limit_cpus=self.HARD_CPU,
+            share_percent=30,
+        )
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append((list(args), kwargs))
+            if args[:2] == ["podman", "update"]:
+                return self.completed()
+            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
+                return self.completed(stdout=self.cgroup_output(
+                    targets.memory_high_bytes, targets.cpu_limit_cpus,
+                ))
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        sample = controller.apply_runtime_targets(
+            self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+            command_runner=fake_command,
+        )
+
+        update_args = calls[0][0]
+        self.assertEqual("--memory-reservation", update_args[2])
+        self.assertEqual(str(targets.memory_high_bytes), update_args[3])
+        self.assertEqual("--cpus", update_args[4])
+        self.assertEqual(self.CONTAINER_ID, update_args[-1])
+        self.assertEqual(targets.memory_high_bytes, sample.memory_high_bytes)
+        self.assertLessEqual(sample.memory_max_bytes, self.HARD_MEMORY)
+        self.assertEqual(0, sample.memory_swap_max_bytes)
+        self.assertNotIn("guuu-peergos-test", repr(calls), "legacy container must never be touched")
+
+    def test_controller_rejects_effective_limit_mismatch_without_claiming_success(self):
+        controller = load_resource_controller()
+        targets = load_resource_budget().compute_runtime_targets(
+            mem_available_bytes=4 * self.GIB,
+            memory_current_bytes=512 * self.MIB,
+            idle_fraction=0.5,
+            effective_cpus=2,
+            memory_hard_limit_bytes=self.HARD_MEMORY,
+            cpu_hard_limit_cpus=self.HARD_CPU,
+            share_percent=30,
+        )
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:2] == ["podman", "update"]:
+                return self.completed()
+            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
+                return self.completed(stdout=self.cgroup_output(
+                    targets.memory_high_bytes + self.MIB, targets.cpu_limit_cpus,
+                ))
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        with self.assertRaises(controller.ResourceBudgetError):
+            controller.apply_runtime_targets(
+                self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                command_runner=fake_command,
+            )
+        self.assertNotIn("guuu-peergos-test", repr(calls))
+
+    def test_zero_memory_target_is_not_applied_as_an_ambiguous_podman_update(self):
+        controller = load_resource_controller()
+        targets = load_resource_budget().compute_runtime_targets(
+            mem_available_bytes=0,
+            memory_current_bytes=512 * self.MIB,
+            idle_fraction=0.5,
+            effective_cpus=2,
+            memory_hard_limit_bytes=self.HARD_MEMORY,
+            cpu_hard_limit_cpus=self.HARD_CPU,
+            share_percent=30,
+        )
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            self.fail("ambiguous zero memory.high must fail before invoking Podman")
+
+        with self.assertRaises(controller.ResourceBudgetError):
+            controller.apply_runtime_targets(
+                self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                command_runner=fake_command,
+            )
+        self.assertEqual([], calls)
+
+    def test_controller_metric_failure_stops_only_its_immutable_container_id(self):
+        controller = load_resource_controller()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append((list(args), kwargs))
+            if args[:3] == ["podman", "inspect", "--format"]:
+                return self.completed(stdout="true\n")
+            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
+                return self.completed(returncode=1, stderr="synthetic cgroup read failure")
+            if args[:3] == ["podman", "stop", "--time"]:
+                return self.completed()
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with (
+                mock.patch.object(controller, "allowed_cpu_ids", return_value=frozenset({0})),
+                mock.patch.object(controller, "read_cpu_snapshot", side_effect=[{0: (100, 50)}, {0: (200, 100)}]),
+                mock.patch.object(controller, "read_mem_available_bytes", return_value=4 * self.GIB),
+            ):
+                with self.assertRaises(controller.ResourceBudgetError):
+                    controller.run_controller(
+                        self.CONTAINER_ID,
+                        self.HARD_MEMORY,
+                        self.HARD_CPU,
+                        30,
+                        5,
+                        Path(temporary) / "ready",
+                        command_runner=fake_command,
+                        sleeper=lambda _seconds: None,
+                        proc_root=Path(temporary),
+                        max_iterations=1,
+                    )
+
+        stop_calls = [args for args, _kwargs in calls if args[:3] == ["podman", "stop", "--time"]]
+        self.assertEqual([["podman", "stop", "--time", "10", self.CONTAINER_ID]], stop_calls)
+        self.assertNotIn("guuu-peergos-test", repr(calls), "legacy runtime name must never be stopped or removed")
+        self.assertFalse(any(args[:3] == ["podman", "rm"] for args, _kwargs in calls))
+
+    def test_controller_inspect_error_is_not_mistaken_for_normal_stop(self):
+        controller = load_resource_controller()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:3] == ["podman", "inspect", "--format"]:
+                return self.completed(returncode=1, stderr="synthetic permission denied")
+            if args[:3] == ["podman", "stop", "--time"]:
+                return self.completed()
+            self.fail(f"unexpected mocked command: {args!r}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaises(controller.ResourceBudgetError):
+                controller.run_controller(
+                    self.CONTAINER_ID,
+                    self.HARD_MEMORY,
+                    self.HARD_CPU,
+                    30,
+                    5,
+                    Path(temporary) / "ready",
+                    command_runner=fake_command,
+                    sleeper=lambda _seconds: None,
+                    proc_root=Path(temporary),
+                    max_iterations=1,
+                )
+
+        self.assertEqual(
+            ["podman", "stop", "--time", "10", self.CONTAINER_ID],
+            next(args for args in calls if args[:3] == ["podman", "stop", "--time"]),
+        )
+        self.assertNotIn("guuu-peergos-test", repr(calls))
 
 
 class PeergosResourceGateTests(HermeticRunnerTestCase):
