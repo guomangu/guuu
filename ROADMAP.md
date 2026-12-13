@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-13T01:46:14+01:00_
+_Dernière mise à jour : 2026-12-13T01:52:18+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -102,5 +102,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Cause : le contrat actuellement documenté expose les grants au navigateur via Service Worker, sans preuve de session ou de propriété vérifiable côté serveur; aucun service média n’est déployé. Reprise : obtenir le mécanisme serveur officiel Peergos pour vérifier session/grant/propriétaire, puis concevoir auth, CSRF, quotas, file, annulation et résultat.
 - [x] **Cycle 36 — Annulation sûre des traitements natifs à durée illimitée** (`DONE` — 2026-12-13T01:08:57+01:00)
   - Intégré sur main. 20 tests synthétiques passent : annulation pendant l’attente CPU, arrêt confirmé du scope avant libération du verrou, second Ctrl-C pendant is-active et suppression du temporaire sans altérer la source. py_compile et git diff --check PASS. Aucun FFmpeg, cgroup, service, média, réseau, .env ou navigateur réel utilisé. Rapport QA_CYCLE36.md.
-- [ ] **Cycle 37 — Audit des lacunes après les garde-fous média** (`IN_PROGRESS` — 2026-12-13T01:46:14+01:00)
-  - Auditer les surfaces encore actionnables après les cycles 34–36, en préservant les blocages Peergos dépendants d’un contrat serveur et l’UI fail-closed. Vérifier BENCHMARKS.md et comparer des dépôts publics pertinents sous licence vérifiée; noter les scores I/A/E et ne retenir qu’une lacune réelle. Aucun code ni fonctionnalité ne sera ajouté si l’audit ne justifie pas un changement.
+- [x] **Cycle 37 — Audit des lacunes après les garde-fous média** (`DONE` — 2026-12-13T01:52:18+01:00)
+  - Audit statique intégré sur main dans BENCHMARKS.md et QA_CYCLE37.md. Audits frontend/backend/DB/tests: aucun défaut UI, storage ou configuration supplémentaire; lacune confirmée de concurrence dans stage_command/music metadata.json: deux transactions multi-processus peuvent perdre une entrée d’index malgré os.replace, et les tests actuels restent séquentiels. Comparaisons/licences vérifiées: Peergos AGPL-3.0 et chiffrement client en blocs 5 MiB/S3; Jellyfin Web GPL-2.0 non aligné; minio/mc AGPL-3.0, archivé le 2026-07-14, ne valide pas grants/chiffrement. Priorité calculée S=18 (I8/A9/E4) pour sérialisation + test multiprocessus synthétique; validation JSON Schema Draft 2020-12 secondaire S=13,5. Aucun code ni test produit modifié/exécuté; git diff --check PASS. Runtime Peergos/S3 demeure BLOCKED séparément.
