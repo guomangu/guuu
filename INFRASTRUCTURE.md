@@ -141,9 +141,13 @@ démarrage. Des compteurs absents, invalides ou décroissants restent une erreur
 fail-closed. Le budget RAM initial est le plus petit entre le hard cap
 `PEERGOS_MEMORY_LIMIT` et la part effective de `MemAvailable`; si la mémoire
 résultante ou la marge du cgroup parent est sous
-`PEERGOS_RESOURCE_MEMORY_MIN` (768 MiB), le runner refuse le démarrage et
-indique la réserve manquante. Les paliers host-swap ajustent uniquement le
-budget mémoire. Pour le CPU, le quota initial est le plus petit entre
+`PEERGOS_RESOURCE_MEMORY_MIN` (512 MiB dans le profil d’essai de ce cycle), le
+runner refuse le démarrage et indique le budget estimé et le plancher requis.
+Ce seuil autorise seulement une tentative de démarrage gardée : il ne prouve
+pas que Peergos démarre complètement, reste stable ou fournit un débit utile.
+La recommandation produit pour un fonctionnement normal reste 2 GiB. Les
+paliers host-swap ajustent uniquement le budget mémoire. Pour le CPU, le quota
+initial est le plus petit entre
 `PEERGOS_CPU_LIMIT` et le plus élevé de
 `PEERGOS_RESOURCE_SHARE_PERCENT × CPU idle mesuré` et
 `PEERGOS_RESOURCE_CPU_MIN` (0,01 CPU). Ce plancher de survie peut dépasser la
@@ -171,7 +175,7 @@ qu’au préflight de démarrage. En runtime, le contrôleur règle
 `memory.high=min(memory.max, PEERGOS_RESOURCE_SHARE_PERCENT × MemAvailable)`
 sans plancher : l’argument conserve la part configurée, puis le hard cap fixe
 `memory.max` borne le résultat. Cette cible peut descendre sous le minimum de
-démarrage de 768 MiB. Le readback `memory.swap.max=0` reste vérifié séparément.
+démarrage de 512 MiB. Le readback `memory.swap.max=0` reste vérifié séparément.
 Le quota CPU reste `max(0,01 CPU, PEERGOS_RESOURCE_SHARE_PERCENT × CPU idle)`
 sous le plafond dur; les paliers host-swap ne le réduisent pas. Il
 applique `memory.high` via la réservation mémoire Podman et `cpu.max` via
@@ -289,24 +293,33 @@ podman exec <conteneur-peergos> sh -c 'cat /sys/fs/cgroup/memory.max /sys/fs/cgr
 Si ces fichiers sont absents, indiquent `max`, `memory.swap.max` n’est pas `0`
 ou leur valeur ne correspond pas au budget/controller reporté, arrêter
 Peergos et refuser le test média jusqu’à ce que le runtime applique les
-limites. Le réglage JVM utilise `JAVA_TOOL_OPTIONS`; le runner dérive
-`-Xmx` à la moitié du hard budget mémoire de démarrage (arrondi vers le bas au
-Mio), sous la valeur maximale demandée dans `.env.example`; il dérive aussi
-`-XX:ActiveProcessorCount` du quota CPU retenu (au moins 1 processeur Java).
-Le heap reste ainsi sous `memory.max` pour réserver de la mémoire aux
-allocations natives JVM, au chiffrement et aux buffers réseau. L’image Peergos
-lit `JAVA_TOOL_OPTIONS`, pas `JAVA_OPTS`.
+limites. Le réglage JVM utilise `JAVA_TOOL_OPTIONS`. Le runner dérive `-Xmx` à
+la moitié du hard budget mémoire de démarrage (arrondi vers le bas au Mio),
+plafonné par la valeur maximale demandée dans `.env.example`. `-Xms` est aussi
+abaissé pour les petits heaps : il ne dépasse pas le quart de `Xmx`, respecte
+la valeur configurée et garde un plancher de 64 MiB. Pour le profil
+synthétique de 517 MiB, cela donne `Xmx=258 MiB` et `Xms=64 MiB`, avec
+`memory.max` et le `memory.high` initial à 517 MiB et `memory.swap.max=0`
+vérifié. Le solde d’environ 259 MiB n’est qu’une réserve arithmétique, non une
+mesure de la mémoire native réellement consommée. Metaspace, piles de threads,
+buffers directs, bibliothèques natives et autres allocations JVM restent
+comptés dans le cgroup et peuvent faire atteindre `memory.max`; une OOM du
+conteneur peut alors interrompre Peergos. `-XX:ActiveProcessorCount` est dérivé
+du quota CPU retenu (au moins 1 processeur Java). L’image Peergos lit
+`JAVA_TOOL_OPTIONS`, pas `JAVA_OPTS`.
 
 Le hard cap, la limite swap du cgroup Peergos et l’adaptation restent des
 garde-fous du seul conteneur; ils ne garantissent pas que le host n’utilise
-pas le swap ailleurs ni qu’un transfert survive à une pression
-mémoire du reste du système ni qu’un budget soft assure un temps de réponse
-utile. `memory.high` peut descendre sous 768 MiB et ralentir Peergos par
-reclaim; il ne remplace pas `memory.max`, qui demeure stable pendant le
-service. Si le plafond dur est
-atteint, la JVM ou le runtime peut interrompre le transfert et Peergos peut
-redémarrer; les données partielles chiffrées dans S3 doivent alors être
-vérifiées avant toute reprise, jamais supprimées automatiquement. Contrôler
+pas le swap ailleurs, que le reste du host reste stable ni qu’un transfert
+survive à une pression mémoire. `memory.high` peut descendre sous 512 MiB et
+ralentir Peergos par reclaim; il ne remplace pas `memory.max`, qui demeure
+stable pendant le service. Le noyau documente qu’un dépassement de
+`memory.high` entraîne pression/reclaim sans OOM immédiat garanti, alors qu’un
+`memory.max` atteint sans reclaim suffisant peut provoquer l’OOM killer dans le
+cgroup. Si le plafond dur est atteint, la JVM ou le runtime peut interrompre
+le transfert et Peergos peut redémarrer; les données partielles chiffrées dans
+S3 doivent alors être vérifiées avant toute reprise, jamais supprimées
+automatiquement. Contrôler
 les mesures et les readbacks cgroup avant un essai média. `JAVA_TOOL_OPTIONS`
 est visible dans la configuration du conteneur; ne jamais y placer de secret.
 

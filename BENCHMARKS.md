@@ -1771,6 +1771,20 @@ transmission n’a eu lieu. Le détail et les limites sont consignés dans
 [`QA_CAST_DISCOVERY.md`](QA_CAST_DISCOVERY.md); aucune découverte n’est
 généralisée à un scan réseau.
 
+## Cycle 74 — plancher d’essai mémoire et budget JVM
+
+| Source primaire | Constat utile | Décision / limite |
+|---|---|---|
+| [Oracle Java 25 — Troubleshoot Memory Leaks](https://docs.oracle.com/en/java/javase/25/troubleshoot/troubleshooting-memory-leaks.html) | `-Xms` et `-Xmx` configurent le heap initial et maximal; Metaspace et allocations natives restent des pools distincts et peuvent aussi épuiser la mémoire. | Le runner dérive `Xmx` du hard budget et réduit `Xms` pour les petits heaps. La mémoire laissée hors heap est seulement une réserve arithmétique, pas une preuve de RSS ou de fonctionnement Peergos. |
+| [Linux kernel 7.1 — cgroup v2](https://docs.kernel.org/7.1/admin-guide/cgroup-v2.html) | `memory.high` déclenche reclaim/throttling sans OOM immédiat garanti; `memory.max` est un hard cap et peut provoquer l’OOM killer si reclaim ne suffit pas; `memory.swap.max` borne le swap du cgroup. | Un seuil de démarrage de 512 MiB autorise uniquement une tentative gardée/test; il ne promet pas un service normal. Le hard cap contient la consommation du cgroup sans garantir la stabilité globale de l’hôte ni un débit utile. La recommandation produit reste 2 GiB. |
+
+Aucun code externe ni dépendance n’est repris. Le seuil 512 MiB est une
+configuration de récupération/essai et ne remplace pas la recommandation
+produit de 2 GiB pour un fonctionnement normal. Les références et limites de
+validation sont détaillées dans [`QA_CYCLE74.md`](QA_CYCLE74.md). Aucun
+service, compte, grant, `.env`, bucket S3, média utilisateur ou appareil n’est
+utilisé.
+
 ## Cycle 75 — ressources adaptatives pour Peergos et les clients
 
 ### Audit et comparaison
