@@ -34,9 +34,20 @@ voir leurs rapports respectifs, notamment [`QA_CYCLE41.md`](QA_CYCLE41.md) pour
 la suite hermétique de ressources. Les tests simulés ne valident pas un
 stockage réel.
 
-Les rapports de preview mock restent des preuves de leurs scénarios simulés,
-pas de l’état courant de `guuu.fr`/Peergos. Aucun test cité ici ne prouve une
-session Peergos authentifiée, un grant réel, S3 ou le stockage média.
+### Dernière preuve BrowserOS documentée
+
+Le rapport BrowserOS le plus récent identifié est le Cycle 42 : revue du
+preview statique local `http://127.0.0.1:18889/`, dans Media Center puis
+navigation Films → Musique. L’API n’était pas lancée, aucun stockage ni média
+n’a été touché; les listes vides et l’import désactivé étaient attendus.
+QA_CYCLE42.md ne renseigne pas la date ni l’heure d’exécution
+([`QA_CYCLE42.md`](QA_CYCLE42.md)).
+
+Le dernier contrôle retrouvé sur `https://guuu.fr/` est celui de QA_CYCLE29 :
+écran de connexion Peergos, lecture seule et sans interaction. Il ne valide
+aucune session authentifiée, aucun grant ni API réelle
+([`QA_CYCLE29.md`](QA_CYCLE29.md)). Les rapports de preview restent des preuves
+de scénarios simulés, pas de l’état courant du stockage Peergos.
 
 ## Navigation globale — Cycle 11
 
