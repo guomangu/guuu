@@ -1244,3 +1244,27 @@ contrôle `webkitdirectory` a été retiré temporairement du DOM; le picker de
 dossier/racine et l'API Peergos authentifiée n'ont pas été validés. Un fichier
 de taille différente reste bloqué. Ces vérifications n'ont créé ni grant ni
 transfert réel.
+
+## Cycle 49 — Actualisation des preuves fonctionnelles
+
+### Audit et choix
+
+`FUNCTIONAL_STATUS.md` combinait des preuves de cycles différents et sa ligne
+Media Center indiquait encore que la reprise après rechargement n'était pas
+garantie. Le Cycle 49 remet à jour la synthèse sans sommer des comptes issus
+d'exécutions distinctes, relie chaque preuve au rapport source et décrit le
+contrat de reprise ajouté au Cycle 48. Les observations BrowserOS de preview
+locale et de `guuu.fr` restent séparées : la première utilise un environnement
+statique et des données synthétiques, la seconde n'a montré que la connexion
+Peergos non authentifiée.
+
+| Source de comparaison | Principe retenu |
+|---|---|
+| [`CULTURE.md`](CULTURE.md) | Traçabilité, simplicité, preuves explicites et description honnête des limites réelles. Aucun paquet, licence ou code externe n'est ajouté. |
+| [`QA_CYCLE28.md`](QA_CYCLE28.md) | P3 **34/34** et P4 **112/112** demeurent liés à leurs suites et exécutions distinctes. |
+| [`QA_PHASE5.md`](QA_PHASE5.md) | Ingestion **76/76** et runner **7/7** restent des résultats distincts du Cycle 46; ce n'est pas toute la Phase 5. |
+| [`QA_CYCLE48.md`](QA_CYCLE48.md) | Preuves du Cycle 48 : P3 **43/43**, upload/récupération **52/52**, store **11/11**, navigation upload **4/4**, plus les limites BrowserOS/runtime. |
+
+Le score est **I=6, A=10, E=1, S=(I×A)/E=60**. La mise à jour facilite la
+lecture et la traçabilité du statut fonctionnel sans changement produit,
+dépendance, ou prétention de runtime authentifié.
