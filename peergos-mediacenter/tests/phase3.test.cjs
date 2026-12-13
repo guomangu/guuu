@@ -2686,8 +2686,12 @@ test('Media Center paginates category and search grids and keeps only the latest
   assert.equal(new Set(searchTitles).size, 147, 'search pagination exposes all matching catalogue titles once');
   assert.deepEqual(new Set(searchTitles), new Set(items.map((item) => item.title)));
 
+  searchInput.value = 'Cycle 56 Film';
+  await searchInput.dispatch('input');
+  assert.equal(searchStatus.textContent, '1–48 sur 49 · Page 1 sur 2', 'a changed query starts on its first page');
   searchInput.value = 'Cycle 56';
   await searchInput.dispatch('input');
+  assert.equal(searchStatus.textContent, '1–48 sur 147 · Page 1 sur 4');
   await searchNext.dispatch('click');
   assert.equal(searchStatus.textContent, '49–96 sur 147 · Page 2 sur 4');
   harness.hooks.openLibrary('movie');
