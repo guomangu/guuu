@@ -7,7 +7,7 @@ const { ReadableStream } = require('node:stream/web');
 
 const repoRoot = path.resolve(__dirname, '..');
 const queuePath = path.join(repoRoot, 'peergos-mediacenter/assets/js/upload-queue.js');
-const MAX_CHUNK = 5 * 1024 * 1024;
+const MAX_CHUNK = 1 * 1024 * 1024;
 const testGrant = () => ({ grantId: 'preview-upload', write: true, persist: false, granted: 1, stale: false });
 
 function read(relativePath) {
@@ -104,6 +104,11 @@ function queueOptions(overrides = {}) {
     calls,
     options: {
       client,
+      locks: {
+        request(name, _options, callback) {
+          return Promise.resolve().then(() => callback({ name }));
+        },
+      },
       checkRemote: async () => false,
       rangeProbe: async (_grant, _path, _start, _end, expectedTotal) => ({
         confirmed: true,
@@ -192,23 +197,18 @@ test('media lock is shared with Clip Studio and busy upload start performs no I/
   assert.ok(loadLockIndex >= 0 && loadFetchIndex > loadLockIndex,
     'Clip Studio acquires the shared lock before fetching/reading a Peergos file');
   const clipProcess = clipSource.slice(clipSource.indexOf('async function processMedia'), clipSource.indexOf('\n  function start()'));
-  const processLockIndex = clipProcess.indexOf('PeergosMediaResourceLock.run');
-  const ffmpegInitIndex = clipProcess.indexOf('ensureFFmpeg()');
-  const inputReadIndex = clipProcess.indexOf('arrayBuffer()');
-  assert.ok(processLockIndex >= 0 && ffmpegInitIndex > processLockIndex);
-  assert.ok(inputReadIndex > processLockIndex,
-    'Clip Studio acquires the shared lock before starting FFmpeg or allocating the input buffer');
-  assert.match(clipProcess, /Traitement impossible : \$\{error\.message\}/,
-    'Clip Studio displays lock contention and task errors');
+  assert.match(clipProcess, /CLIP_PROCESSING_SUSPENDED_MESSAGE/);
+  assert.doesNotMatch(clipProcess, /PeergosMediaResourceLock\.run|ensureFFmpeg\(|arrayBuffer\(/,
+    'the suspended Clip Studio path cannot initialize FFmpeg or read the selected file');
   assert.match(read('peergos-mediacenter/assets/js/app.js'), /upload-target-status/,
     'the Media Center has a visible status target for lock errors');
   assert.match(read('peergos-mediacenter/assets/js/app.js'), /catch \(error\)\s*\{\s*\$\('#upload-target-status'\)\.textContent = error\.message/,
     'busy errors are displayed to the user');
-  assert.match(read('peergos-mediacenter/assets/js/app.js'), /Web Locks est indisponible[\s\S]{0,180}cet onglet seulement/,
-    'the fallback warning limits the guarantee to this tab');
+  assert.match(read('peergos-mediacenter/assets/js/app.js'), /Web Locks est indisponible[\s\S]{0,180}aucun upload ni traitement média ne démarre/,
+    'the UI explains that media tasks fail closed when coordination is unavailable');
 });
 
-test('shared media lock releases after success and rejection; missing API keeps per-tab execution', async () => {
+test('shared media lock releases after success/rejection and missing API fails closed', async () => {
   const window = loadQueueWindow();
   const helper = window.PeergosMediaResourceLock;
   assert.equal(helper.name, 'guuu-media-resource-v1');
@@ -240,14 +240,18 @@ test('shared media lock releases after success and rejection; missing API keeps 
 
   assert.equal(helper.isSupported(null), false);
   let fallbackRan = false;
-  assert.equal(await helper.run(() => { fallbackRan = true; return 'per-tab'; }, null), 'per-tab');
-  assert.equal(fallbackRan, true, 'the absent-API fallback continues in this tab');
+  await assert.rejects(helper.run(() => { fallbackRan = true; return 'unlocked'; }, null), (error) => {
+    assert.equal(error.code, 'MEDIA_RESOURCE_LOCK_UNAVAILABLE');
+    return true;
+  });
+  assert.equal(fallbackRan, false, 'the absent-API path does not start an uncoordinated task');
   const centerHtml = read('peergos-mediacenter/assets/index.html');
-  const clipHtml = read('peergos-clip-studio/assets/index.html');
+  const clipSource = read('peergos-clip-studio/assets/js/app.js');
   assert.match(centerHtml, /autre onglet|cet onglet|profil/i);
-  assert.match(clipHtml, /autre onglet|cet onglet|profil/i);
-  assert.match(clipHtml, /RSS navigateur|RSS du navigateur/i,
-    'the UI does not claim that Web Locks imposes an operating-system memory cap');
+  assert.match(clipSource, /aucune tâche média ne démarre/,
+    'Clip Studio fails closed when Web Locks is unavailable');
+  assert.match(clipSource, /FFmpeg WASM travaille dans un Worker/,
+    'the UI does not claim to impose a process CPU or memory cap');
 });
 
 test('1000 synthetic files are queued in stable relative-path order and only one transfer is active', async () => {
@@ -299,7 +303,7 @@ test('1000 synthetic files are queued in stable relative-path order and only one
   assert.ok(queue.getItems().every((entry) => entry.status === 'done'));
 });
 
-test('large videos are sent through Blob slices no larger than five MiB', async () => {
+test('large videos are sent through Blob slices no larger than one MiB', async () => {
   const { queue, calls } = makeQueue();
   const file = fakeFile('Films/large.mkv', MAX_CHUNK * 2 + 17, 'video/x-matroska');
   queue.enqueue([file]);
@@ -311,7 +315,7 @@ test('large videos are sent through Blob slices no larger than five MiB', async 
   assert.equal(calls.reduce((total, call) => total + call.bodySize, 0), file.size);
 });
 
-test('public chunk configuration can lower transfers but never raise the hard five MiB ceiling', async () => {
+test('public chunk configuration can lower transfers but never raise the hard one MiB ceiling', async () => {
   const lowered = makeQueue({}, { uploadChunkBytes: 1024 });
   assert.equal(lowered.queue.getState().chunkSize, 1024);
   const smallFile = fakeFile('Films/lowered.mkv', 2049, 'video/x-matroska');
@@ -593,6 +597,14 @@ test('range recovery compares a multi-MiB response using bounded local windows',
         remoteBytes = new Uint8Array(await request.body.arrayBuffer());
         return okResponse(503);
       }
+      if (request.method === 'PATCH') {
+        const addition = new Uint8Array(await request.body.arrayBuffer());
+        const combined = new Uint8Array(remoteBytes.length + addition.length);
+        combined.set(remoteBytes);
+        combined.set(addition, remoteBytes.length);
+        remoteBytes = combined;
+        return okResponse(204);
+      }
       const match = String(request.headers?.Range || '').match(/^bytes=(\d+)-(\d+)$/);
       if (!match) return okResponse(416);
       const start = Number(match[1]);
@@ -609,7 +621,8 @@ test('range recovery compares a multi-MiB response using bounded local windows',
   assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'done', JSON.stringify(queue.getItems()));
   assert.ok(streamedParts.length >= 2);
   assert.ok(streamedParts.every((response) => response.metrics.maxChunkBytes <= MAX_CHUNK));
-  assert.equal(streamedParts.at(-1).metrics.maxChunkBytes, fileSize, 'remote bytes stay bounded by the requested Peergos block');
+  assert.equal(streamedParts.at(-1).metrics.maxChunkBytes, MAX_CHUNK,
+    'the verified remote block stays bounded to one MiB');
 });
 
 test('an unverifiable Content-Range stays needs-review and blocks automatic retransmission', async () => {
