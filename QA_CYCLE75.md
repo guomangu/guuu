@@ -2,21 +2,22 @@
 
 ## État
 
-Cycle en cours d’intégration. Le présent rapport distingue l’audit du code, les
-tests synthétiques prévus et les vérifications runtime, qui ne sont pas dans le
-périmètre de ce cycle. Les totaux de tests et le commit final seront ajoutés
-après intégration.
+L’implémentation adaptative initiale est intégrée sur `main`; les suites
+générales ont passé avant le correctif ciblé des paliers host-swap. Le backend
+et les tests ajustent ce point; le rerun du test runner et les contrôles finaux
+de syntaxe/`git diff --check` par l’orchestrateur restent à confirmer. Aucun
+runtime réel ni matériel utilisateur n’a été utilisé.
 
 ## Audit de départ
 
-Lecture statique de `tools/run_peergos_podman.py`, `.env.example` et de la file
-Media Center :
+L’audit initial de `tools/run_peergos_podman.py`, `.env.example` et de la file
+Media Center a relevé, avant implémentation :
 
-- le lanceur utilise actuellement des plafonds statiques de 1 536 MiB de RAM,
-  2 CPU et `-Xmx768m`; la limite totale de 2 GiB permet actuellement jusqu’à
+- avant Cycle 75, le lanceur utilisait des plafonds statiques de 1 536 MiB de
+  RAM, 2 CPU et `-Xmx768m`; la limite totale de 2 GiB permettait jusqu’à
   512 MiB de swap;
-- le lanceur vérifie les contrôles cgroup demandés, mais ne recalcule pas le
-  budget du conteneur après son démarrage;
+- le lanceur vérifiait les contrôles cgroup demandés, mais ne recalculait pas
+  le budget du conteneur après son démarrage;
 - la file d’import sérialise déjà les transferts en blocs de 1 MiB et adapte
   son duty cycle au retard de l’event loop; ce signal est indirect, local à
   l’onglet et n’observe pas le CPU global;
@@ -47,34 +48,47 @@ Ces sources décrivent les contrats de contrôle disponibles; elles ne prouvent
 pas le comportement du conteneur de ce projet sur l’hôte. Les propriétés
 navigateur restent des indices, pas des mesures de charge instantanée.
 
-## Contrat d’implémentation
+## Contrat d’implémentation intégré
 
-Le contrat retenu pour le code est le suivant; l’intégration automatisée reste
-à valider. Au démarrage, `memory.max = min(PEERGOS_MEMORY_LIMIT, 30 %
-MemAvailable)`, arrondi au Mio; si le résultat est sous
+Au démarrage, la pression host swap adapte uniquement la part mémoire de
+`PEERGOS_RESOURCE_SHARE_PERCENT` par intervalles, selon le maximum des taux
+swap-in/swap-out : ≤64 KiB/s → 30 %; >64–512 → 28 %; >512–1024 → 20 %;
+>1024 → 15 %. Le pourcentage mémoire effectif est le minimum du palier et de
+la valeur configurée. Un taux haut réduit le budget RAM; il ne constitue pas un
+veto autonome. Au démarrage,
+`memory.max = min(PEERGOS_MEMORY_LIMIT, part_mémoire × MemAvailable)`,
+arrondi au Mio; si le résultat ou la marge mémoire du cgroup parent est sous
 `PEERGOS_RESOURCE_MEMORY_MIN` (768 MiB par défaut), le runner refuse avant de
 générer ou démarrer le service. `memory.high` démarre au budget initial.
-Le quota CPU est `min(PEERGOS_CPU_LIMIT, max(30 % du CPU idle mesuré,
-PEERGOS_RESOURCE_CPU_MIN))`; le plancher de survie est 0,01 CPU. Il peut
-dépasser la part idle visée et l’état `cpu_floor_applied` l’indique. Le heap
+Le quota CPU est `min(PEERGOS_CPU_LIMIT, max(PEERGOS_RESOURCE_SHARE_PERCENT ×
+CPU idle mesuré, PEERGOS_RESOURCE_CPU_MIN))`; les paliers host-swap ne changent
+pas ce calcul. Le plancher de survie est 0,01 CPU. Il peut dépasser la part
+idle visée et l’état `cpu_floor_applied` l’indique. Le heap
 démarre à 50 % du hard cap mémoire, arrondi vers le bas au Mio;
 `ActiveProcessorCount` dérive du quota calculé.
 
 Le runner demande `memory.swap.max=0` par `--cgroup-conf` et contrôle le
 readback avant et après démarrage. `PEERGOS_MEMORY_SWAP_LIMIT` reste dans
 `.env.example` uniquement pour le chemin Compose legacy, statique; le runner
-adaptatif l’ignore et ne construit aucun `--memory-swap`. Après readiness,
-l’unité transitoire
+adaptatif l’ignore et ne construit aucun `--memory-swap`. Après le readback
+initial des cgroups durs et de swap, l’unité transitoire
 `guuu-peergos-resource-controller-<12 premiers caractères de l’ID Podman>` exécute
 `tools/peergos_resource_controller.py` sous systemd utilisateur. Toutes les
 15 secondes par défaut, le contrôleur ajuste `memory.high` à
-`min(memory.max, 30 % MemAvailable)` sans plancher et le quota CPU; il ne
-réduit jamais `memory.max` sous le processus. `memory_high_below_startup_minimum` ou
+`min(memory.max, part_mémoire × MemAvailable)` sans plancher et le quota CPU
+selon la part configurée d’idleness (swap host ne le réduit pas); il ne réduit
+jamais `memory.max` sous le processus. `memory_high_below_startup_minimum` ou
 `memory_high_below_current` signale un `memory.high` sous le seuil initial ou
 usage actuel; reclaim/throttling peut ralentir fortement et **aucune opération
 utile n’est garantie**. Tout contrôle effectif manquant ou différent est
 fail-closed; en échec de readiness/installation, seul le conteneur
 fraîchement créé peut être arrêté.
+
+La readiness attendue ici est le marqueur local privé (mode 0600) du
+contrôleur, après vérification des cgroups initiaux. Elle ne sonde pas
+l’endpoint HTTP Peergos. Le délai de readiness du contrôleur est borné à 45
+secondes et configurable jusqu’à 300 secondes; il est indépendant de
+l’intervalle d’actualisation de 15 secondes.
 
 La file Media Center conserve un seul bloc de 1 MiB en vol. Le profil de duty
 cycle advisory prend le minimum du cap demandé, du hint RAM (`≤1/≤2/≤4 GiB`
@@ -87,14 +101,12 @@ peuvent être arrondies, bornées, absentes ou choisies par le navigateur.
 
 | Vérification | Résultat |
 |---|---|
-| Tests client | Worker tests : `node --test peergos-mediacenter/tests/phase3.test.cjs` PASS 133/133; ciblé `--test-name-pattern='device hints|unknown device hints'` PASS 2/2. Exécutés dans le worktree tests; rerun main requis. |
-| Tests unitaires backend de calculs, seuils et contrôleur | En attente d’intégration backend |
-| Tests de pression / données indisponibles / contrôleur en échec | En attente d’intégration backend |
-| Suites de régression Phase 5 / runner | En attente d’intégration backend |
-| Syntaxe et `git diff --check` | `git diff --check` PASS dans le worktree docs; contrôles code/main en attente |
+| Entrée de validation `python3 tools/run_validation.py` sur main | PASS sur l’intégration initiale; six suites nommées : P3 133/133, release catalog 23/23, Phase 4 agrégée 157/157 (upload queue comprise), Preview 61/61, Phase 5 safe 23/23, audit manifests 8/8. Comptes distincts, sans addition des sous-suites. Rerun après le correctif paliers host-swap en attente. |
+| Runner/contrôleur adaptatif `python3 -m unittest tests.phase5.test_run_peergos_podman` sur main | PASS 63/63 avant ajout des paliers host-swap; worker tests prépare les cas 30/28/20/15 %, acceptation pression modérée et refus explicite sous-minimum; rerun final en attente. |
+| Syntaxe et `git diff --check` finaux sur main | Relance finale orchestrateur en attente; `git diff --check` sur le commit documentaire précédent était PASS. |
 | Runtime Peergos, hôte, cgroups et swap réels | Non exécutés par conception |
-| Auth, grant, S3, upload/streaming, comptes et médias | Non touchés |
-| BrowserOS Neo | BLOQUÉE / NON EXÉCUTÉE; `python3 tools/browseros_neo.py ensure-running` exécuté, mais les outils MCP restent absents de la session orchestrateur. Aucun autre navigateur utilisé. Reprise après connexion BrowserOS MCP puis redémarrage du client Codex. |
+| `.env`, auth, grant, S3, upload/streaming, comptes, médias et appareils | Non lus, consultés ou touchés |
+| BrowserOS Neo | BLOQUÉE / NON EXÉCUTÉE; `python3 tools/browseros_neo.py ensure-running` a lancé PID 13784, mais aucun MCP BrowserOS n’est exposé à l’orchestrateur. Aucun autre navigateur ni preview n’a été utilisé. Reprise après connexion BrowserOS MCP puis redémarrage du client Codex. |
 
 ## Limites
 
@@ -107,3 +119,5 @@ mémoire ou la charge réellement libre d’un appareil. Une reprise runtime doi
 vérifier les contrôles cgroup effectifs sous l’environnement cible avant de
 tester un média. Les validations de code ne démontrent pas la stabilité sur
 matériel mobile, TV ou hôte Peergos réel.
+Le `memory.swap.max=0` configuré et mocké borne le seul cgroup Peergos; il ne
+prouve pas que le host ou les autres processus n’utilisent pas de swap.

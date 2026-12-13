@@ -126,42 +126,54 @@ refuse le démarrage. `PEERGOS_MEMORY_SWAP_LIMIT` reste dans `.env.example`
 uniquement pour la voie Docker Compose historique, où `2g` avec `1536m` RAM
 permet jusqu’à `512m` de swap; cette voie est statique et ne garantit ni
 adaptation ni zéro swap. Le runner Podman adaptatif ignore cette variable et
-exige le readback `memory.swap.max=0`. Les contrôles de ressources rootless
-exigent cgroups v2.
+exige le readback `memory.swap.max=0`. Cette borne s’applique au cgroup Peergos
+uniquement; elle n’empêche pas le host ni les autres processus d’utiliser du
+swap. Les contrôles de ressources rootless exigent cgroups v2.
 
 Au démarrage, `PEERGOS_RESOURCE_SHARE_PERCENT` (défaut `30`) sert de plafond
-pour une fraction de la mémoire `MemAvailable` et de la capacité CPU idle
-mesurée, sous les plafonds durs ci-dessus. Le budget RAM initial est le plus
-petit entre ce calcul et `PEERGOS_MEMORY_LIMIT`; si le résultat est inférieur
-à `PEERGOS_RESOURCE_MEMORY_MIN` (768 MiB), le runner refuse de démarrer et
-indique la réserve manquante. À 30 %, ce seuil exige au moins 2,5 GiB
-`MemAvailable`, avant le hard cap. Pour le CPU, le quota initial est le plus
-petit entre `PEERGOS_CPU_LIMIT` et le plus élevé de 30 % du CPU idle mesuré et
-`PEERGOS_RESOURCE_CPU_MIN` (0,01 CPU). Ce plancher est un seuil de survie,
-non une condition de performance; il peut dépasser 30 % de la capacité idle
-quand presque rien n’est disponible. Le contrôleur expose explicitement ce cas
-au lieu de présenter le quota comme une garantie de CPU libre.
-`memory.high` est initialisé au budget RAM de démarrage, qui est lui-même borné
-à 30 % de `MemAvailable` et au hard cap configuré.
-`PEERGOS_RESOURCE_SAMPLE_SECONDS` règle la fenêtre de mesure de démarrage
-(10 secondes par défaut); ce n’est pas un échantillonnage continu.
+pour une fraction de la mémoire `MemAvailable` et du CPU idle mesuré. Les
+compteurs host swap-in/swap-out modulent ce plafond : le débit maximal entre
+les deux compteurs par intervalle choisit 30 % à `≤64 KiB/s`, 28 % à
+`>64–512 KiB/s`, 20 % à `>512–1024 KiB/s`, et 15 % au-dessus de `1024 KiB/s`;
+le pourcentage retenu est toujours le minimum de ce palier et de la part
+configurée. Il s’agit d’un signal de réduction, pas d’un veto autonome au
+démarrage. Des compteurs absents, invalides ou décroissants restent une erreur
+fail-closed. Le budget RAM initial est le plus petit entre le hard cap
+`PEERGOS_MEMORY_LIMIT` et la part effective de `MemAvailable`; si la mémoire
+résultante ou la marge du cgroup parent est sous
+`PEERGOS_RESOURCE_MEMORY_MIN` (768 MiB), le runner refuse le démarrage et
+indique la réserve manquante. Les paliers host-swap ajustent uniquement le
+budget mémoire. Pour le CPU, le quota initial est le plus petit entre
+`PEERGOS_CPU_LIMIT` et le plus élevé de
+`PEERGOS_RESOURCE_SHARE_PERCENT × CPU idle mesuré` et
+`PEERGOS_RESOURCE_CPU_MIN` (0,01 CPU). Ce plancher de survie peut dépasser la
+part idle retenue lorsque presque rien n’est disponible; l’état
+`cpu_floor_applied` le signale. Il ne garantit pas une opération utile.
+`memory.high` est initialisé au budget RAM de démarrage. La fenêtre de mesure
+de démarrage est réglée par `PEERGOS_RESOURCE_SAMPLE_SECONDS` (10 secondes par
+défaut); l’intervalle de contrôle runtime est 15 secondes par défaut.
 
-Après la readiness HTTP, le runner lance
-`tools/peergos_resource_controller.py` dans l’unité transitoire
+Après le readback initial des limites cgroup dures et de `memory.swap.max=0`,
+le runner lance `tools/peergos_resource_controller.py` dans l’unité transitoire
 `guuu-peergos-resource-controller-<12 premiers caractères de l’ID Podman>` via
 `systemd-run --user`.
 Un marqueur de readiness mode 0600 dans `XDG_RUNTIME_DIR` lie le runner au
-contrôleur. Si l’installation ou la readiness échoue, il arrête uniquement le
-conteneur fraîchement créé; le contrôleur s’arrête quand le conteneur n’est
-plus `running`. À chaque
-`PEERGOS_RESOURCE_UPDATE_SECONDS` (15 secondes par défaut), le contrôleur
-recalcule `memory.high=min(memory.max, 30 % MemAvailable)` sans plancher; cette
-cible peut descendre sous le minimum de démarrage de 768 MiB. Il recalcule
-également le quota CPU à `max(0,01 CPU, 30 % du CPU idle)` sous le plafond dur.
-Il applique `memory.high` via la réservation mémoire Podman et `cpu.max` via
+contrôleur. Sa readiness confirme le démarrage du contrôleur et les readbacks
+cgroup initiaux; elle ne sonde pas l’endpoint HTTP Peergos. Le délai par défaut
+est 45 secondes, configurable jusqu’à 300 secondes et indépendant de
+l’intervalle d’actualisation. Si l’installation ou la readiness échoue, le
+runner arrête uniquement le conteneur fraîchement créé; le contrôleur s’arrête
+quand le conteneur n’est plus `running`. À chaque
+`PEERGOS_RESOURCE_UPDATE_SECONDS`, le contrôleur recalcule le budget mémoire
+avec les mesures courantes MemAvailable et swap; il règle
+`memory.high=min(memory.max, part mémoire effective × MemAvailable)` sans
+plancher, et cette cible peut descendre sous le minimum de démarrage de 768 MiB.
+Le quota CPU reste `max(0,01 CPU, PEERGOS_RESOURCE_SHARE_PERCENT × CPU idle)`
+sous le plafond dur; les paliers host-swap ne le réduisent pas. Il
+applique `memory.high` via la réservation mémoire Podman et `cpu.max` via
 `podman update`, puis relit les contrôles cgroup effectifs. Il ne réduit
 jamais `memory.max` sous un processus vivant. Si le quota de survie CPU
-dépasse la cible de 30 %, `cpu_floor_applied` le rend visible. Les états
+dépasse le quota proportionnel, `cpu_floor_applied` le rend visible. Les états
 `memory_high_below_startup_minimum` et `memory_high_below_current` signalent
 que le quota soft est sous le seuil initial ou l’usage présent; reclaim et
 throttling peuvent ralentir Peergos au point qu’aucune opération utile ne soit
@@ -187,13 +199,13 @@ jamais passés en arguments ou variables d’environnement : ils sont générés
 `PEERGOS_DATA_DIR/config` en mode `0600` juste avant le serveur. Le mode normal
 refuse un fichier de config existant non régulier ou qui n’appartient pas à
 l’utilisateur en mode `0600`, un nom de conteneur ou port déjà pris, un hôte
-qui n’est pas rootless/cgroups v2, une pression swap persistante ou un budget
-RAM inférieur à `PEERGOS_RESOURCE_MEMORY_MIN`. Le préflight observe la mémoire
-disponible et les compteurs CPU/swap sur la fenêtre définie par
-`PEERGOS_RESOURCE_SAMPLE_SECONDS`;
-chaque lecture doit respecter le gate historique de 2 GiB `MemAvailable`, et
-les pics soutenus de swap-in/out restent refusés. Une mesure CPU absente ou
-invalide ne constitue pas de capacité idle disponible.
+qui n’est pas rootless/cgroups v2, une mesure CPU/swap absente ou invalide, un
+budget RAM ou une marge du cgroup parent sous `PEERGOS_RESOURCE_MEMORY_MIN`,
+ou un readback différent de `memory.swap.max=0`. Les mesures host swap-in/out
+réduisent la part du budget mémoire selon les paliers décrits ci-dessus; elles
+ne modifient pas le quota CPU et ne provoquent pas seules un refus si le budget
+RAM minimal et la limite swap du cgroup Peergos restent viables. Ce contrôle ne
+promet pas que le host n’utilise pas le swap ailleurs.
 
 Générer d’abord le fichier privé (cette commande n’affiche pas son contenu),
 puis faire un `--dry-run` strictement en lecture seule. Celui-ci exige une
@@ -281,8 +293,9 @@ Le heap reste ainsi sous `memory.max` pour réserver de la mémoire aux
 allocations natives JVM, au chiffrement et aux buffers réseau. L’image Peergos
 lit `JAVA_TOOL_OPTIONS`, pas `JAVA_OPTS`.
 
-Le hard cap, l’absence de swap et l’adaptation restent des garde-fous du seul
-conteneur; ils ne garantissent pas qu’un transfert survive à une pression
+Le hard cap, la limite swap du cgroup Peergos et l’adaptation restent des
+garde-fous du seul conteneur; ils ne garantissent pas que le host n’utilise
+pas le swap ailleurs ni qu’un transfert survive à une pression
 mémoire du reste du système ni qu’un budget soft assure un temps de réponse
 utile. `memory.high` peut descendre sous 768 MiB et ralentir Peergos par
 reclaim; il ne remplace pas `memory.max`, qui demeure stable pendant le

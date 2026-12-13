@@ -18,6 +18,7 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 75 — budgets adaptatifs :** `python3 tools/run_validation.py` PASS sur l’intégration initiale avec ses six suites nommées; le rerun final après le correctif des paliers host-swap est en attente : Media Center P3 **133/133**, calendrier release catalog **23/23**, Phase 4 agrégée **157/157 sur 9 fichiers** (file d’upload comprise), Preview **61/61**, Phase 5 safe **23/23**, audit des manifests **8/8**. Le test séparé `python3 -m unittest tests.phase5.test_run_peergos_podman` avait passé **63/63** avant le correctif des paliers host-swap; son rerun final après ce correctif reste en attente. Ces comptes sont distincts et les tests à mocks ne sont pas un essai Peergos réel. Le hard cap RAM démarre au plus à 30 % de `MemAvailable` et le runner refuse sous le minimum de 768 MiB; le contrôleur ajuste `memory.high` jusqu’à 30 % sans réduire le hard cap vivant. Le quota CPU suit 30 % de l’idle, avec un floor de survie 0,01 CPU signalé lorsqu’il dépasse la cible. Les taux swap-in/out host modulent uniquement le budget mémoire (≤64 KiB/s 30 %, >64–512 28 %, >512–1024 20 %, >1024 15 %), sans veto swap isolé; le quota CPU conserve la part configurée d’idleness. Cette heuristique ne limite pas le swap du host, seule `memory.swap.max=0` contraint le cgroup Peergos. `memory.swap.max=0` est exigé avec readback cgroup v2; le Compose legacy reste statique et non garanti sans swap. Dans le Media Center, `deviceMemory`/`hardwareConcurrency` abaissent le duty cycle initial selon des paliers advisory, puis la pression event-loop peut encore le réduire; un bloc de 1 MiB reste le maximum en vol. BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : Neo lancé (PID 13784), MCP absent de la session orchestrateur, aucun autre navigateur ou preview utilisé. Aucun service/runtime, `.env`, compte, grant, S3, média ou appareil réel consulté; aucune validation matérielle ou opération utile à faible budget n’est garantie. Voir [`QA_CYCLE75.md`](QA_CYCLE75.md).
 - **Cycle 71 — permissions Peergos : contrôle ciblé 8/8; suite Preview 61/61; Phase 4 agrégée 157/157 sur 9 fichiers.** Le manifeste PDF Studio ne demande plus `EDIT_CHOSEN_FILE` : son code lit la source et exporte par `/save/`; l’édition directe reste limitée aux apps qui modifient un fichier choisi. `tools/audit_peergos_permissions.py` contrôle les huit manifests et les classes de routes first-party, avec les grants write validés séparément des permissions de manifeste. Le contrôle détecte des dérives synthétiques de permission, `/data/`, `/grants/`, `/save/` et de consentement runtime. `py_compile`, le test Node ciblé et `git diff --check` passent. Aucun `.env`, secret, service, instance Peergos, grant, bucket ou média n’a été utilisé. Voir [`QA_PERMISSION_AUDIT.md`](QA_PERMISSION_AUDIT.md) et [`PEERGOS_PERMISSION_AUDIT.md`](PEERGOS_PERMISSION_AUDIT.md); contrôle ciblé de drift statique, pas une analyse JavaScript exhaustive ni une validation runtime.
 - **Cycle 70 — sondes Preview : tests ciblés 9/9; suite `tests/preview` 53/53, zéro échec/skip.** Le serveur statique et la Preview API répondent sur `/__health` avec des réponses constantes GET/HEAD, sans `Server`, `Date`, CORS ni lecture de l’état applicatif. Le CLI `tools/check_preview.py` est testé uniquement avec des serveurs éphémères loopback; il rejette les destinations non privées et ne valide pas de service persistant/public/production. `py_compile` et `git diff --check` passent. Voir [`QA_PREVIEW_HEALTH.md`](QA_PREVIEW_HEALTH.md); ces sondes ne prouvent ni guuu.fr, ni auth/session, grant Peergos, S3 ou santé production.
 - **Cycle 68 — Media Center : upload ciblé 23/23; Phase 3 130/130; Phase 4 agrégée 157/157 sur 9 fichiers, zéro fail/skip.** Les trois comptes sont distincts et non additionnés. Le texte d’introduction annonce maintenant 30 % de temps actif maximal et qualifie l’ajustement d’approximation fondée sur le retard event-loop, sans le présenter comme un quota CPU ni une garantie de consommation. Voir [`QA_CYCLE68.md`](QA_CYCLE68.md).
@@ -304,6 +305,30 @@ Aucune variable ou endpoint fictif n’est ajouté; Compose et Caddy restent
 inchangés.
 
 ## Apps, contrôles et intégrations
+
+### Cycle 75 — contrôle adaptatif des ressources
+
+Le runner Peergos démarre avec `memory.max` calculé à au plus 30 % de la
+mémoire disponible; sous 768 MiB, il refuse le lancement. La pression host
+swap baisse uniquement ce budget mémoire selon les paliers 30/28/20/15 %; elle
+ne bloque pas seule et ne contrôle pas le swap du host. Après la vérification
+initiale des cgroups, un contrôleur utilisateur ajuste `memory.high` et le
+quota CPU toutes les 15 secondes sans baisser le hard cap mémoire. Le CPU a
+un plancher de survie explicite de 0,01 et son indicateur signale une exception
+au partage idle configuré de 30 %. Le runner demande `memory.swap.max=0` et
+vérifie le readback; cette garantie concerne uniquement le cgroup du chemin
+Podman direct, pas le Compose legacy statique. Le heap JVM démarre à la moitié
+du hard budget mémoire.
+
+Pour l’upload Media Center, le profil initial utilise les indices limités
+`navigator.deviceMemory` et `navigator.hardwareConcurrency`; il prend le plus
+prudent des plafonds, avec un fallback conservateur si les indices manquent.
+Le retard event-loop et l’hystérésis continuent de ralentir le transfert. Le
+transfert reste séquentiel avec un seul bloc de 1 MiB en vol. Ce profil ne
+mesure ni le CPU global ni la RAM réellement libre et ne fournit aucun quota
+OS. Les suites main passent, mais BrowserOS reste non exécuté faute de MCP; le
+runtime Peergos, les terminaux réels et une opération utile sous forte pression
+ne sont pas validés. Voir [`QA_CYCLE75.md`](QA_CYCLE75.md).
 
 | App | Contrôles et actions présents | API / stockage | État, écarts et preuves |
 |---|---|---|---|
