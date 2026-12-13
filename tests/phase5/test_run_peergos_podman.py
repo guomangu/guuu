@@ -537,7 +537,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
 
         self.assertEqual(0, result, stderr.getvalue())
         resource_gate.assert_called_once()
-        expected_minimum_available = (512 * 1024**2 * 100 + 30 - 1) // 30
+        expected_minimum_available = (256 * 1024**2 * 100 + 30 - 1) // 30
         self.assertEqual(expected_minimum_available, resource_gate.call_args.kwargs["minimum_available_bytes"])
         rendered_calls = repr(calls)
         self.assertNotIn("preview_api.py", rendered_calls)
@@ -942,7 +942,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         java_options = java_setting.split("=", 1)[1].split()
         xms = runner.parse_size(next(option[4:] for option in java_options if option.startswith("-Xms")))
         xmx = runner.parse_size(next(option[4:] for option in java_options if option.startswith("-Xmx")))
-        self.assertEqual(64 * 1024**2, xms)
+        self.assertEqual(32 * 1024**2, xms)
         self.assertLessEqual(xms, xmx)
         self.assertLessEqual(xmx, 138 * 1024**2)
         self.assertIn("-XX:ActiveProcessorCount=1", java_options)
@@ -1146,7 +1146,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         stderr = io.StringIO()
         with (
             mock_adaptive_host_metrics(runner) as (_budget, controller),
-            mock.patch.object(controller, "effective_resource_envelope", return_value=(1 * 1024**3, 2.0)),
+            mock.patch.object(controller, "effective_resource_envelope", return_value=(800 * 1024**2, 2.0)),
             mock.patch.object(runner, "_assert_ports_free"),
             mock.patch.object(runner, "check_resource_gate") as resource_gate,
             contextlib.redirect_stdout(stdout),
