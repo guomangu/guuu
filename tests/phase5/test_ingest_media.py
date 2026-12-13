@@ -1755,8 +1755,10 @@ class SchemaTests(unittest.TestCase):
         }
 
         # JSON Schema treats format as an annotation unless a checker is passed.
-        # This project opts into only the stdlib-backed calendar-date check;
-        # URI and date-time remain annotation-only here.
+        # This project opts into only the stdlib-backed calendar-date check.
+        # URI and date-time formats remain annotations here; retrievedAt also
+        # has a lexical offset pattern, while runtime validation checks the
+        # actual calendar/time values.
         annotation_only = Draft202012Validator(schema)
         checked_dates = Draft202012Validator(
             schema,
@@ -1774,7 +1776,7 @@ class SchemaTests(unittest.TestCase):
             "source": {
                 "provider": "manual",
                 "url": "https://not a URI",
-                "retrievedAt": "not a date-time",
+                "retrievedAt": "2026-12-13T04:00:00Z",
             },
         }
         annotation_only.validate(unchecked_other_formats)
@@ -2151,6 +2153,153 @@ class MetadataDifferentialCycle43Tests(unittest.TestCase):
             self.assertFalse(list(self.validator.iter_errors(record)))
             with self.assertRaises(ingest_media.IngestError):
                 ingest_media._validated_metadata(record)
+
+
+class MetadataTimestampCycle44Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from jsonschema import Draft202012Validator
+
+        cls.schema = json.loads((PROJECT_ROOT / "ingest-metadata.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(cls.schema)
+        cls.validator = Draft202012Validator(cls.schema)
+
+    @staticmethod
+    def _record(retrieved_at):
+        return {
+            "schemaVersion": 1,
+            "type": "movie",
+            "title": "Synthetic timestamp fixture",
+            "videoFile": "synthetic.mp4",
+            "source": {"provider": "manual", "retrievedAt": retrieved_at},
+        }
+
+    def _assert_both_accept(self, retrieved_at):
+        record = self._record(retrieved_at)
+        self.validator.validate(record)
+        normalized = ingest_media._validated_metadata(record)
+        self.assertEqual(retrieved_at, normalized["source"]["retrievedAt"])
+
+    def test_rfc3339_timestamp_profile_accepts_z_and_numeric_offsets(self):
+        for value in (
+            "2026-12-13T04:00:00Z",
+            "2026-12-13T04:00:00+05:30",
+            "2026-12-13T04:00:00-04:00",
+            "2026-12-13T04:00:00+23:59",
+            "2026-12-13t04:00:00z",
+            "2026-12-13T04:00:00.123456789+00:00",
+        ):
+            with self.subTest(value=value):
+                self._assert_both_accept(value)
+
+    def test_timestamp_without_offset_and_invalid_clock_offsets_are_rejected(self):
+        from jsonschema import ValidationError
+
+        rejected = (
+            "2026-12-13T04:00:00",       # local naive timestamp
+            "2026-12-13 04:00:00Z",      # RFC3339 requires T/t
+            "2026-12-13T24:00:00Z",      # fromisoformat alone rolls this to tomorrow
+            "2026-12-13T04:60:00Z",      # minute outside 00–59
+            "2026-12-13T04:00:60Z",      # ordinary second outside 00–59
+            "2026-12-13T04:00:00+24:00", # offset hour outside 00–23
+            "2026-12-13T04:00:00+02:60", # offset minute outside 00–59
+            "2026-13-13T04:00:00Z",      # invalid month
+            "0000-01-01T00:00:00Z",      # unsupported year zero in Python datetime
+        )
+        for value in rejected:
+            with self.subTest(value=value):
+                record = self._record(value)
+                with self.assertRaises(ValidationError):
+                    self.validator.validate(record)
+                with self.assertRaises(ingest_media.IngestError):
+                    ingest_media._validated_metadata(record)
+
+    def test_impossible_calendar_date_is_rejected_by_runtime_not_format_annotation(self):
+        value = "2023-02-29T04:00:00Z"
+        record = self._record(value)
+        # The schema's lexical pattern cannot prove a real calendar date and
+        # date-time remains an annotation unless a checker is installed.
+        self.validator.validate(record)
+        with self.assertRaises(ingest_media.IngestError):
+            ingest_media._validated_metadata(record)
+
+    def test_rfc3339_leap_second_is_excluded_as_an_intentional_stdlib_limit(self):
+        from datetime import datetime
+        from jsonschema import ValidationError
+
+        value = "2016-12-31T23:59:60Z"  # leap second listed by RFC 3339 Appendix D
+        # Python datetime cannot represent second=60; the runtime profile and
+        # schema pattern deliberately reject leap seconds instead of
+        # approximating them as :59 or rolling them into the next minute.
+        with self.assertRaises(ValueError):
+            datetime.fromisoformat(value[:-1] + "+00:00")
+        record = self._record(value)
+        with self.assertRaises(ValidationError):
+            self.validator.validate(record)
+        with self.assertRaises(ingest_media.IngestError):
+            ingest_media._validated_metadata(record)
+
+    def test_mocked_tmdb_video_producer_writes_a_valid_timestamp_sidecar(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.mkv"
+            source.write_bytes(b"tiny synthetic video source")
+            output = root / "library"
+            args = VideoCommandTests._args(source, output)
+            args.title = "Synthetic Film"
+            args.year = 2024
+            args.no_tmdb = False
+            limits = {
+                "MEDIA_FFMPEG_THREADS": 1,
+                "MEDIA_FFMPEG_CPU_QUOTA_PERCENT": 30,
+                "MEDIA_FFMPEG_TIMEOUT_SECONDS": 60,
+                "MEDIA_FFMPEG_MEMORY_LIMIT_BYTES": 256 * 1024**2,
+                "MEDIA_FFMPEG_HOST_MIN_AVAILABLE_BYTES": 512 * 1024**2,
+                "MEDIA_MAX_INPUT_BYTES": 1024**2,
+                "MEDIA_MAX_OUTPUT_BYTES": 1024**2,
+            }
+            detail = {
+                "id": 7,
+                "title": "Synthetic Film",
+                "original_title": "Synthetic Film",
+                "release_date": "2024-01-02",
+                "overview": "Synthetic overview",
+                "genres": [{"name": "Drama"}],
+                "vote_average": 8.0,
+                "runtime": 90,
+                "credits": {"cast": [{"name": "Synthetic Actor"}]},
+            }
+
+            def fake_tmdb_request(path, *_args, **_kwargs):
+                if path == "search/movie":
+                    return {"results": [{"id": 7}]}
+                if path == "movie/7":
+                    return detail
+                if path == "configuration":
+                    return {"images": {
+                        "secure_base_url": "https://image.tmdb.org/",
+                        "poster_sizes": [],
+                        "backdrop_sizes": [],
+                    }}
+                raise AssertionError(f"unexpected mocked TMDb endpoint: {path}")
+
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.dict(os.environ, {"TMDB_API_KEY": "synthetic-test-key"}))
+                stack.enter_context(mock.patch.object(ingest_media, "load_media_limits", return_value=limits))
+                for patcher in VideoCommandTests._patch_pipeline():
+                    stack.enter_context(patcher)
+                stack.enter_context(mock.patch.object(
+                    ingest_media, "tmdb_request", side_effect=fake_tmdb_request,
+                ))
+                ingest_media.video_command(args)
+
+            self.assertEqual(b"tiny synthetic video source", source.read_bytes())
+            sidecar_path = output / "Films" / "Synthetic Film (2024)" / "metadata.json"
+            record = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            self.assertEqual("TMDb", record["source"]["provider"])
+            self.assertRegex(record["source"]["retrievedAt"], r"[Tt].*(?:[Zz]|[+-][0-9]{2}:[0-9]{2})$")
+            self.validator.validate(record)
+            ingest_media._validated_metadata(record)
 
 
 if __name__ == "__main__":
