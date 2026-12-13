@@ -1553,3 +1553,25 @@ avec API mémoire synthétique : l’état courant suit Home/Films/Séries/Musiq
 est retiré pour Détails/Lecteur/Reprendre; le mock compte **PUT=0 et autres
 writes=0**. Preview/mock arrêtés. Aucun Peergos réel, grant, média, secret ou
 stockage distant utilisé.
+
+## Cycle 67 — État du tri annoncé dans Media Center
+
+| Source | Portée de la comparaison | Principe comparé |
+|---|---|---|
+| Cycle 66 — `aria-current` de la navigation Media Center | Travail interne : l’état de vue Home/catégorie est synchronisé avec le contrôle actif. | Exposer aussi l’état du tri sélectionné dans son groupe de contrôles, avec la sémantique adaptée à un toggle. |
+| [WAI-ARIA APG — Button Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/button/) | Guidance d’accessibilité W3C; comparaison conceptuelle seulement, aucun exemple ni code repris. | Un toggle expose l’état `aria-pressed` et garde le même libellé entre les états; le bouton natif garde l’activation clavier Entrée/Espace. |
+
+Constat : les contrôles Récents/Titre indiquent leur sélection par `.is-active`,
+mais pas aux technologies d’assistance. Le cycle annonce le choix au moyen de
+`aria-pressed` — Récents vrai, Titre faux au tri initial, puis état unique vrai
+après activation — sans modifier les libellés, le comportement visuel ou les
+ordres de tri existants. Score : **I=7, A=10, E=2, S=(I×A)/E=35**.
+
+Validation intégrée : test ciblé **1/1**, Phase 3 Media Center **130/130**,
+agrégat Phase 4 **156/156 sur 9 fichiers**, zéro fail/skip; ces comptes sont
+séparés et non additionnés. `node --check` et `git diff --check 60843aa..HEAD`
+PASS. BrowserOS Neo PASS dans l’onglet local 17 : Récents initialement actif,
+puis les activations clic/Entrée/Espace basculent le seul `aria-pressed=true`
+en cohérence avec `.is-active`; les ordres alpha/récents sont ceux attendus.
+Le mock mémoire read-only compte **PUT=0 et autres writes=0**. Preview/mock
+arrêtés. Aucun Peergos réel, grant, média, secret ou stockage distant utilisé.
