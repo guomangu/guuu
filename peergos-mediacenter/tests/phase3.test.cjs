@@ -2058,3 +2058,294 @@ test('Media Center progress PUTs are serialized and coalesce pending snapshots t
   assert.equal(activeWrites, 0);
   assert.equal(persisted.items['Film/queue.mkv'].positionSeconds, 33, 'the latest checkpoint must win');
 });
+
+function catalogSaveTestElement(tagName = 'div') {
+  const listeners = new Map();
+  const attributes = new Map();
+  const classes = new Set();
+  let text = '';
+  const element = {
+    tagName: String(tagName).toUpperCase(),
+    children: [],
+    dataset: {},
+    style: {},
+    hidden: false,
+    disabled: false,
+    className: '',
+    tabIndex: 0,
+    value: '',
+    src: '',
+    alt: '',
+    loading: '',
+    classList: {
+      add(name) { classes.add(name); },
+      remove(name) { classes.delete(name); },
+      contains(name) { return classes.has(name); },
+      toggle(name, force) {
+        const enabled = force === undefined ? !classes.has(name) : Boolean(force);
+        if (enabled) classes.add(name); else classes.delete(name);
+        return enabled;
+      },
+    },
+    set textContent(value) {
+      text = String(value ?? '');
+      this.children = [];
+    },
+    get textContent() {
+      return text + this.children.map((child) => child.textContent || '').join('');
+    },
+    addEventListener(type, callback) {
+      const callbacks = listeners.get(type) || [];
+      callbacks.push(callback);
+      listeners.set(type, callbacks);
+    },
+    async dispatch(type) {
+      if (this.disabled) return [];
+      const event = {
+        type,
+        target: this,
+        currentTarget: this,
+        preventDefault() {},
+        stopPropagation() {},
+      };
+      return Promise.all((listeners.get(type) || []).map((callback) => callback(event)));
+    },
+    setAttribute(name, value) { attributes.set(name, String(value)); },
+    getAttribute(name) { return attributes.get(name) ?? null; },
+    removeAttribute(name) { attributes.delete(name); },
+    append(...nodes) {
+      text = '';
+      this.children.push(...nodes);
+    },
+    replaceChildren(...nodes) {
+      text = '';
+      this.children = [...nodes];
+    },
+    querySelectorAll() { return []; },
+    remove() {},
+  };
+  return element;
+}
+
+function loadCatalogSaveHarness() {
+  const elements = new Map();
+  const getElement = (selector) => {
+    if (!elements.has(selector)) {
+      const element = catalogSaveTestElement(selector.startsWith('#') ? 'div' : 'div');
+      if (selector === '#catalog-save-warning') element.hidden = true;
+      if (selector === '#retry-catalog-save') element.textContent = 'Réessayer la sauvegarde';
+      elements.set(selector, element);
+    }
+    return elements.get(selector);
+  };
+  const document = {
+    documentElement: { lang: '', dataset: {}, style: {} },
+    querySelector: getElement,
+    querySelectorAll() { return []; },
+    createElement(tagName) { return catalogSaveTestElement(tagName); },
+    addEventListener() {},
+  };
+  const window = {
+    PEERGOS_API_BASE: '/peergos-api/v0',
+    location: { href: 'https://guuu.test/', search: '' },
+    addEventListener() {},
+    clearInterval() {},
+    clearTimeout() {},
+    setInterval() { return 1; },
+    setTimeout() { return 1; },
+    scrollTo() {},
+  };
+  const bootstrap = "  document.addEventListener('DOMContentLoaded', initialize, { once: true });\n})();";
+  const source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  assert.ok(source.includes(bootstrap), 'application bootstrap marker supports private catalogue-save instrumentation');
+  const instrumented = source.replace(bootstrap, [
+    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents };',
+    bootstrap,
+  ].join('\n'));
+  const context = {
+    window,
+    document,
+    navigator: { language: 'fr' },
+    URL,
+    URLSearchParams,
+    console: { info() {}, warn() {}, error() {} },
+    setInterval() { return 1; },
+    clearInterval() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    Date,
+    Map,
+    Set,
+  };
+  vm.createContext(context);
+  vm.runInContext(instrumented, context, { filename: 'assets/js/app.js (catalog save harness)' });
+  let scanCount = 0;
+  const scannedItems = [{
+    id: 'synthetic-movie-1',
+    type: 'movie',
+    title: 'Film synthétique de test',
+    grantId: 'synthetic-grant',
+    relativePath: 'Films/film-synthetique.mkv',
+    mediaPath: 'Films/film-synthetique.mkv',
+    addedAt: 123,
+  }];
+  window.MediaScanner = {
+    async scan(_client, grants) {
+      scanCount += 1;
+      assert.deepEqual(JSON.parse(JSON.stringify(grants)), [{ grantId: 'synthetic-grant', stale: false }]);
+      return { items: JSON.parse(JSON.stringify(scannedItems)) };
+    },
+  };
+  const hooks = window.__catalogSaveTestHooks;
+  hooks.state.grants = [{ grantId: 'synthetic-grant', stale: false }];
+  hooks.state.progressReady = true;
+  return {
+    hooks,
+    elements,
+    getElement,
+    getScanCount() { return scanCount; },
+    scannedItems,
+  };
+}
+
+function catalogSnapshot(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function catalogPendingDocument(value) {
+  return typeof value === 'string' ? JSON.parse(value) : catalogSnapshot(value);
+}
+
+test('Media Center keeps scan results visible and offers Retry when catalog persistence fails', async (t) => {
+  const failures = [
+    ['network failure', async () => { throw new Error('network unavailable'); }],
+    ['HTTP 503', async () => { throw Object.assign(new Error('HTTP 503'), { status: 503 }); }],
+  ];
+
+  for (const [label, createFailure] of failures) {
+    await t.test(label, async () => {
+      const harness = loadCatalogSaveHarness();
+      const writes = [];
+      harness.hooks.state.client = {
+        async writeData(name, snapshot) {
+          writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+          await createFailure();
+        },
+      };
+
+      await harness.hooks.scanLibrary();
+
+      assert.equal(harness.getScanCount(), 1, 'one scan produces the in-memory results');
+      assert.equal(harness.hooks.state.items.length, 1, 'scan results stay in state after a failed PUT');
+      assert.match(harness.getElement('#recent-row').textContent, /Film synthétique de test/, 'home renders scan results');
+      assert.match(harness.getElement('#library-grid').textContent, /Film synthétique de test/, 'library view renders scan results');
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].name, 'catalog.json');
+      assert.equal(
+        harness.getElement('#status-banner').textContent,
+        'Scan terminé — cache catalogue non sauvegardé. Réessayez sans relancer le scan.',
+      );
+      assert.equal(
+        harness.getElement('#catalog-save-message').textContent,
+        'Scan terminé — cache catalogue non sauvegardé. Les résultats restent affichés; réessayez sans relancer le scan.',
+      );
+      assert.equal(harness.getElement('#catalog-save-warning').hidden, false, 'warning remains visible');
+      assert.equal(harness.getElement('#retry-catalog-save').hidden, false, 'Retry is available');
+      assert.equal(harness.hooks.state.catalogSaveBlocked, true);
+      assert.ok(harness.hooks.state.catalogSavePendingSnapshot, 'complete catalog snapshot remains pending');
+      assert.strictEqual(
+        harness.hooks.state.catalogSavePendingSnapshot.items,
+        harness.hooks.state.items,
+        'catalog persistence retains the scanned item array instead of duplicating its media records',
+      );
+      assert.deepEqual(
+        catalogPendingDocument(harness.hooks.state.catalogSavePendingSnapshot).items,
+        harness.scannedItems,
+      );
+    });
+  }
+});
+
+test('Media Center catalog Retry is single-flight, reuses the full snapshot, and never rescans', async () => {
+  const harness = loadCatalogSaveHarness();
+  const writes = [];
+  let activeWrites = 0;
+  let maximumActiveWrites = 0;
+  let releaseRetry;
+  harness.hooks.state.client = {
+    writeData(name, snapshot) {
+      writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+      if (writes.length === 1) return Promise.reject(new Error('temporary network failure'));
+      activeWrites += 1;
+      maximumActiveWrites = Math.max(maximumActiveWrites, activeWrites);
+      return new Promise((resolve) => {
+        releaseRetry = () => {
+          activeWrites -= 1;
+          resolve(200);
+        };
+      });
+    },
+  };
+
+  await harness.hooks.scanLibrary();
+  const pendingReference = harness.hooks.state.catalogSavePendingSnapshot;
+  const retryButton = harness.getElement('#retry-catalog-save');
+  const expectedSnapshot = catalogPendingDocument(pendingReference);
+  harness.hooks.bindEvents();
+  const clickResult = retryButton.dispatch('click');
+  assert.equal(retryButton.disabled, true, 'Retry disables itself while the idempotent PUT is active');
+  const secondClick = await retryButton.dispatch('click');
+  assert.deepEqual(secondClick, [], 'disabled Retry does not start a parallel submission');
+  const simultaneousRetry = harness.hooks.retryCatalogSave();
+  assert.equal(writes.length, 2, 'one failed scan PUT and exactly one Retry PUT');
+  assert.equal(maximumActiveWrites, 1, 'catalog writes never overlap');
+  assert.equal(harness.getScanCount(), 1, 'Retry does not invoke the scanner again');
+  assert.deepEqual(writes[1].snapshot, expectedSnapshot, 'Retry re-emits the complete current pending snapshot');
+  assert.strictEqual(harness.hooks.state.catalogSavePendingSnapshot, pendingReference, 'pending snapshot reference remains stable until success');
+  assert.equal(harness.getElement('#catalog-save-warning').hidden, false, 'warning stays until PUT success');
+
+  releaseRetry();
+  await Promise.all([clickResult, simultaneousRetry]);
+
+  assert.equal(activeWrites, 0);
+  assert.equal(harness.getElement('#catalog-save-warning').hidden, true, 'warning clears only after successful PUT');
+  assert.equal(harness.hooks.state.catalogSaveBlocked, false);
+  assert.equal(harness.hooks.state.catalogSavePendingSnapshot, null);
+  assert.equal(harness.getElement('#status-banner').textContent, 'Le catalogue a été sauvegardé sans relancer le scan.');
+  assert.equal(harness.getScanCount(), 1);
+});
+
+test('Media Center keeps the catalog snapshot and warning after a failed Retry PUT', async () => {
+  const harness = loadCatalogSaveHarness();
+  const writes = [];
+  harness.hooks.state.client = {
+    async writeData(name, snapshot) {
+      writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+      if (writes.length === 1) throw new Error('initial write failed');
+      throw Object.assign(new Error('HTTP 503'), { status: 503 });
+    },
+  };
+
+  await harness.hooks.scanLibrary();
+  const pendingReference = harness.hooks.state.catalogSavePendingSnapshot;
+  const pendingBeforeRetry = catalogPendingDocument(pendingReference);
+  harness.hooks.bindEvents();
+  await harness.getElement('#retry-catalog-save').dispatch('click');
+
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1].snapshot, pendingBeforeRetry, 'Retry keeps sending the same complete snapshot');
+  assert.strictEqual(harness.hooks.state.catalogSavePendingSnapshot, pendingReference, 'failed Retry preserves the pending snapshot reference');
+  assert.deepEqual(catalogPendingDocument(harness.hooks.state.catalogSavePendingSnapshot), pendingBeforeRetry);
+  assert.equal(harness.getElement('#catalog-save-warning').hidden, false);
+  assert.equal(harness.getElement('#retry-catalog-save').hidden, false);
+  assert.equal(
+    harness.getElement('#catalog-save-message').textContent,
+    'Scan terminé — cache catalogue non sauvegardé. Les résultats restent affichés; réessayez sans relancer le scan.',
+  );
+  assert.equal(
+    harness.getElement('#status-banner').textContent,
+    'Nouvelle tentative de sauvegarde échouée; résultats conservés, aucun rescan effectué.',
+  );
+  assert.equal(harness.hooks.state.catalogSaveBlocked, true);
+  assert.equal(harness.getScanCount(), 1, 'failed Retry still does not rescan');
+});
