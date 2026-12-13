@@ -1,6 +1,6 @@
 # QA Cycle 38 — Sérialisation du staging musical
 
-Date : 2026-12-13  
+Date : 2026-12-13
 État : intégré et validé sur `main`.
 
 ## Résultat
