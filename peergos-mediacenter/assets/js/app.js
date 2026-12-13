@@ -5,6 +5,7 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   const state = {
     client: null,
+    clientReady: false,
     grants: [],
     items: [],
     progress: { items: {} },
@@ -19,6 +20,15 @@
     progressTimer: null,
     uploadQueue: null,
     uploadGrant: null,
+    uploadSessionStore: null,
+    uploadRecoveryLoaded: false,
+    uploadRecoveryBlocked: false,
+    uploadRecoveryManifest: null,
+    uploadDestinationFingerprint: null,
+    uploadDestinationMismatch: false,
+    uploadPersistenceWarning: '',
+    uploadSessionSaved: false,
+    uploadSourceFeedback: '',
     uploadRenderTimer: null,
     uploadRenderItems: null,
     uploadRenderQueueState: null,
@@ -930,6 +940,95 @@
     return labels[status] || 'État inconnu';
   }
 
+  function uploadSessionHasProgress(manifest) {
+    return Boolean(manifest && Array.isArray(manifest.items) && manifest.items.some((item) =>
+      Number(item.offset) > 0 || Boolean(item.lastAttempt)));
+  }
+
+  function uploadRecoveryMessage() {
+    if (state.uploadRecoveryBlocked) {
+      return 'L’état de reprise enregistré est illisible ou incomplet. Aucun upload ne démarrera et il ne sera pas remplacé automatiquement. Effacez explicitement la file enregistrée pour repartir.';
+    }
+    if (state.uploadDestinationMismatch) {
+      return 'Le dossier Peergos choisi ne correspond pas à celui de la file enregistrée. Aucun transfert ne démarrera; réautorisez le dossier d’origine ou effacez explicitement cette file.';
+    }
+    if (state.uploadSourceFeedback) return state.uploadSourceFeedback;
+    if (state.uploadRecoveryLoaded) {
+      const items = state.uploadQueue ? state.uploadQueue.getItems() : [];
+      const actionableItems = items.filter((item) => !['done', 'duplicate', 'rejected'].includes(item.status));
+      if (!actionableItems.length) return 'L’inventaire restauré ne contient aucun transfert à reprendre. L’état reste dans cet onglet jusqu’à ce que vous l’effaciez explicitement.';
+      const missingSources = items.filter((item) => !['done', 'duplicate', 'rejected'].includes(item.status) && item.sourceAttached === false).length;
+      if (missingSources) {
+        return `File restaurée pour cet onglet : ${items.length} entrée(s). Resélectionnez explicitement le même dossier local pour associer les sources (${missingSources} à retrouver). Aucun transfert ne démarre automatiquement.`;
+      }
+      if (!state.uploadGrant) {
+        return 'Les sources correspondent à la file restaurée. Choisissez à nouveau le dossier de destination Peergos; aucune reprise ne démarre automatiquement.';
+      }
+      const pendingVerification = items.some((item) => Number(item.offset) > 0 && item.status !== 'done');
+      if (pendingVerification) {
+        return 'La destination et les sources ont été réautorisées. Pour chaque fichier partiel, utilisez « Vérifier et réessayer » : le dernier bloc distant sera comparé avant tout append.';
+      }
+      return 'La file de cet onglet a été restaurée. Vérifiez-la puis démarrez explicitement le transfert.';
+    }
+    if (state.uploadPersistenceWarning) return state.uploadPersistenceWarning;
+    return '';
+  }
+
+  function renderUploadRecoveryStatus() {
+    const node = $('#upload-recovery-status');
+    if (!node) return;
+    const baseMessage = uploadRecoveryMessage();
+    const message = state.uploadPersistenceWarning && baseMessage && !baseMessage.includes(state.uploadPersistenceWarning)
+      ? baseMessage + ' ' + state.uploadPersistenceWarning
+      : baseMessage;
+    node.textContent = message;
+    node.hidden = !message;
+    const discard = $('#upload-discard-session');
+    if (discard) {
+      const hasItems = state.uploadQueue && state.uploadQueue.getItems().length > 0;
+      discard.hidden = !state.uploadRecoveryBlocked && !state.uploadRecoveryLoaded && !state.uploadSessionSaved && !hasItems;
+      discard.disabled = Boolean(state.uploadQueue && state.uploadQueue.getState().running);
+    }
+  }
+
+  function persistUploadSessionCheckpoint(_reason, manifest) {
+    if (state.uploadRecoveryBlocked) return false;
+    const previousWarning = state.uploadPersistenceWarning;
+    const previousSaved = state.uploadSessionSaved;
+    const store = state.uploadSessionStore;
+    if (!store || typeof store.save !== 'function') {
+      state.uploadPersistenceWarning = 'La file continue dans cette page, mais le stockage de reprise est indisponible : un rechargement ne pourra pas être repris de façon garantie.';
+      state.uploadSessionSaved = false;
+      if (previousWarning !== state.uploadPersistenceWarning || previousSaved) renderUploadRecoveryStatus();
+      return false;
+    }
+    let result;
+    let checkpointManifest = null;
+    try {
+      checkpointManifest = manifest || (state.uploadQueue && typeof state.uploadQueue.getSessionManifest === 'function'
+        ? state.uploadQueue.getSessionManifest(state.uploadDestinationFingerprint)
+        : null);
+      if (!state.uploadRecoveryLoaded && checkpointManifest && Array.isArray(checkpointManifest.items) && checkpointManifest.items.length === 0) {
+        state.uploadPersistenceWarning = '';
+        if (previousWarning) renderUploadRecoveryStatus();
+        return true;
+      }
+      result = store.save(checkpointManifest);
+    } catch (error) {
+      result = { ok: false, reason: 'Le stockage de reprise a refusé la file.' };
+    }
+    if (!result || result.ok !== true) {
+      state.uploadPersistenceWarning = 'La file continue dans cette page, mais sa sauvegarde de reprise a échoué. Un rechargement ne pourra pas être repris de façon garantie.';
+      state.uploadSessionSaved = false;
+      if (previousWarning !== state.uploadPersistenceWarning || previousSaved) renderUploadRecoveryStatus();
+      return false;
+    }
+    state.uploadPersistenceWarning = '';
+    state.uploadSessionSaved = Boolean(checkpointManifest && Array.isArray(checkpointManifest.items) && checkpointManifest.items.length);
+    if (previousWarning || previousSaved !== state.uploadSessionSaved) renderUploadRecoveryStatus();
+    return true;
+  }
+
   function createUploadRow(item) {
     const row = document.createElement('li');
     row.className = 'upload-item';
@@ -1037,7 +1136,8 @@
       if (parts.path.textContent !== pathText) parts.path.textContent = pathText;
       const sizeText = formatUploadBytes(item.size);
       if (parts.size.textContent !== sizeText) parts.size.textContent = sizeText;
-      const statusText = uploadStatusLabel(item.status);
+      const sourceMissing = item.sourceAttached === false && !['done', 'duplicate', 'rejected'].includes(item.status);
+      const statusText = sourceMissing ? 'Resélection requise' : uploadStatusLabel(item.status);
       if (parts.status.textContent !== statusText) parts.status.textContent = statusText;
       const progressValue = item.size ? Math.min(item.size, item.offset) : (item.status === 'done' ? 1 : 0);
       if (parts.progress.max !== (item.size || 1)) parts.progress.max = item.size || 1;
@@ -1053,10 +1153,15 @@
       if (parts.remove.disabled !== removeDisabled) parts.remove.disabled = removeDisabled;
       const retryHidden = !['failed', 'needs-review', 'paused'].includes(item.status);
       if (parts.retry.hidden !== retryHidden) parts.retry.hidden = retryHidden;
+      const retryDisabled = queueState.running || sourceMissing || state.uploadRecoveryBlocked || state.uploadDestinationMismatch || !state.uploadGrant || !state.clientReady;
+      if (parts.retry.disabled !== retryDisabled) parts.retry.disabled = retryDisabled;
       const retryText = item.status === 'paused' ? 'Reprendre' : 'Vérifier et réessayer';
       if (parts.retry.textContent !== retryText) parts.retry.textContent = retryText;
-      if (parts.error.textContent !== (item.error || '')) parts.error.textContent = item.error || '';
-      if (parts.error.hidden !== !item.error) parts.error.hidden = !item.error;
+      const errorText = item.error || (sourceMissing
+        ? 'Resélectionnez le même fichier : chemin, taille et métadonnées disponibles doivent correspondre.'
+        : '');
+      if (parts.error.textContent !== errorText) parts.error.textContent = errorText;
+      if (parts.error.hidden !== !errorText) parts.error.hidden = !errorText;
       if (list.children[itemIndex] !== parts.row) {
         list.insertBefore(parts.row, list.children[itemIndex] || null);
       }
@@ -1117,7 +1222,7 @@
       const adjustmentLabel = dutyAdjustmentPercent === 0
         ? 'aucun ajustement récent'
         : `${dutyAdjustmentPercent > 0 ? '+' : ''}${dutyAdjustmentPercent.toFixed(1)} points au dernier ajustement`;
-      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, un transfert à la fois par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum (plafond 1 Mio). Après chaque bloc confirmé, une pause coopérative vise un temps actif de ${effectiveDutyCyclePercent.toFixed(1)} % au plus (plafond effectif : ${dutyCycleCapPercent} %, maximum absolu : 30 %); ce ratio n’est pas un quota CPU. La régulation observe la durée des requêtes et le retard de réveil des timers (${eventLoopLagMs.toFixed(1)} ms; ${adjustmentLabel}), signal indirect de réactivité JavaScript qui ne mesure pas l’usage CPU global et ne garantit aucun plafond, notamment sur mobile ou quand l’onglet est en arrière-plan. La progression avance seulement après confirmation du bloc. La pause ou l’arrêt attend la fin de la requête en cours puis interrompt l’attente de régulation; la navigation via le menu attend le fichier actif. La progression est actualisée au plus chaque seconde; 100 lignes sont affichées par page. Le retour navigateur, le rechargement ou la fermeture peuvent interrompre une requête; au rechargement, la sélection locale disparaît et aucun offset ne peut être repris automatiquement. Vérifiez tout fichier partiel dans Peergos avant de relancer.${coordination}`;
+      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, un transfert à la fois par blocs de ${formatUploadBytes(queueState.chunkSize)} maximum (plafond 1 Mio). Après chaque bloc confirmé, une pause coopérative vise un temps actif de ${effectiveDutyCyclePercent.toFixed(1)} % au plus (plafond effectif : ${dutyCycleCapPercent} %, maximum absolu : 30 %); ce ratio n’est pas un quota CPU. La régulation observe la durée des requêtes et le retard de réveil des timers (${eventLoopLagMs.toFixed(1)} ms; ${adjustmentLabel}), signal indirect de réactivité JavaScript qui ne mesure pas l’usage CPU global et ne garantit aucun plafond, notamment sur mobile ou quand l’onglet est en arrière-plan. La progression avance seulement après confirmation du bloc. La pause ou l’arrêt attend la fin de la requête en cours puis interrompt l’attente de régulation; la navigation via le menu attend le fichier actif. La progression est actualisée au plus chaque seconde; 100 lignes sont affichées par page. Une liste limitée de métadonnées peut être restaurée après rechargement dans le même onglet. La resélection des sources et la réautorisation de la destination restent obligatoires; un offset partiel doit être vérifié à distance et aucun transfert ne reprend automatiquement. La fermeture de l’onglet efface cet état.${coordination}`;
       if (queueNote.textContent !== note) queueNote.textContent = note;
     }
     if (!items.length) {
@@ -1133,16 +1238,18 @@
     if (hasSuccessfulUpload && !queueState.running && !hasQueuedWork && !state.uploadScanPromptDismissed) {
       state.uploadScanPromptVisible = true;
     }
-    const canStart = Boolean(state.uploadGrant) && (statuses.queued > 0 || statuses.paused > 0);
+    const hasRunnableSource = items.some((item) => ['queued', 'paused'].includes(item.status) && item.sourceAttached !== false);
+    const canStart = Boolean(state.clientReady && state.uploadGrant) && !state.uploadRecoveryBlocked && !state.uploadDestinationMismatch && hasRunnableSource;
     $('#upload-start').disabled = queueState.running || state.scanningLibrary || !canStart;
     $('#upload-start').textContent = statuses.paused > 0 ? 'Reprendre la file' : 'Démarrer la file';
     $('#upload-pause').disabled = !queueState.running;
     $('#upload-stop').disabled = !queueState.running;
-    $('#upload-folder-input').disabled = queueState.running || state.scanningLibrary;
-    $('#upload-folder-label').setAttribute('aria-disabled', queueState.running || state.scanningLibrary ? 'true' : 'false');
-    $('#choose-upload-target').disabled = queueState.running || state.uploadTargetBusy || state.scanningLibrary;
+    $('#upload-folder-input').disabled = queueState.running || state.scanningLibrary || state.uploadRecoveryBlocked;
+    $('#upload-folder-label').setAttribute('aria-disabled', queueState.running || state.scanningLibrary || state.uploadRecoveryBlocked ? 'true' : 'false');
+    $('#choose-upload-target').disabled = queueState.running || state.uploadTargetBusy || state.scanningLibrary || state.uploadRecoveryBlocked || !state.clientReady;
     $('#upload-scan-library').hidden = !state.uploadScanPromptVisible || !activeGrants().length;
     $('#upload-scan-library').disabled = state.uploadScanRunning;
+    renderUploadRecoveryStatus();
   }
 
   function scheduleUploadQueueRender(itemsSnapshot, queueStateSnapshot) {
@@ -1165,7 +1272,39 @@
     state.uploadQueue = factory.createQueue({
       client: state.client,
       onChange: scheduleUploadQueueRender,
+      onCheckpoint: persistUploadSessionCheckpoint,
     });
+    state.uploadSessionStore = window.MediaUploadSessionStore || null;
+    if (!state.uploadSessionStore || typeof state.uploadSessionStore.load !== 'function') {
+      state.uploadPersistenceWarning = 'La file continue dans cette page, mais le stockage de reprise est indisponible : un rechargement ne pourra pas être repris de façon garantie.';
+    } else {
+      let loaded;
+      try {
+        loaded = state.uploadSessionStore.load();
+      } catch (error) {
+        loaded = { status: 'unavailable' };
+      }
+      if (loaded && loaded.status === 'ready' && loaded.manifest) {
+        state.uploadRecoveryManifest = loaded.manifest;
+        state.uploadDestinationFingerprint = loaded.manifest.destinationFingerprint || null;
+        state.uploadRecoveryLoaded = true;
+        const restoreResult = typeof state.uploadQueue.restoreSessionManifest === 'function'
+          ? state.uploadQueue.restoreSessionManifest(loaded.manifest)
+          : { ok: false, reason: 'La restauration n’est pas disponible.' };
+        if (!restoreResult || restoreResult.ok !== true) {
+          state.uploadRecoveryLoaded = false;
+          state.uploadRecoveryBlocked = true;
+          state.uploadPersistenceWarning = restoreResult && restoreResult.reason ? String(restoreResult.reason) : '';
+        } else {
+          state.uploadSessionSaved = Array.isArray(loaded.manifest.items) && loaded.manifest.items.length > 0;
+        }
+      } else if (loaded && loaded.status === 'corrupt') {
+        state.uploadRecoveryBlocked = true;
+        state.uploadPersistenceWarning = loaded.reason ? String(loaded.reason) : '';
+      } else if (!loaded || loaded.status === 'unavailable') {
+        state.uploadPersistenceWarning = 'Le stockage de reprise est indisponible. La file peut fonctionner dans cette page, mais aucun redémarrage n’est garanti.';
+      }
+    }
     const navigationGuardFactory = window.MediaCenterNavigationGuard;
     if (navigationGuardFactory && typeof navigationGuardFactory.createUploadNavigationGuard === 'function') {
       window.MediaCenterUploadNavigation = navigationGuardFactory.createUploadNavigationGuard({
@@ -1180,6 +1319,14 @@
   }
 
   async function chooseUploadDestination() {
+    if (state.uploadRecoveryBlocked) {
+      $('#upload-target-status').textContent = 'Effacez explicitement l’état de reprise invalide avant de choisir une destination.';
+      return;
+    }
+    if (!state.clientReady) {
+      $('#upload-target-status').textContent = 'La connexion Peergos n’est pas prête.';
+      return;
+    }
     if (!state.client || typeof state.client.requestUploadGrant !== 'function') {
       $('#upload-target-status').textContent = 'Le choix d’un dossier Peergos inscriptible n’est pas disponible.';
       return;
@@ -1198,7 +1345,29 @@
       if (grant.write !== true || grant.stale !== false) {
         throw new Error('Peergos n’a pas confirmé un grant d’écriture actif. Aucun fichier ne sera téléversé.');
       }
+      let fingerprint = null;
+      if (state.uploadSessionStore && typeof state.uploadSessionStore.fingerprintGrantId === 'function') {
+        try { fingerprint = await state.uploadSessionStore.fingerprintGrantId(grant.grantId); } catch (error) { fingerprint = null; }
+      }
+      const confirmFingerprint = state.uploadQueue && state.uploadQueue.confirmDestinationFingerprint;
+      const currentManifest = state.uploadQueue && typeof state.uploadQueue.getSessionManifest === 'function'
+        ? state.uploadQueue.getSessionManifest(state.uploadDestinationFingerprint)
+        : state.uploadRecoveryManifest;
+      const accepted = typeof confirmFingerprint === 'function'
+        ? confirmFingerprint.call(state.uploadQueue, fingerprint) === true
+        : !state.uploadRecoveryLoaded && !uploadSessionHasProgress(currentManifest);
+      if (!accepted) {
+        state.uploadGrant = null;
+        state.uploadDestinationMismatch = true;
+        $('#upload-target-status').textContent = 'Le dossier choisi ne correspond pas à la destination enregistrée, ou son identité ne peut pas être vérifiée. Aucun transfert ne démarrera.';
+        return;
+      }
+      state.uploadDestinationMismatch = false;
+      state.uploadDestinationFingerprint = fingerprint;
       state.uploadGrant = grant;
+      if (!fingerprint) {
+        state.uploadPersistenceWarning = 'La destination ne peut pas être empreintée dans ce navigateur. La file courante peut continuer, mais sa reprise après rechargement n’est pas garantie.';
+      }
       const destination = typeof grant.path === 'string' && grant.path ? grant.path : 'Dossier choisi';
       const persistence = grant.persist === true ? 'Peergos a aussi confirmé la persistance du grant.' : 'Le grant temporaire expirera à la fermeture de cette app.';
       $('#upload-target-status').textContent = destination + ' · écriture autorisée · ' + persistence;
@@ -1218,6 +1387,11 @@
       $('#upload-selection-summary').textContent = 'La file d’import locale n’est pas disponible.';
       return;
     }
+    if (state.uploadRecoveryBlocked) {
+      input.value = '';
+      $('#upload-selection-summary').textContent = 'Effacez explicitement l’état de reprise invalide avant de choisir des sources.';
+      return;
+    }
     if (!files.length) {
       input.value = '';
       $('#upload-selection-summary').textContent = 'Aucun fichier sélectionné.';
@@ -1225,6 +1399,30 @@
     }
     state.uploadScanPromptVisible = false;
     state.uploadScanPromptDismissed = false;
+    if (state.uploadRecoveryLoaded) {
+      if (typeof state.uploadQueue.attachReselectedFiles !== 'function') {
+        $('#upload-selection-summary').textContent = 'La vérification des sources restaurées n’est pas disponible. Aucun transfert ne démarrera.';
+        input.value = '';
+        return;
+      }
+      const result = state.uploadQueue.attachReselectedFiles(files) || {};
+      const matched = Number(result.matched) || 0;
+      const missing = Number(result.missing) || 0;
+      const mismatched = Number(result.mismatched) || 0;
+      const ambiguous = Number(result.ambiguous) || 0;
+      const extras = Number(result.extras) || 0;
+      state.uploadSourceFeedback = missing || mismatched || ambiguous || extras
+        ? `Sources associées : ${matched}. ${missing} manquante(s), ${mismatched} métadonnée(s) différente(s), ${ambiguous} ambiguë(s); ${extras} fichier(s) supplémentaire(s) ignoré(s). Aucun fichier différent ne sera envoyé.`
+        : '';
+      input.value = '';
+      $('#upload-selection-summary').textContent = missing || mismatched || ambiguous || extras
+        ? (missing || mismatched || ambiguous
+          ? 'Certaines sources ne correspondent pas exactement. Aucun fichier supplémentaire n’a été ajouté.'
+          : `${matched} source(s) de la file restaurée associée(s); ${extras} fichier(s) supplémentaire(s) ignoré(s).`)
+        : `${matched} source(s) de la file restaurée ont été associées. Vérifiez la destination avant toute reprise.`;
+      renderUploadQueue();
+      return;
+    }
     const added = state.uploadQueue.enqueue(files);
     input.value = '';
     const accepted = added.filter((item) => item.status === 'queued').length;
@@ -1240,8 +1438,22 @@
 
   async function startUploadQueue() {
     if (!state.uploadQueue) return;
+    if (state.uploadRecoveryBlocked || state.uploadDestinationMismatch) {
+      $('#upload-target-status').textContent = 'Vérifiez ou effacez l’état de reprise avant de démarrer.';
+      return;
+    }
+    if (!state.clientReady) {
+      $('#upload-target-status').textContent = 'La connexion Peergos n’est pas prête.';
+      return;
+    }
     if (!state.uploadGrant || state.uploadGrant.write !== true || state.uploadGrant.stale !== false) {
       $('#upload-target-status').textContent = 'Choisissez un dossier Peergos avec écriture avant de démarrer.';
+      return;
+    }
+    const missingSources = state.uploadQueue.getItems().some((item) =>
+      !['done', 'duplicate', 'rejected'].includes(item.status) && item.sourceAttached === false);
+    if (missingSources) {
+      $('#upload-target-status').textContent = 'Resélectionnez explicitement toutes les sources avant de démarrer.';
       return;
     }
     try {
@@ -1254,11 +1466,63 @@
 
   async function retryUploadItem(id) {
     if (!state.uploadQueue) return;
+    if (state.uploadRecoveryBlocked || state.uploadDestinationMismatch) {
+      $('#upload-target-status').textContent = 'Vérifiez ou effacez l’état de reprise avant de réessayer.';
+      return;
+    }
+    if (!state.clientReady) {
+      $('#upload-target-status').textContent = 'La connexion Peergos n’est pas prête.';
+      return;
+    }
     if (!state.uploadGrant) {
       $('#upload-target-status').textContent = 'Choisissez à nouveau le même dossier Peergos avant de reprendre.';
       return;
     }
-    await state.uploadQueue.retry(id);
+    await state.uploadQueue.retry(id, state.uploadGrant);
+    renderUploadQueue();
+  }
+
+  function discardUploadSession() {
+    if (state.uploadQueue && state.uploadQueue.getState().running) {
+      $('#upload-target-status').textContent = 'Attendez la fin du bloc actif avant d’effacer cette file.';
+      return;
+    }
+    if (!window.confirm('Effacer la file restaurée et ses métadonnées de reprise pour cet onglet ? Les fichiers Peergos déjà envoyés ne seront pas supprimés.')) return;
+    const store = state.uploadSessionStore;
+    if (!store || typeof store.clear !== 'function') {
+      state.uploadRecoveryBlocked = true;
+      state.uploadPersistenceWarning = 'Le stockage de reprise ne peut pas être effacé dans ce navigateur; aucun nouvel upload ne démarrera.';
+      renderUploadQueue();
+      return;
+    }
+    let result;
+    try { result = store.clear(); } catch (error) { result = { ok: false }; }
+    if (!result || result.ok !== true) {
+      state.uploadRecoveryBlocked = true;
+      state.uploadPersistenceWarning = 'L’état de reprise n’a pas pu être effacé. Aucun upload ne démarrera tant que ce stockage n’est pas nettoyé.';
+      renderUploadQueue();
+      return;
+    }
+    if (state.uploadQueue && typeof state.uploadQueue.discardSession === 'function') {
+      const discarded = state.uploadQueue.discardSession();
+      if (discarded !== true) {
+        state.uploadRecoveryBlocked = true;
+        state.uploadPersistenceWarning = 'La file en mémoire n’a pas pu être effacée. Rechargez cette page avant de créer une nouvelle file.';
+        renderUploadQueue();
+        return;
+      }
+    }
+    state.uploadRecoveryLoaded = false;
+    state.uploadRecoveryBlocked = false;
+    state.uploadRecoveryManifest = null;
+    state.uploadDestinationFingerprint = null;
+    state.uploadDestinationMismatch = false;
+    state.uploadPersistenceWarning = '';
+    state.uploadSessionSaved = false;
+    state.uploadSourceFeedback = '';
+    state.uploadGrant = null;
+    $('#upload-target-status').textContent = 'File et état de reprise effacés pour cet onglet.';
+    $('#upload-selection-summary').textContent = 'Aucun fichier sélectionné.';
     renderUploadQueue();
   }
 
@@ -1294,6 +1558,7 @@
     $('#upload-stop').addEventListener('click', () => {
       if (state.uploadQueue) state.uploadQueue.stopAfterCurrentBlock();
     });
+    $('#upload-discard-session').addEventListener('click', discardUploadSession);
     $('#upload-page-prev').addEventListener('click', () => {
       if (state.uploadPage <= 0) return;
       state.uploadPage -= 1;
@@ -1366,14 +1631,18 @@
     bindEvents();
     initializeFuseMountRoot();
     const clientApi = window.PeergosClient;
+    state.client = clientApi || null;
+    initializeUploadQueue();
     if (!clientApi || typeof clientApi.init !== 'function') {
       showStatus('API Peergos indisponible. Rechargez l’application ou vérifiez ses fichiers locaux.', 'error');
+      renderUploadQueue();
       return;
     }
     try {
       const result = await clientApi.init();
       state.client = clientApi;
-      initializeUploadQueue();
+      state.clientReady = true;
+      renderUploadQueue();
       state.grants = Array.isArray(result?.grants) ? result.grants : [];
       await refreshGrants();
       await loadProgress();
@@ -1385,6 +1654,7 @@
       else showStatus('Le scanner de bibliothèque n’est pas disponible.', 'error');
     } catch (error) {
       showStatus(error.message || 'Impossible de se connecter aux API Peergos.', 'error');
+      renderUploadQueue();
     }
   }
 

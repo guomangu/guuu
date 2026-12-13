@@ -91,6 +91,10 @@
             <progress id="upload-total-progress" max="1" value="0" aria-label="Progression totale de l’import">0%</progress>
           </div>
         </div>
+        <p id="upload-recovery-status" class="upload-target-status" role="status" aria-live="polite" hidden></p>
+        <div class="upload-queue-actions">
+          <button id="upload-discard-session" class="button button-quiet" type="button" hidden>Effacer la file et l’état de reprise</button>
+        </div>
         <ol id="upload-queue" class="upload-queue" aria-label="File d’import des médias"></ol>
         <nav id="upload-queue-pages" class="upload-queue-pages" aria-label="Pages des fichiers en attente" hidden>
           <button id="upload-page-prev" class="button button-quiet" type="button" aria-label="Afficher la page précédente">Précédente</button>
@@ -209,6 +213,7 @@
     <script src="js/peergos-client.js" defer></script>
     <script src="js/scanner.js" defer></script>
     <script src="js/media-limits.generated.js" defer></script>
+    <script src="js/upload-session-store.js" defer></script>
     <script src="js/upload-queue.js" defer></script>
     <script src="js/app.js" defer></script>
       <script src="js/global-nav.js" defer></script>
