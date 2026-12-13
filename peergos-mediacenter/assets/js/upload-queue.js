@@ -304,6 +304,7 @@
     let destinationFingerprintConfirmed = true;
 
     function snapshotItem(item) {
+      const terminal = item.status === "done" || item.status === "duplicate" || item.status === "rejected";
       return {
         id: item.id,
         relativePath: item.relativePath,
@@ -313,7 +314,7 @@
         lastModified: item.lastModified,
         status: item.status,
         offset: item.offset,
-        requiresRemoteVerification: item.status !== "done" && (
+        requiresRemoteVerification: !terminal && (
           Boolean(item.lastAttempt && (
             item.lastAttempt.end === item.lastAttempt.start
             || item.resumeVerifiedOffset !== item.lastAttempt.end
