@@ -1748,6 +1748,39 @@ test('Media Center retry loads remote data before writing and preserves a later 
   assert.equal(puts[0].value.items['Film/other.mkv'].positionSeconds, 71, 'unrelated remote checkpoints are preserved');
 });
 
+test('Media Center retry preserves local completion recorded during a read outage', async () => {
+  const { hooks } = loadProgressPersistenceHarness();
+  const currentItem = { mediaPath: 'Film/completed.mkv' };
+  const player = { currentTime: 119, duration: 120, ended: true };
+  const remote = {
+    items: {
+      'Film/completed.mkv': { positionSeconds: 115, durationSeconds: 120, updatedAt: 12, completed: false },
+      'Film/other.mkv': { positionSeconds: 54, durationSeconds: 100, updatedAt: 11, completed: false },
+    },
+  };
+  let reads = 0;
+  const puts = [];
+  hooks.state.client = {
+    async readData() {
+      reads += 1;
+      if (reads === 1) throw new Error('temporary outage');
+      return remote;
+    },
+    async writeData(name, value) { puts.push({ name, value: progressSnapshot(value) }); },
+  };
+
+  assert.equal(await hooks.loadProgress(), false);
+  hooks.state.activeMedia = currentItem;
+  await hooks.persistProgress(currentItem, player, true);
+  assert.equal(puts.length, 0, 'completion during an outage remains local until a safe read succeeds');
+
+  assert.equal(await hooks.retryProgressState(), true);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].value.items['Film/completed.mkv'].completed, true, 'local completion must take precedence over an incomplete remote checkpoint');
+  assert.equal(puts[0].value.items['Film/completed.mkv'].positionSeconds, 0);
+  assert.equal(puts[0].value.items['Film/other.mkv'].positionSeconds, 54, 'unrelated remote progress remains intact');
+});
+
 test('Media Center progress PUTs are serialized and coalesce pending snapshots to the latest position', async () => {
   const { hooks } = loadProgressPersistenceHarness();
   const writes = [];
