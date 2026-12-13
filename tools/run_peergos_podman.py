@@ -20,8 +20,9 @@ import stat
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Mapping, MutableSequence, Sequence
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +58,20 @@ IPV4_TCP_BOOTSTRAP_NODES = (
 
 class RunnerError(ValueError):
     """Safe-to-print operator error that never includes .env values."""
+
+
+@dataclass(frozen=True)
+class PreflightDiagnostics:
+    ready: bool
+    effective_ram_bytes: int
+    required_ram_bytes: int
+    shortfall_bytes: int
+    candidate_memory_max_bytes: int
+    candidate_memory_high_bytes: int
+    cpu_budget: float
+    cpu_floor_applied: bool
+    swap_tier: str
+    swap_share_percent: int
 
 
 def _load_builder():
@@ -301,8 +316,10 @@ def _resource_settings(values: Mapping[str, str], memory_cap_bytes: int, cpu_cap
         raise RunnerError("PEERGOS_RESOURCE_SAMPLE_SECONDS must be between 5 and 60.")
     if not raw_update.isdecimal() or not 5 <= int(raw_update) <= 300:
         raise RunnerError("PEERGOS_RESOURCE_UPDATE_SECONDS must be between 5 and 300.")
-    if memory_cap_bytes < minimum_memory:
-        raise RunnerError("PEERGOS_MEMORY_LIMIT is below PEERGOS_RESOURCE_MEMORY_MIN.")
+    minimum_hard_memory = max(minimum_memory, 128 * 1024**2)
+    minimum_hard_memory = (minimum_hard_memory + 1024**2 - 1) // (1024**2) * (1024**2)
+    if memory_cap_bytes < minimum_hard_memory:
+        raise RunnerError("PEERGOS_MEMORY_LIMIT cannot provide the configured RAM minimum and safe JVM heap.")
     return share, minimum_memory, minimum_cpu, int(raw_sample), int(raw_update)
 
 
@@ -608,13 +625,18 @@ def check_resource_gate(
     interval: float = 2.0,
     minimum_available_bytes: int = MIN_AVAILABLE_MEMORY_BYTES,
     share_percent: int = 30,
+    allow_below_minimum: bool = False,
+    observed_available_bytes: MutableSequence[int] | None = None,
 ):
     """Gate launch on RAM and swap over ``samples`` intervals (default 10 s).
 
-    ``minimum_available_bytes`` is the RAM threshold at every sample. Its
-    2 GiB default preserves the legacy direct-call/test behavior; the runner
-    supplies ceil(PEERGOS_RESOURCE_MEMORY_MIN * 100 / share_percent) so its
-    computed 30% startup budget can meet the configured service minimum.
+    ``minimum_available_bytes`` is the RAM threshold at every sample unless
+    ``allow_below_minimum`` is set so the caller can finish CPU/swap sampling
+    and report a complete BLOCKED assessment. Its
+    2 GiB default preserves the legacy direct-call behavior; the runner
+    supplies a threshold derived from its configured startup minimum. Callers
+    collecting full diagnostics may set ``allow_below_minimum`` and inspect
+    all returned RAM observations before deciding readiness.
     Host swap activity is returned as an adaptive pressure tier; it does not
     veto startup by itself. Missing, malformed, or decreasing counters still
     fail closed. The tier applies only to initial ``memory.high``; the caller
@@ -645,11 +667,13 @@ def check_resource_gate(
         raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
     total_activity_bytes = 0
     max_rate_kib_per_second = 0.0
+    if observed_available_bytes is not None:
+        observed_available_bytes.append(previous_mem)
 
     # `samples` counts intervals, not readings: five 2 s intervals means six
     # observations spanning a real 10 s window, including both endpoints.
     for _ in range(samples):
-        if previous_mem < minimum_available_bytes:
+        if previous_mem < minimum_available_bytes and not allow_below_minimum:
             raise RunnerError("MemAvailable fell below the calculated minimum for the Peergos RAM budget; refusing to start.")
         sleeper(interval)
         try:
@@ -659,7 +683,9 @@ def check_resource_gate(
             raise
         except (OSError, ValueError):
             raise RunnerError("Could not sample host RAM or swap; refusing to start Peergos.") from None
-        if current_mem < minimum_available_bytes:
+        if observed_available_bytes is not None:
+            observed_available_bytes.append(current_mem)
+        if current_mem < minimum_available_bytes and not allow_below_minimum:
             raise RunnerError("MemAvailable fell below the calculated minimum for the Peergos RAM budget; refusing to start.")
 
         swap_in_pages = current_swap[0] - previous_swap[0]
@@ -681,6 +707,124 @@ def check_resource_gate(
         configured_share_percent=share_percent,
         max_rate_kib_per_second=max_rate_kib_per_second,
         total_activity_bytes=total_activity_bytes,
+    )
+
+
+def preflight_resources(
+    values: Mapping[str, str],
+    proc_root: Path = Path("/proc"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    sleeper: Callable[[float], None] = time.sleep,
+) -> PreflightDiagnostics:
+    """Measure host/cgroup resources and return a safe, side-effect-free assessment."""
+    try:
+        return _preflight_resources(values, proc_root, cgroup_root, sleeper)
+    except RunnerError:
+        raise
+    except Exception:
+        raise RunnerError("Preflight resource measurement failed safely.") from None
+
+
+def _preflight_resources(
+    values: Mapping[str, str],
+    proc_root: Path,
+    cgroup_root: Path,
+    sleeper: Callable[[float], None],
+) -> PreflightDiagnostics:
+    configured_memory = parse_size(_required(values, "PEERGOS_MEMORY_LIMIT"))
+    try:
+        configured_cpu = float(_required(values, "PEERGOS_CPU_LIMIT"))
+    except ValueError:
+        raise RunnerError("PEERGOS_CPU_LIMIT must be a positive number.") from None
+    if not math.isfinite(configured_cpu) or not (0 < configured_cpu <= 64):
+        raise RunnerError("PEERGOS_CPU_LIMIT must be between 0 and 64.")
+    share, minimum_memory, minimum_cpu, sample_seconds, _update_seconds = _resource_settings(
+        values, configured_memory, configured_cpu,
+    )
+
+    budget_module = _load_local_module("peergos_resource_budget")
+    controller = _load_local_module("peergos_resource_controller")
+    translate = budget_module.ResourceBudgetError
+    allowed_cpus = _translate_resource_error(translate, controller.allowed_cpu_ids)
+    cpu_before = _translate_resource_error(
+        translate, controller.read_cpu_snapshot, proc_root, allowed_cpus,
+    )
+    try:
+        try:
+            initial_host_memory = _read_meminfo(proc_root / "meminfo")
+        except (OSError, ValueError, RunnerError):
+            raise RunnerError("Could not read the initial host RAM measurement safely.") from None
+    except (OSError, ValueError, RunnerError):
+        raise RunnerError("Could not read the initial host RAM measurement safely.") from None
+    initial_memory, initial_cpus = _translate_resource_error(
+        translate,
+        controller.effective_resource_envelope,
+        initial_host_memory,
+        allowed_cpus,
+        proc_root=proc_root,
+        cgroup_root=cgroup_root,
+    )
+
+    observed_host_memory: list[int] = []
+    pressure = _translate_resource_error(
+        translate,
+        check_resource_gate,
+        proc_root=proc_root,
+        sleeper=sleeper,
+        samples=5,
+        interval=sample_seconds / 5,
+        minimum_available_bytes=1,
+        share_percent=share,
+        allow_below_minimum=True,
+        observed_available_bytes=observed_host_memory,
+    )
+    cpu_after = _translate_resource_error(
+        translate, controller.read_cpu_snapshot, proc_root, allowed_cpus,
+    )
+    idle_fraction = _translate_resource_error(
+        translate, controller.idle_fraction_between, cpu_before, cpu_after,
+    )
+    try:
+        final_host_memory = _read_meminfo(proc_root / "meminfo")
+    except (OSError, ValueError, RunnerError):
+        raise RunnerError("Could not read the final host RAM measurement safely.") from None
+    final_memory, final_cpus = _translate_resource_error(
+        translate,
+        controller.effective_resource_envelope,
+        final_host_memory,
+        allowed_cpus,
+        proc_root=proc_root,
+        cgroup_root=cgroup_root,
+    )
+    if not observed_host_memory:
+        raise RunnerError("Host RAM sampling returned no observations.")
+    effective_ram = min(initial_memory, final_memory, min(observed_host_memory))
+    effective_cpus = min(initial_cpus, final_cpus)
+    assessment = _translate_resource_error(
+        translate,
+        budget_module.compute_startup_assessment,
+        mem_available_bytes=effective_ram,
+        idle_fraction=idle_fraction,
+        available_cpus=effective_cpus,
+        configured_memory_cap_bytes=configured_memory,
+        configured_cpu_cap_cpus=configured_cpu,
+        minimum_memory_bytes=minimum_memory,
+        minimum_cpu_cap_cpus=minimum_cpu,
+        share_percent=share,
+        cpu_share_percent=share,
+        memory_high_share_percent=pressure.share_percent,
+    )
+    return PreflightDiagnostics(
+        ready=assessment.ready,
+        effective_ram_bytes=effective_ram,
+        required_ram_bytes=assessment.required_available_bytes,
+        shortfall_bytes=assessment.shortfall_bytes,
+        candidate_memory_max_bytes=assessment.budget.memory_limit_bytes,
+        candidate_memory_high_bytes=assessment.budget.memory_high_bytes,
+        cpu_budget=assessment.budget.cpu_limit_cpus,
+        cpu_floor_applied=assessment.budget.cpu_floor_applied,
+        swap_tier=pressure.severity,
+        swap_share_percent=pressure.share_percent,
     )
 
 
@@ -994,7 +1138,9 @@ def start_resource_controller(
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Safely run pinned Peergos with rootless Podman cgroup caps.")
     parser.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE)
-    parser.add_argument("--dry-run", action="store_true", help="validate config and print only the non-secret argv")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="validate config and print only the non-secret argv")
+    mode.add_argument("--preflight", action="store_true", help="measure host resources without probing or changing runtime state")
     return parser.parse_args(argv)
 
 
@@ -1005,16 +1151,69 @@ def _safe_process_environment() -> dict[str, str]:
     return result
 
 
+def _print_preflight(diagnostics: PreflightDiagnostics) -> None:
+    mib = 1024**2
+    print(f"Preflight: {'READY' if diagnostics.ready else 'BLOCKED'}")
+    print(f"Effective RAM: {diagnostics.effective_ram_bytes / mib:.1f} MiB")
+    print(f"Required RAM: {diagnostics.required_ram_bytes / mib:.1f} MiB")
+    print(f"RAM shortfall: {diagnostics.shortfall_bytes / mib:.1f} MiB")
+    print(f"Candidate memory.max: {diagnostics.candidate_memory_max_bytes // mib} MiB")
+    print(f"Candidate memory.high: {diagnostics.candidate_memory_high_bytes // mib} MiB")
+    floor = "yes" if diagnostics.cpu_floor_applied else "no"
+    print(f"CPU budget: {diagnostics.cpu_budget:.3f} cores (floor applied: {floor})")
+    print(f"Swap pressure: {diagnostics.swap_tier} (share: {diagnostics.swap_share_percent}%)")
+
+
+def _raise_if_resource_blocked(
+    assessment,
+    effective_ram_bytes: int,
+    required_ram_bytes: int,
+    effective_cpus: float,
+    minimum_cpu: float,
+) -> None:
+    mib = 1024**2
+    if not assessment.ram_ready:
+        shortfall = max(0, required_ram_bytes - effective_ram_bytes)
+        raise RunnerError(
+            f"Peergos startup blocked by RAM: effective host/cgroup RAM is {effective_ram_bytes / mib:.1f} MiB, "
+            f"required {required_ram_bytes / mib:.1f} MiB, shortfall {shortfall / mib:.1f} MiB; "
+            "wait for more available host or cgroup RAM before starting."
+        )
+    if not assessment.cpu_ready:
+        raise RunnerError(
+            f"Peergos startup blocked by parent cgroup CPU capacity: effective capacity is {effective_cpus:.3f} cores, "
+            f"required at least {minimum_cpu:.3f} cores; candidate CPU budget is "
+            f"{assessment.budget.cpu_limit_cpus:.3f} cores."
+        )
+
+
 def main(
     argv: Sequence[str] | None = None,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     sleeper: Callable[[float], None] = time.sleep,
     proc_root: Path = Path("/proc"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> int:
     try:
         args = _parse_args(argv)
         builder = _load_builder()
-        values = builder.parse_env(args.env_file)
+        try:
+            values = builder.parse_env(args.env_file)
+        except (OSError, ValueError):
+            if args.preflight:
+                print("Preflight: ERROR", file=sys.stderr)
+                return 2
+            raise RunnerError("The selected environment config is invalid or unreadable.") from None
+        if args.preflight:
+            try:
+                diagnostics = preflight_resources(
+                    values, proc_root=proc_root, cgroup_root=cgroup_root, sleeper=sleeper,
+                )
+            except (RunnerError, OSError, ValueError, TypeError, subprocess.SubprocessError):
+                print("Preflight: ERROR", file=sys.stderr)
+                return 2
+            _print_preflight(diagnostics)
+            return 0 if diagnostics.ready else 1
         transport_profile = resolve_transport_profile(values, proc_root)
         container_name = _container_name(values)
         config_path = config_path_for(values)
@@ -1036,8 +1235,6 @@ def main(
         share, minimum_memory, minimum_cpu, sample_seconds, update_seconds = _resource_settings(
             values, configured_memory, configured_cpu,
         )
-        minimum_available = (minimum_memory * 100 + share - 1) // share
-
         _check_host(command_runner)
         _assert_container_name_free(command_runner, container_name)
         _assert_ports_free(values, transport_profile, command_runner)
@@ -1055,11 +1252,11 @@ def main(
             initial_host_memory,
             allowed_cpus,
             proc_root=proc_root,
+            cgroup_root=cgroup_root,
         )
-        if initial_memory < minimum_available:
-            raise RunnerError("Effective host/cgroup memory is below the calculated minimum for Peergos startup.")
-        if initial_cpus < minimum_cpu:
-            raise RunnerError("Parent cgroup CPU capacity is below PEERGOS_RESOURCE_CPU_MIN; refusing to exceed it.")
+        required_hard_memory = max(minimum_memory, 128 * 1024**2)
+        minimum_available = (required_hard_memory * 100 + share - 1) // share
+        observed_host_memory: list[int] = []
         pressure = _translate_resource_error(
             translate,
             check_resource_gate,
@@ -1069,6 +1266,8 @@ def main(
             interval=sample_seconds / 5,
             minimum_available_bytes=minimum_available,
             share_percent=share,
+            allow_below_minimum=True,
+            observed_available_bytes=observed_host_memory,
         )
         if pressure.severity != "normal" or pressure.share_percent < share:
             print(
@@ -1082,18 +1281,26 @@ def main(
         idle_fraction = _translate_resource_error(
             translate, controller.idle_fraction_between, cpu_before, cpu_after,
         )
-        host_memory_available = _read_meminfo(proc_root / "meminfo")
-        mem_available, effective_cpus = _translate_resource_error(
+        try:
+            host_memory_available = _read_meminfo(proc_root / "meminfo")
+        except (OSError, ValueError, RunnerError):
+            raise RunnerError("Could not read the final host RAM measurement safely.") from None
+        final_memory, final_cpus = _translate_resource_error(
             translate,
             controller.effective_resource_envelope,
             host_memory_available,
             allowed_cpus,
             proc_root=proc_root,
+            cgroup_root=cgroup_root,
         )
-        budget = _translate_resource_error(
+        if not observed_host_memory:
+            raise RunnerError("Host RAM sampling returned no observations.")
+        effective_ram = min(initial_memory, final_memory, min(observed_host_memory))
+        effective_cpus = min(initial_cpus, final_cpus)
+        assessment = _translate_resource_error(
             translate,
-            budget_module.compute_startup_budget,
-            mem_available_bytes=mem_available,
+            budget_module.compute_startup_assessment,
+            mem_available_bytes=effective_ram,
             idle_fraction=idle_fraction,
             available_cpus=effective_cpus,
             configured_memory_cap_bytes=configured_memory,
@@ -1104,6 +1311,14 @@ def main(
             cpu_share_percent=share,
             memory_high_share_percent=pressure.share_percent,
         )
+        _raise_if_resource_blocked(
+            assessment,
+            effective_ram,
+            assessment.required_available_bytes,
+            effective_cpus,
+            minimum_cpu,
+        )
+        budget = assessment.budget
         if budget.cpu_floor_applied:
             print("Host idle CPU is below the 0.01 CPU survival floor; the 30% target is exceeded and useful throughput is not promised.", file=sys.stderr)
 
@@ -1161,9 +1376,17 @@ def main(
         print("The direct HTTP endpoint is available at the configured VPN host and web port; Caddy/TLS is not started by this runner.")
         return 0
     except (RunnerError, OSError, subprocess.SubprocessError) as error:
+        if "args" in locals() and args.preflight:
+            print("Preflight: ERROR", file=sys.stderr)
+            return 2
         message = str(error) if isinstance(error, RunnerError) else "A local file or Podman operation failed safely."
         print(message, file=sys.stderr)
         return 2
+    except Exception:
+        if "args" in locals() and args.preflight:
+            print("Preflight: ERROR", file=sys.stderr)
+            return 2
+        raise
 
 
 if __name__ == "__main__":

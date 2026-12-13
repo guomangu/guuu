@@ -32,6 +32,18 @@ class ResourceBudget:
 
 
 @dataclass(frozen=True)
+class ResourceAssessment:
+    """Candidate startup limits and whether measured resources can support them."""
+
+    budget: ResourceBudget
+    ready: bool
+    ram_ready: bool
+    cpu_ready: bool
+    required_available_bytes: int
+    shortfall_bytes: int
+
+
+@dataclass(frozen=True)
 class ResourceTargets:
     memory_high_bytes: int
     cpu_limit_cpus: float
@@ -127,7 +139,7 @@ def compute_swap_pressure_share(
     )
 
 
-def compute_startup_budget(
+def compute_startup_assessment(
     mem_available_bytes: int,
     idle_fraction: float,
     available_cpus: float,
@@ -138,16 +150,17 @@ def compute_startup_budget(
     share_percent: int = 30,
     cpu_share_percent: int | None = None,
     memory_high_share_percent: int | None = None,
-) -> ResourceBudget:
-    """Calculate a safe launch budget from current free host resources.
+) -> ResourceAssessment:
+    """Calculate candidate launch limits and assess the measured host envelope.
 
     ``memory_limit_bytes`` is the hard max from the configured share, while
     ``memory_high_bytes`` uses the optional lower swap-pressure share and is
     clamped to that hard max. Both RAM limits are rounded down to MiB. CPU uses
     ``cpu_share_percent`` (or the configured memory share) and is rounded down
-    to 0.001 core. The startup minimum applies only to the hard max. CPU uses
-    an explicit minimum survival quota and marks when it exceeds measured idle
-    capacity; that floor does not imply useful service.
+    to 0.001 core. The returned candidate exists even when resources are below
+    the startup minimum, so preflight can report the same limits that startup
+    would attempt. CPU uses an explicit minimum survival quota and marks when
+    it exceeds measured idle capacity; that floor does not imply useful service.
     """
     _validate_share(share_percent)
     cpu_share = share_percent if cpu_share_percent is None else cpu_share_percent
@@ -171,21 +184,12 @@ def compute_startup_budget(
     raw_cpu_limit = min(cpu_cap, idle * cpus_available * cpu_share / 100)
     cpu_floor_applied = raw_cpu_limit < cpu_min
     cpu_limit = max(cpu_min, _round_down_cpu(raw_cpu_limit))
-    if memory_limit < memory_min:
-        raise ResourceBudgetError(
-            f"Computed Peergos hard memory.max at {share_percent}% is {memory_limit // MIB} MiB, "
-            f"below PEERGOS_RESOURCE_MEMORY_MIN ({memory_min // MIB} MiB); "
-            "wait for more MemAvailable or less host swap pressure before starting."
-        )
-
     # Keep the hard cap independent of the pressure tier. The initial soft
     # limit can be lower, and runtime adaptation may move it only up to the
     # same fixed memory.max.
     java_heap = _round_down_mib(memory_limit // 2)
-    if java_heap < 64 * MIB:
-        raise ResourceBudgetError("Adaptive Peergos RAM budget cannot provide a safe minimum JVM heap.")
     active_processors = max(1, math.floor(cpu_limit))
-    return ResourceBudget(
+    budget = ResourceBudget(
         memory_limit_bytes=memory_limit,
         memory_high_bytes=memory_high,
         cpu_limit_cpus=cpu_limit,
@@ -193,6 +197,68 @@ def compute_startup_budget(
         java_heap_bytes=java_heap,
         java_active_processors=active_processors,
     )
+    # A 64 MiB JVM heap needs at least 128 MiB of hard memory.max. This is an
+    # existing startup constraint; report its effective-host-RAM equivalent
+    # instead of hiding the candidate when it is unmet.
+    required_hard_memory = max(memory_min, 128 * MIB)
+    required_hard_memory = (required_hard_memory + MIB - 1) // MIB * MIB
+    required_available = (required_hard_memory * 100 + share_percent - 1) // share_percent
+    shortfall = max(0, required_available - mem_available)
+    ram_ready = memory_limit >= memory_min and java_heap >= 64 * MIB
+    cpu_ready = cpus_available >= cpu_min
+    return ResourceAssessment(
+        budget=budget,
+        ready=ram_ready and cpu_ready,
+        ram_ready=ram_ready,
+        cpu_ready=cpu_ready,
+        required_available_bytes=required_available,
+        shortfall_bytes=shortfall,
+    )
+
+
+def compute_startup_budget(
+    mem_available_bytes: int,
+    idle_fraction: float,
+    available_cpus: float,
+    configured_memory_cap_bytes: int,
+    configured_cpu_cap_cpus: float,
+    minimum_memory_bytes: int,
+    minimum_cpu_cap_cpus: float,
+    share_percent: int = 30,
+    cpu_share_percent: int | None = None,
+    memory_high_share_percent: int | None = None,
+) -> ResourceBudget:
+    """Calculate startup limits, raising when the measured envelope is insufficient."""
+    assessment = compute_startup_assessment(
+        mem_available_bytes=mem_available_bytes,
+        idle_fraction=idle_fraction,
+        available_cpus=available_cpus,
+        configured_memory_cap_bytes=configured_memory_cap_bytes,
+        configured_cpu_cap_cpus=configured_cpu_cap_cpus,
+        minimum_memory_bytes=minimum_memory_bytes,
+        minimum_cpu_cap_cpus=minimum_cpu_cap_cpus,
+        share_percent=share_percent,
+        cpu_share_percent=cpu_share_percent,
+        memory_high_share_percent=memory_high_share_percent,
+    )
+    if not assessment.ram_ready:
+        budget = assessment.budget
+        required_hard = max(minimum_memory_bytes, 128 * MIB)
+        required_available_mib = assessment.required_available_bytes / MIB
+        observed_mib = mem_available_bytes / MIB
+        shortfall_mib = max(0.0, required_available_mib - observed_mib)
+        raise ResourceBudgetError(
+            f"Peergos RAM startup blocked: effective available RAM is {observed_mib:.1f} MiB, "
+            f"required {required_available_mib:.1f} MiB, shortfall {shortfall_mib:.1f} MiB "
+            f"(candidate hard memory.max {budget.memory_limit_bytes // MIB} MiB; "
+            f"minimum hard memory {required_hard // MIB} MiB). Wait for more host/cgroup RAM headroom."
+        )
+    if not assessment.cpu_ready:
+        raise ResourceBudgetError(
+            f"Parent cgroup CPU capacity is {available_cpus:.3f} cores, below the required "
+            f"PEERGOS_RESOURCE_CPU_MIN of {minimum_cpu_cap_cpus:.3f} cores."
+        )
+    return assessment.budget
 
 
 def compute_runtime_targets(
