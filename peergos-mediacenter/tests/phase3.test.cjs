@@ -2640,11 +2640,21 @@ test('Media Center paginates category and search grids and keeps only the latest
   const searchPrevious = harness.getElement('#search-page-prev');
   const searchStatus = harness.getElement('#search-page-status');
   const searchNext = harness.getElement('#search-page-next');
-  assert.equal(searchPrevious.getAttribute('aria-label'), 'Page précédente des résultats');
-  assert.equal(searchNext.getAttribute('aria-label'), 'Page suivante des résultats');
-  assert.equal(searchStatus.getAttribute('role'), 'status');
-  assert.equal(searchStatus.getAttribute('aria-live'), 'polite');
-  assert.equal(searchStatus.getAttribute('aria-atomic'), 'true');
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const attributeForId = (tagName, id, name) => {
+    const openingTag = html.match(new RegExp(`<${tagName}\\b(?=[^>]*\\bid\\s*=\\s*(["'])${id}\\1)[^>]*>`, 'i'))?.[0];
+    assert.ok(openingTag, `#${id} must exist as a <${tagName}> in the UI markup`);
+    return openingTag.match(new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'i'))?.[2] ?? null;
+  };
+  assert.equal(attributeForId('button', 'library-page-prev', 'aria-label'), 'Page précédente de la bibliothèque');
+  assert.equal(attributeForId('button', 'library-page-next', 'aria-label'), 'Page suivante de la bibliothèque');
+  assert.equal(attributeForId('button', 'search-page-prev', 'aria-label'), 'Page précédente des résultats');
+  assert.equal(attributeForId('button', 'search-page-next', 'aria-label'), 'Page suivante des résultats');
+  for (const id of ['library-page-status', 'search-page-status']) {
+    assert.equal(attributeForId('span', id, 'role'), 'status');
+    assert.equal(attributeForId('span', id, 'aria-live'), 'polite');
+    assert.equal(attributeForId('span', id, 'aria-atomic'), 'true');
+  }
 
   searchInput.value = 'Cycle 56';
   await searchInput.dispatch('input');
