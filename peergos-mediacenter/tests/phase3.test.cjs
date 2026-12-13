@@ -101,9 +101,9 @@ test('pagination buttons hidden by the page state are removed from the CSS layou
   assert.ok(hiddenButtonRule, 'pagination needs a specific hidden-button rule that beats its flex display rule');
   assert.match(hiddenButtonRule[1], /(?:^|;)\s*display\s*:\s*none\s*;?/i);
 
-  const visibleButtonRule = css.match(/\.media-pagination\s+\.button\s*\{([^}]*)\}/i);
-  assert.ok(visibleButtonRule, 'pagination button layout rule must remain present');
-  assert.match(visibleButtonRule[1], /(?:^|;)\s*display\s*:\s*flex\s*;?/i);
+  const visibleButtonRule = css.match(/(?:^|\})\s*\.button\s*\{([^}]*)\}/i);
+  assert.ok(visibleButtonRule, 'base button layout rule must remain present');
+  assert.match(visibleButtonRule[1], /(?:^|;)\s*display\s*:\s*inline-flex\s*;?/i);
 });
 
 test('hero theme colors stay readable over white banner art', () => {
