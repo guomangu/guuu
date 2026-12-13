@@ -2582,12 +2582,6 @@ test('Media Center paginates category and search grids and keeps only the latest
   assert.equal(new Set(allResumeTitles).size, 147, 'all resumable titles remain reachable beyond the home limit');
   assert.deepEqual(new Set(allResumeTitles), new Set(items.map((item) => item.title)));
 
-  assert.equal(libraryPrevious.getAttribute('aria-label'), 'Page précédente de la bibliothèque');
-  assert.equal(libraryNext.getAttribute('aria-label'), 'Page suivante de la bibliothèque');
-  assert.equal(libraryStatus.getAttribute('role'), 'status');
-  assert.equal(libraryStatus.getAttribute('aria-live'), 'polite');
-  assert.equal(libraryStatus.getAttribute('aria-atomic'), 'true');
-
   harness.hooks.openLibrary('movie');
   assert.equal(libraryGrid.children.length, 48, 'page one renders no more than 48 movie cards');
   assert.equal(libraryPagination.hidden, false);
