@@ -23,7 +23,7 @@
     ? root.PEERGOS_MEDIA_LIMITS
     : {};
   const VIDEO_MIME_TYPES = {
-    mkv: new Set(["video/x-matroska", "application/x-matroska", "application/octet-stream"]),
+    mkv: new Set(["video/matroska", "video/x-matroska", "application/x-matroska", "application/octet-stream"]),
     mp4: new Set(["video/mp4", "application/mp4", "application/octet-stream"]),
   };
   const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
