@@ -337,17 +337,18 @@
   function createCard(item, options = {}) {
     const article = document.createElement('article');
     article.className = `media-card${options.progress ? ' progress-card' : ''}${normalizeType(item) === 'music' ? ' music-card' : ''}`;
-    article.tabIndex = 0;
-    article.setAttribute('role', 'button');
-    article.setAttribute('aria-label', `Afficher ${mediaTitle(item)}`);
-    const poster = document.createElement('div');
+    const detailsButton = document.createElement('button');
+    detailsButton.className = 'card-details';
+    detailsButton.type = 'button';
+    detailsButton.setAttribute('aria-label', `Afficher ${mediaTitle(item)}`);
+    const poster = document.createElement('span');
     poster.className = 'poster-wrap';
     const image = document.createElement('img');
     image.className = 'poster-image';
     image.alt = '';
     image.loading = 'lazy';
     image.hidden = true;
-    const fallback = document.createElement('div');
+    const fallback = document.createElement('span');
     fallback.className = 'poster-fallback';
     fallback.setAttribute('aria-hidden', 'true');
     fallback.textContent = normalizeType(item) === 'music' ? '♫' : '✦';
@@ -359,8 +360,7 @@
     playButton.type = 'button';
     playButton.setAttribute('aria-label', `Lire ${mediaTitle(item)}`);
     playButton.textContent = '▶';
-    playButton.addEventListener('click', (event) => { event.stopPropagation(); openPlayer(item); });
-    poster.append(playButton);
+    playButton.addEventListener('click', () => openPlayer(item));
 
     if (options.progress) {
       const progress = progressData(item);
@@ -370,9 +370,9 @@
       fill.style.width = `${ratio}%`;
       poster.append(fill);
     }
-    const info = document.createElement('div');
+    const info = document.createElement('span');
     info.className = 'card-info';
-    const labels = document.createElement('div');
+    const labels = document.createElement('span');
     labels.className = 'card-labels';
     const title = document.createElement('span');
     title.className = 'card-title';
@@ -388,12 +388,9 @@
       rating.textContent = `★ ${item.rating}`;
       info.append(rating);
     }
-    article.append(poster, info);
-    const open = () => showDetails(item);
-    article.addEventListener('click', open);
-    article.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); }
-    });
+    detailsButton.append(poster, info);
+    detailsButton.addEventListener('click', () => showDetails(item));
+    article.append(detailsButton, playButton);
     return article;
   }
 
