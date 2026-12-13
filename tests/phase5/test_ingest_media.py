@@ -1764,7 +1764,7 @@ class SchemaTests(unittest.TestCase):
             **movie,
             "source": {
                 "provider": "manual",
-                "url": "not a URI",
+                "url": "https://not a URI",
                 "retrievedAt": "not a date-time",
             },
         }
@@ -1780,11 +1780,16 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual({"schemaVersion", "type", "title"}, set(schema["required"]))
         self.assertEqual({"movie", "series", "episode", "music", "audiobook", "comic"}, set(schema["properties"]["type"]["enum"]))
         self.assertIn("comicFile", schema["properties"])
-        self.assertEqual({"type", "maxItems", "items"}, set(schema["properties"]["chapters"]))
+        self.assertEqual({"type", "minItems", "maxItems", "items"}, set(schema["properties"]["chapters"]))
+        self.assertEqual(1, schema["properties"]["chapters"]["minItems"])
         self.assertEqual(100, schema["properties"]["chapters"]["maxItems"])
         self.assertFalse(schema["properties"]["chapters"]["items"]["additionalProperties"])
         self.assertEqual(["title", "startSeconds"], schema["properties"]["chapters"]["items"]["required"])
-        self.assertEqual({"type": "string", "minLength": 1, "maxLength": 200}, schema["properties"]["chapters"]["items"]["properties"]["title"])
+        self.assertEqual(
+            {"type": "string", "minLength": 1, "maxLength": 200,
+             "pattern": r"^(?!.*[\u0000-\u001f\u007f-\u009f]).*$"},
+            schema["properties"]["chapters"]["items"]["properties"]["title"],
+        )
         self.assertEqual({"type": "number", "minimum": 0}, schema["properties"]["chapters"]["items"]["properties"]["startSeconds"])
         self.assertTrue(any(
             conditional.get("if", {}).get("properties", {}).get("type", {}).get("enum")
