@@ -84,6 +84,14 @@ FOLDER_PICKER_APPS = frozenset(
     }
 )
 
+GRANT_LIST_APPS = frozenset(
+    {
+        "peergos-mediacenter",
+        "peergos-podcaster",
+        "peergos-wiki",
+    }
+)
+
 GRANTED_FOLDER_FILE_APPS = frozenset(
     {
         "peergos-calendar-view",
@@ -241,6 +249,11 @@ def audit_permissions(project_root: Path) -> list[str]:
         expects_folder_picker = app_name in FOLDER_PICKER_APPS
         if uses_folder_picker != expects_folder_picker:
             diagnostics.append(f"{app_name}: /folders: route and audited route matrix disagree")
+
+        uses_grant_list = "/grants/" in source
+        expects_grant_list = app_name in GRANT_LIST_APPS
+        if uses_grant_list != expects_grant_list:
+            diagnostics.append(f"{app_name}: /grants/: grant-list route and audited route matrix disagree")
 
         uses_granted_folder_file = "/folder/" in source
         expects_granted_folder_file = app_name in GRANTED_FOLDER_FILE_APPS
