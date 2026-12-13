@@ -1326,6 +1326,196 @@ test('Resume row updates on Home return but stays untouched during hidden player
   assert.equal(writes.length, 3, 'the targeted completion refresh sends no extra PUT');
 });
 
+test('Player Back restores the view that launched playback instead of a stale selected item', async (t) => {
+  const makeItem = (id, title, type = 'movie', addedAt = 1) => ({
+    id,
+    type,
+    title,
+    grantId: 'synthetic-grant',
+    mediaPath: `Synthetic/${id}.mkv`,
+    relativePath: `Synthetic/${id}.mkv`,
+    addedAt,
+  });
+  const makeHarness = (items, progressItems = {}) => {
+    const harness = loadCatalogSaveHarness({
+      includeHomeNavigation: true,
+      instrumentRenderHome: true,
+      playerControls: true,
+    });
+    harness.hooks.state.items = items;
+    harness.hooks.state.progressReady = true;
+    harness.hooks.state.progress = { items: progressItems };
+    const writes = [];
+    harness.hooks.state.client = {
+      fileUrl(grantId, path) { return `https://guuu.test/peergos-api/v0/folder/${grantId}/${path}`; },
+      async writeData(name, snapshot) {
+        writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+        return 200;
+      },
+    };
+    harness.hooks.bindEvents();
+    harness.hooks.renderHome();
+    const counters = new Map();
+    for (const selector of ['#continue-row', '#recent-row', '#series-row', '#music-row', '#library-grid', '#search-results']) {
+      const element = harness.getElement(selector);
+      let replacements = 0;
+      const original = element.replaceChildren.bind(element);
+      element.replaceChildren = (...children) => {
+        replacements += 1;
+        return original(...children);
+      };
+      counters.set(selector, () => replacements);
+    }
+    return { harness, writes, counters };
+  };
+  const cardNamed = (cards, title) => {
+    const card = cards.find((candidate) => paginationCardTitle(candidate) === title);
+    assert.ok(card, `expected a rendered card for ${title}`);
+    return card;
+  };
+  const playButton = (card) => {
+    const button = card.children[0]?.children.find((child) => child.className === 'card-play');
+    assert.ok(button, 'each synthetic media card exposes its direct Play control');
+    return button;
+  };
+  const backFromPlayer = (harness) => harness.getElement('#player-back').dispatch('click');
+  const assertNoWritesOrFullHomeRender = (harness, writes) => {
+    assert.equal(writes.length, 0, 'launching and returning from playback sends no progress PUT');
+    assert.equal(harness.getRenderHomeCount(), 1, 'navigation does not rebuild the full Home view');
+  };
+
+  await t.test('Details A → Home → play card B → Back returns Home', async () => {
+    const itemA = makeItem('movie-a', 'Film A', 'movie', 1);
+    const itemB = makeItem('movie-b', 'Film B', 'movie', 2);
+    const { harness, writes, counters } = makeHarness([itemA, itemB]);
+    await cardNamed(harness.getElement('#recent-row').children, 'Film A').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'details');
+    assert.strictEqual(harness.hooks.state.selected, itemA);
+    await harness.homeNavButton.dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'home');
+
+    await playButton(cardNamed(harness.getElement('#recent-row').children, 'Film B')).dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'player');
+    assert.equal(harness.hooks.state.playerReturnView, 'home', 'the player snapshots Home rather than stale Details A');
+    await backFromPlayer(harness);
+    assert.equal(harness.hooks.state.activeView, 'home');
+    assertNoWritesOrFullHomeRender(harness, writes);
+    for (const selector of ['#continue-row', '#recent-row', '#series-row', '#music-row']) {
+      assert.equal(counters.get(selector)(), 0, `Back does not rerender ${selector} when Resume is clean`);
+    }
+  });
+
+  await t.test('play from the Home Resume row returns Home', async () => {
+    const item = makeItem('resume-a', 'Reprise A', 'movie', 1);
+    const { harness, writes, counters } = makeHarness([item], {
+      [item.mediaPath]: { positionSeconds: 30, durationSeconds: 120, updatedAt: 50, completed: false },
+    });
+    const resumeCard = cardNamed(harness.getElement('#continue-row').children, 'Reprise A');
+    await playButton(resumeCard).dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'player');
+    assert.equal(harness.hooks.state.playerReturnView, 'home');
+    await backFromPlayer(harness);
+    assert.equal(harness.hooks.state.activeView, 'home');
+    assert.deepEqual(harness.getElement('#continue-row').children.map(paginationCardTitle), ['Reprise A']);
+    assertNoWritesOrFullHomeRender(harness, writes);
+    assert.equal(counters.get('#continue-row')(), 0, 'clean Resume data does not require an extra row render');
+  });
+
+  await t.test('play from category Library page two preserves the category and page', async () => {
+    const movies = Array.from({ length: 49 }, (_, index) => {
+      const number = index + 1;
+      return makeItem(`library-${number}`, `Film ${String(number).padStart(3, '0')}`, 'movie', number);
+    });
+    const { harness, writes, counters } = makeHarness(movies);
+    harness.hooks.openLibrary('movie');
+    await harness.getElement('#library-page-next').dispatch('click');
+    assert.equal(harness.hooks.state.libraryPage, 2);
+    assert.equal(harness.getElement('#library-page-status').textContent, '49–49 sur 49 · Page 2 sur 2');
+    const card = cardNamed(harness.getElement('#library-grid').children, 'Film 001');
+    await playButton(card).dispatch('click');
+    assert.equal(harness.hooks.state.playerReturnView, 'library');
+    await backFromPlayer(harness);
+    assert.equal(harness.hooks.state.activeView, 'library');
+    assert.equal(harness.hooks.state.activeCategory, 'movie');
+    assert.equal(harness.hooks.state.libraryPage, 2);
+    assert.equal(harness.getElement('#library-page-status').textContent, '49–49 sur 49 · Page 2 sur 2');
+    assert.deepEqual(harness.getElement('#library-grid').children.map(paginationCardTitle), ['Film 001']);
+    assertNoWritesOrFullHomeRender(harness, writes);
+    assert.equal(counters.get('#library-grid')(), 2, 'Back preserves the existing category page without rebuilding its grid');
+  });
+
+  await t.test('play from search page two preserves Home search context', async () => {
+    const movies = Array.from({ length: 49 }, (_, index) => {
+      const number = index + 1;
+      return makeItem(`search-${number}`, `Film ${String(number).padStart(3, '0')}`, 'movie', number);
+    });
+    const { harness, writes, counters } = makeHarness(movies);
+    const searchInput = harness.getElement('#search-input');
+    searchInput.value = 'Film';
+    await searchInput.dispatch('input');
+    await harness.getElement('#search-page-next').dispatch('click');
+    assert.equal(harness.hooks.state.searchPage, 2);
+    assert.equal(harness.getElement('#search-page-status').textContent, '49–49 sur 49 · Page 2 sur 2');
+    const card = cardNamed(harness.getElement('#search-results').children, 'Film 049');
+    await playButton(card).dispatch('click');
+    assert.equal(harness.hooks.state.playerReturnView, 'home');
+    await backFromPlayer(harness);
+    assert.equal(harness.hooks.state.activeView, 'home');
+    assert.equal(harness.hooks.state.searchQuery, 'Film');
+    assert.equal(harness.hooks.state.searchPage, 2);
+    assert.equal(harness.getElement('#search-page-status').textContent, '49–49 sur 49 · Page 2 sur 2');
+    assert.deepEqual(harness.getElement('#search-results').children.map(paginationCardTitle), ['Film 049']);
+    assertNoWritesOrFullHomeRender(harness, writes);
+    assert.equal(counters.get('#search-results')(), 2, 'Back keeps the existing search page without rebuilding it');
+  });
+
+  await t.test('Details playback returns to the selected movie Details', async () => {
+    const movie = makeItem('details-movie', 'Film Details', 'movie', 1);
+    const { harness, writes } = makeHarness([movie]);
+    await cardNamed(harness.getElement('#recent-row').children, 'Film Details').dispatch('click');
+    await harness.getElement('#detail-play').dispatch('click');
+    assert.equal(harness.hooks.state.playerReturnView, 'details');
+    await backFromPlayer(harness);
+    assert.equal(harness.hooks.state.activeView, 'details');
+    assert.strictEqual(harness.hooks.state.selected, movie);
+    assert.equal(harness.getElement('#detail-title').textContent, 'Film Details');
+    assert.equal(writes.length, 0, 'Details playback navigation does not persist progress by itself');
+  });
+
+  await t.test('series episode playback returns to the current series Details', async () => {
+    const episode = {
+      id: 'episode-one',
+      type: 'episode',
+      title: 'Episode One',
+      mediaPath: 'Series/Season 1/S01E01.mkv',
+      relativePath: 'Series/Season 1/S01E01.mkv',
+      seasonNumber: 1,
+      episodeNumber: 1,
+    };
+    const series = {
+      id: 'series-a',
+      type: 'series',
+      title: 'Serie A',
+      grantId: 'synthetic-grant',
+      relativePath: 'Series/Serie A',
+      mediaPath: 'Series/Serie A',
+      children: [episode],
+    };
+    const { harness, writes } = makeHarness([series]);
+    harness.hooks.showDetails(series);
+    assert.equal(harness.hooks.state.activeView, 'details');
+    await harness.getElement('#detail-play').dispatch('click');
+    assert.equal(harness.hooks.state.activeView, 'player');
+    assert.equal(harness.hooks.state.activeMedia.title, 'Episode One');
+    assert.equal(harness.hooks.state.playerReturnView, 'details');
+    await backFromPlayer(harness);
+    assert.equal(harness.hooks.state.activeView, 'details');
+    assert.strictEqual(harness.hooks.state.selected, series);
+    assert.equal(harness.getElement('#detail-title').textContent, 'Serie A');
+    assert.equal(writes.length, 0, 'series episode navigation does not add a progress PUT');
+  });
+});
+
 test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', async () => {
   const responses = new Map([
     ['/peergos-api/v0/folder/grant-1/', { files: [], subFolders: ['Films'] }],
@@ -2727,7 +2917,7 @@ function loadCatalogSaveHarness(options = {}) {
   ] : [];
   const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
     ...renderHomeInstrumentation,
-    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch, openPlayer, setView, persistProgress };',
+    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress };',
     bootstrap,
   ].join('\n'));
   const context = {
