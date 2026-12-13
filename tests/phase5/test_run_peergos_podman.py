@@ -818,6 +818,37 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         self.assertNotIn(self.access_sentinel, stdout.getvalue() + stderr.getvalue())
         self.assertNotIn(self.secret_sentinel, stdout.getvalue() + stderr.getvalue())
 
+    def test_parent_cgroup_headroom_below_startup_minimum_refuses_before_image_probe(self):
+        runner = load_runner()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append(list(args))
+            if args[:3] == ["podman", "info", "--format"]:
+                return self.completed(stdout="true v2\n")
+            if args[:3] == ["podman", "container", "exists"]:
+                return self.completed(returncode=1)
+            self.fail(f"no image probe or service should be started: {args!r}")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock_adaptive_host_metrics(runner) as (_budget, controller),
+            mock.patch.object(controller, "effective_resource_envelope", return_value=(2 * 1024**3, 2.0)),
+            mock.patch.object(runner, "_assert_ports_free"),
+            mock.patch.object(runner, "check_resource_gate") as resource_gate,
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = runner.main(["--env-file", str(self.env_file)], command_runner=fake_command)
+
+        self.assertEqual(2, result)
+        self.assertIn("Effective host/cgroup memory is below the calculated minimum", stderr.getvalue())
+        self.assertFalse(any(call[:3] == ["podman", "run", "--rm"] for call in calls))
+        self.assertFalse(any(call[:3] == ["podman", "run", "--detach"] for call in calls))
+        self.assertFalse((self.data_dir / "config").exists())
+        resource_gate.assert_not_called()
+
     def test_preview_port_collision_refuses_runtime_before_config_or_server(self):
         runner = load_runner()
         calls = []
@@ -1008,7 +1039,7 @@ class PeergosAdaptiveResourceBudgetTests(unittest.TestCase):
             minimum_runtime_cpu_cpus=0.01,
         )
 
-        expected_high = (4 * self.GIB * 30 // 100 // self.MIB) * self.MIB
+        expected_high = 4 * self.GIB * 30 // 100
         self.assertEqual(expected_high, targets.memory_high_bytes)
         self.assertGreater(targets.memory_high_bytes, 512 * self.MIB)
         self.assertAlmostEqual(0.6, targets.cpu_limit_cpus)
@@ -1052,6 +1083,60 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             f"{self.HARD_MEMORY}\n{memory_current}\n{memory_high}\n{swap_max}\n"
             f"{int(cpu_quota * 100000)} 100000\n"
         )
+
+    def write_parent_cgroup_fixture(self, root: Path):
+        proc_root = root / "proc"
+        cgroup_root = root / "sys" / "fs" / "cgroup"
+        self_cgroup = proc_root / "self" / "cgroup"
+        self_cgroup.parent.mkdir(parents=True, exist_ok=True)
+        self_cgroup.write_text("0::/user.slice/test.slice\n", encoding="ascii")
+        leaf = cgroup_root / "user.slice" / "test.slice"
+        parent = cgroup_root / "user.slice"
+        leaf.mkdir(parents=True, exist_ok=True)
+        parent.mkdir(parents=True, exist_ok=True)
+        (leaf / "memory.max").write_text(f"{4 * self.GIB}\n", encoding="ascii")
+        (leaf / "memory.current").write_text(f"{2 * self.GIB}\n", encoding="ascii")
+        (leaf / "cpu.max").write_text("200000 100000\n", encoding="ascii")
+        (parent / "memory.max").write_text(f"{3 * self.GIB}\n", encoding="ascii")
+        (parent / "memory.current").write_text(f"{1 * self.GIB}\n", encoding="ascii")
+        (parent / "cpu.max").write_text("150000 100000\n", encoding="ascii")
+        return proc_root, cgroup_root
+
+    def test_parent_cgroup_envelope_caps_host_memory_and_affinity_by_nearest_constraints(self):
+        controller = load_resource_controller()
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root, cgroup_root = self.write_parent_cgroup_fixture(Path(temporary))
+
+            parent_memory, parent_cpu = controller.read_parent_cgroup_envelope(proc_root, cgroup_root)
+            available, cpus = controller.effective_resource_envelope(
+                8 * self.GIB,
+                frozenset({0, 1, 2, 3}),
+                proc_root=proc_root,
+                cgroup_root=cgroup_root,
+            )
+
+        self.assertEqual(2 * self.GIB, parent_memory)
+        self.assertEqual(1.5, parent_cpu)
+        self.assertEqual(2 * self.GIB, available, "effective memory is min(host MemAvailable, parent headroom)")
+        self.assertEqual(1.5, cpus, "effective CPU is min(affinity count, parent cpu.max quota)")
+
+    def test_unreadable_parent_cgroup_falls_back_to_host_memavailable_and_affinity(self):
+        controller = load_resource_controller()
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root = Path(temporary) / "proc"
+            cgroup_root = Path(temporary) / "sys" / "fs" / "cgroup"
+            parent_memory, parent_cpu = controller.read_parent_cgroup_envelope(proc_root, cgroup_root)
+            available, cpus = controller.effective_resource_envelope(
+                2 * self.GIB,
+                frozenset({2, 4}),
+                proc_root=proc_root,
+                cgroup_root=cgroup_root,
+            )
+
+        self.assertIsNone(parent_memory)
+        self.assertIsNone(parent_cpu)
+        self.assertEqual(2 * self.GIB, available)
+        self.assertEqual(2.0, cpus)
 
     def test_controller_cgroup_read_requires_zero_swap_and_exact_hard_limits(self):
         controller = load_resource_controller()
@@ -1123,7 +1208,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
 
         update_args = calls[0][0]
         self.assertEqual("--memory-reservation", update_args[2])
-        self.assertEqual(str(targets.memory_high_bytes), update_args[3])
+        self.assertEqual(f"{targets.memory_high_bytes}b", update_args[3])
         self.assertEqual("--cpus", update_args[4])
         self.assertEqual(self.CONTAINER_ID, update_args[-1])
         self.assertEqual(targets.memory_high_bytes, sample.memory_high_bytes)
@@ -1400,7 +1485,7 @@ class PeergosResourceGateTests(HermeticRunnerTestCase):
             self.run_gate(runner, [(0, 256), (0, 0), (0, 0), (0, 0), (0, 0)])
         self.assertEqual([2.0], self.sleep_durations)
 
-    def test_memavailable_below_two_gib_is_rejected_at_each_sample(self):
+    def test_memavailable_below_calculated_minimum_is_rejected_at_each_sample(self):
         runner = load_runner()
         below_threshold = self.MIN_MEM_AVAILABLE_KIB - 1
         for failing_sample in (0, 2, 4):
@@ -1408,12 +1493,12 @@ class PeergosResourceGateTests(HermeticRunnerTestCase):
                 self.sleep_durations.clear()
                 available = [self.MEM_AVAILABLE_KIB] * 5
                 available[failing_sample] = below_threshold
-                with self.assertRaisesRegex(runner.RunnerError, "below 2 GiB"):
+                with self.assertRaisesRegex(runner.RunnerError, "below the calculated minimum"):
                     self.run_gate(runner, [(0, 0)] * 5, available_kib=available)
                 self.assertEqual((failing_sample + 1) * 2.0, sum(self.sleep_durations))
 
         self.sleep_durations.clear()
-        with self.assertRaisesRegex(runner.RunnerError, "below 2 GiB"):
+        with self.assertRaisesRegex(runner.RunnerError, "below the calculated minimum"):
             self.run_gate(runner, [(0, 0)] * 5, initial_available_kib=below_threshold)
         self.assertEqual([], self.sleep_durations, "low baseline memory must fail before waiting")
 
