@@ -39,6 +39,20 @@ HOST_RE = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\d{1,
 IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$")
 SS_SCOPE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 MIN_AVAILABLE_MEMORY_BYTES = 2 * 1024**3
+TRANSPORT_PROFILES = {"auto", "dual-stack", "ipv4-tcp"}
+# These are exactly the IPv4/TCP entries in the pinned Peergos IpfsWrapper.java
+# DEFAULT_BOOTSTRAP_LIST (9de7934d65a9cd6460468ce1cafae87808128667). Keep
+# IPv6, UDP, dnsaddr and all non-source-derived peers out of ipv4-tcp mode.
+IPV4_TCP_BOOTSTRAP_NODES = (
+    "/ip4/172.104.157.121/tcp/4001/p2p/QmVdFZgHnEgcedCS2G2ZNiEN59LuVrnRm7z3yXtEBv2XiF",
+    "/ip4/172.104.157.121/tcp/4002/p2p/12D3KooWECxU4RW4PbhczgwP6dduYBTjT5Bfg2HByR3kiSDEdnUa",
+    "/ip4/172.104.143.23/tcp/4001/p2p/12D3KooWFv6ZcoUKyaDBB7nR5SQg6HpmEbDXad48WyFSyEk7xrSR",
+    "/ip4/104.131.131.82/tcp/4001/p2p/QmaCpDMGvV2BGHeYERUEnRQAwe3N8SzbUtfsmvsqQLuvuJ",
+    "/ip4/104.236.179.241/tcp/4001/p2p/QmSoLPppuBtQSGwKDZT2M73ULpjvfd3aZ6ha4oFGL1KrGM",
+    "/ip4/128.199.219.111/tcp/4001/p2p/QmSoLSafTMBsPKadTEgaXctDQVcqN88CNLHXMkTNwMKPnu",
+    "/ip4/104.236.76.40/tcp/4001/p2p/QmSoLV4Bbm51jM9C4gDYZQ9Cy3U6aXMJDAbzgu2fzaDs64",
+    "/ip4/178.62.158.247/tcp/4001/p2p/QmSoLer265NRgSp2LA3dPaeykiS1J6DifTC88f5uVQKNAd",
+)
 
 
 class RunnerError(ValueError):
@@ -129,6 +143,71 @@ def _bool(values: Mapping[str, str], key: str, default: str) -> str:
     return result
 
 
+def _has_default_ipv4_route(proc_root: Path) -> bool:
+    """Inspect only active default routes in Linux's standard proc route table."""
+    path = proc_root / "net" / "route"
+    try:
+        lines = path.read_text(encoding="ascii").splitlines()
+    except OSError:
+        raise RunnerError("Could not read the host IPv4 default-route table safely.") from None
+    if not lines:
+        raise RunnerError("The host IPv4 default-route table is empty; refusing this transport profile.")
+    for line in lines[1:]:
+        fields = line.split()
+        if len(fields) < 8:
+            raise RunnerError("The host IPv4 default-route table is malformed.")
+        try:
+            destination = int(fields[1], 16)
+            flags = int(fields[3], 16)
+            mask = int(fields[7], 16)
+        except ValueError:
+            raise RunnerError("The host IPv4 default-route table is malformed.") from None
+        if destination == 0 and mask == 0 and flags & 0x1:
+            return True
+    return False
+
+
+def _has_default_ipv6_route(proc_root: Path) -> bool:
+    """Inspect active IPv6 default routes; a missing IPv6 table means none."""
+    path = proc_root / "net" / "ipv6_route"
+    try:
+        lines = path.read_text(encoding="ascii").splitlines()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise RunnerError("Could not read the host IPv6 default-route table safely.") from None
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 10 or not re.fullmatch(r"[0-9a-fA-F]{32}", fields[0]):
+            raise RunnerError("The host IPv6 default-route table is malformed.")
+        try:
+            prefix = int(fields[1], 16)
+            flags = int(fields[8], 16)
+        except ValueError:
+            raise RunnerError("The host IPv6 default-route table is malformed.") from None
+        if fields[0] == "0" * 32 and prefix == 0 and flags & 0x1:
+            return True
+    return False
+
+
+def resolve_transport_profile(
+    values: Mapping[str, str],
+    proc_root: Path = Path("/proc"),
+) -> str:
+    """Resolve auto from host default routes; this is not a reachability test."""
+    requested = _required(values, "PEERGOS_TRANSPORT_PROFILE", "auto")
+    if requested not in TRANSPORT_PROFILES:
+        raise RunnerError("PEERGOS_TRANSPORT_PROFILE must be auto, dual-stack or ipv4-tcp.")
+    if requested == "dual-stack":
+        return requested
+    has_ipv4 = _has_default_ipv4_route(proc_root)
+    if not has_ipv4:
+        raise RunnerError("No active default IPv4 route is available; Peergos transport startup is refused.")
+    if requested == "ipv4-tcp":
+        return requested
+    return "dual-stack" if _has_default_ipv6_route(proc_root) else "ipv4-tcp"
+
+
 def _safe_java_options(value: str) -> str:
     try:
         options = shlex.split(value, posix=True)
@@ -154,9 +233,12 @@ def _configured_hosts_may_overlap(left: str, right: str) -> bool:
     return left_ip == right_ip
 
 
-def _configured_port_bindings(values: Mapping[str, str]) -> tuple[tuple[str, int, str], ...]:
+def _configured_port_bindings(
+    values: Mapping[str, str],
+    transport_profile: str,
+) -> tuple[tuple[str, int, str], ...]:
     """Return the host-side listeners created by the Peergos container."""
-    return (
+    bindings = [
         (
             _required(values, "PEERGOS_WEB_PUBLISHED_HOST", "10.8.0.4"),
             _port(values, "PEERGOS_WEB_PUBLISHED_PORT", "8888"),
@@ -172,12 +254,16 @@ def _configured_port_bindings(values: Mapping[str, str]) -> tuple[tuple[str, int
             _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"),
             "tcp",
         ),
-        (
+    ]
+    if transport_profile == "dual-stack":
+        bindings.append((
             _required(values, "PUBLIC_BIND_HOST", "0.0.0.0"),
             _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001"),
             "udp",
-        ),
-    )
+        ))
+    elif transport_profile != "ipv4-tcp":
+        raise RunnerError("An unresolved Peergos transport profile reached port validation.")
+    return tuple(bindings)
 
 
 def _assert_configured_bindings_do_not_overlap(
@@ -258,8 +344,18 @@ def _java_options_for_budget(configured: str, budget) -> str:
     return f"-Xms{xms_mib}m -Xmx{heap_mib}m -XX:ActiveProcessorCount={active_processors}"
 
 
-def build_run_command(values: Mapping[str, str], config_path: Path, budget=None) -> list[str]:
+def build_run_command(
+    values: Mapping[str, str],
+    config_path: Path,
+    budget=None,
+    transport_profile: str | None = None,
+    proc_root: Path = Path("/proc"),
+) -> list[str]:
     """Construct an argv allowlist. S3 settings are intentionally not read here."""
+    if transport_profile is None:
+        transport_profile = resolve_transport_profile(values, proc_root)
+    if transport_profile not in {"dual-stack", "ipv4-tcp"}:
+        raise RunnerError("An unresolved Peergos transport profile reached command construction.")
     image = _required(values, "PEERGOS_IMAGE")
     container_name = _container_name(values)
     if not IMAGE_RE.fullmatch(image) or not ("@sha256:" in image or ":" in image.rsplit("/", 1)[-1]):
@@ -314,13 +410,16 @@ def build_run_command(values: Mapping[str, str], config_path: Path, budget=None)
     if not HOST_RE.fullmatch(p2p_host):
         raise RunnerError("PUBLIC_BIND_HOST must be an IP address or hostname.")
     p2p_port = _port(values, "PEERGOS_P2P_PUBLISHED_PORT", "4001")
-    _assert_configured_bindings_do_not_overlap(_configured_port_bindings(values))
+    _assert_configured_bindings_do_not_overlap(_configured_port_bindings(values, transport_profile))
     max_users = _required(values, "PEERGOS_MAX_USERS", "5")
     quota = _required(values, "PEERGOS_DEFAULT_QUOTA", "2199023255552")
     if not max_users.isdecimal() or int(max_users) < 1 or not quota.isdecimal() or int(quota) < 1:
         raise RunnerError("Peergos account defaults must be positive integers.")
 
-    return [
+    p2p_publications = ["--publish", f"{p2p_host}:{p2p_port}:4001/tcp"]
+    if transport_profile == "dual-stack":
+        p2p_publications.extend(["--publish", f"{p2p_host}:{p2p_port}:4001/udp"])
+    argv = [
         "podman", "run", "--detach", "--pull=never", "--name", container_name,
         "--memory", memory_arg,
         "--cpus", cpu,
@@ -332,8 +431,7 @@ def build_run_command(values: Mapping[str, str], config_path: Path, budget=None)
         "--volume", f"{data_path}:/opt/peergos/data:rw,Z",
         "--publish", f"{web_host}:{web_port}:8000/tcp",
         "--publish", f"{api_host}:{api_port}:8000/tcp",
-        "--publish", f"{p2p_host}:{p2p_port}:4001/tcp",
-        "--publish", f"{p2p_host}:{p2p_port}:4001/udp",
+        *p2p_publications,
         image,
         "daemon", "-listen-host", "0.0.0.0", "-port", "8000",
         "-public-domain", domain, "-public-server", "true", "-use-s3", "true",
@@ -341,6 +439,14 @@ def build_run_command(values: Mapping[str, str], config_path: Path, budget=None)
         "-direct-s3-writes", _bool(values, "PEERGOS_DIRECT_S3_WRITES", "true"),
         "-max-users", max_users, "-default-quota", quota,
     ]
+    if transport_profile == "ipv4-tcp":
+        # IpfsWrapper.java at the pinned Peergos commit reads these exact args:
+        # `ipfs-swarm-addrs` and IPFS_BOOTSTRAP_NODES=`ipfs-config-bootstrap-node-list`.
+        argv.extend([
+            "-ipfs-swarm-addrs", "/ip4/0.0.0.0/tcp/4001",
+            "-ipfs-config-bootstrap-node-list", ",".join(IPV4_TCP_BOOTSTRAP_NODES),
+        ])
+    return argv
 
 
 def verify_cgroup_limits(
@@ -741,9 +847,10 @@ def _listener_matches_host(listener_address: str, host: str, host_addresses: set
 
 def _assert_ports_free(
     values: Mapping[str, str],
+    transport_profile: str,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> None:
-    bindings = _configured_port_bindings(values)
+    bindings = _configured_port_bindings(values, transport_profile)
     _assert_configured_bindings_do_not_overlap(bindings)
     listeners = {protocol: _read_ss_listeners(command_runner, protocol) for protocol in {entry[2] for entry in bindings}}
     resolved: dict[str, set[str]] = {}
@@ -908,12 +1015,13 @@ def main(
         args = _parse_args(argv)
         builder = _load_builder()
         values = builder.parse_env(args.env_file)
+        transport_profile = resolve_transport_profile(values, proc_root)
         container_name = _container_name(values)
         config_path = config_path_for(values)
         if args.dry_run:
             validate_existing_config(values, config_path, builder)
             _check_host(command_runner)
-            command = build_run_command(values, config_path)
+            command = build_run_command(values, config_path, transport_profile=transport_profile)
             print(shlex.join(command))
             return 0
         # Validate all configured hard bounds and adaptive defaults without
@@ -932,7 +1040,7 @@ def main(
 
         _check_host(command_runner)
         _assert_container_name_free(command_runner, container_name)
-        _assert_ports_free(values)
+        _assert_ports_free(values, transport_profile, command_runner)
         budget_module = _load_local_module("peergos_resource_budget")
         controller = _load_local_module("peergos_resource_controller")
         translate = budget_module.ResourceBudgetError
@@ -1014,7 +1122,9 @@ def main(
             process_env=_safe_process_environment(),
         )
         config_path = ensure_config(values, builder, args.env_file)
-        command = build_run_command(values, config_path, budget=budget)
+        command = build_run_command(
+            values, config_path, budget=budget, transport_profile=transport_profile,
+        )
 
         started = command_runner(
             command, capture_output=True, text=True, check=False, timeout=60,
