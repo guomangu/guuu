@@ -1203,6 +1203,117 @@ test('Media Center renders home once per scan/progress state transition', async 
   });
 });
 
+test('Resume row updates on Home return but stays untouched during hidden player checkpoints', async () => {
+  const harness = loadCatalogSaveHarness({
+    includeHomeNavigation: true,
+    playerControls: true,
+    captureIntervals: true,
+  });
+  const itemA = {
+    id: 'resume-a',
+    type: 'movie',
+    title: 'Film A',
+    grantId: 'synthetic-grant',
+    mediaPath: 'Films/film-a.mkv',
+    relativePath: 'Films/film-a.mkv',
+    addedAt: 2,
+  };
+  const itemB = {
+    id: 'resume-b',
+    type: 'movie',
+    title: 'Film B',
+    grantId: 'synthetic-grant',
+    mediaPath: 'Films/film-b.mkv',
+    relativePath: 'Films/film-b.mkv',
+    addedAt: 1,
+  };
+  harness.hooks.state.items = [itemA, itemB];
+  harness.hooks.state.progressReady = true;
+  harness.hooks.state.progress = {
+    items: {
+      [itemB.mediaPath]: { positionSeconds: 20, durationSeconds: 120, updatedAt: 200, completed: false },
+    },
+  };
+  const writes = [];
+  harness.hooks.state.client = {
+    fileUrl(grantId, path) { return `https://guuu.test/peergos-api/v0/folder/${grantId}/${path}`; },
+    async writeData(name, snapshot) {
+      writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+      return 200;
+    },
+  };
+  let fakeNow = 1000;
+  harness.context.Date = class extends Date {
+    static now() { fakeNow += 1000; return fakeNow; }
+  };
+  harness.hooks.bindEvents();
+  harness.hooks.renderHome();
+
+  const continueRow = harness.getElement('#continue-row');
+  const rowTitles = () => continueRow.children.map(paginationCardTitle);
+  assert.deepEqual(rowTitles(), ['Film B'], 'the initial Home row contains only the existing resumable title');
+  const countReplaceChildren = (element) => {
+    let count = 0;
+    const original = element.replaceChildren.bind(element);
+    element.replaceChildren = (...children) => {
+      count += 1;
+      return original(...children);
+    };
+    return () => count;
+  };
+  const continueRenders = countReplaceChildren(continueRow);
+  const recentRenders = countReplaceChildren(harness.getElement('#recent-row'));
+  const seriesRenders = countReplaceChildren(harness.getElement('#series-row'));
+  const musicRenders = countReplaceChildren(harness.getElement('#music-row'));
+  const player = harness.getElement('#video-player');
+
+  harness.hooks.openPlayer(itemA);
+  assert.equal(harness.hooks.state.activeView, 'player');
+  assert.equal(harness.intervalCallbacks.length, 1, 'player starts one periodic checkpoint timer');
+  assert.equal(harness.intervalCallbacks[0].delay, 15000);
+  player.currentTime = 30;
+  await player.onpause();
+  assert.equal(writes.length, 1, 'pause sends exactly its progress checkpoint');
+  assert.equal(writes[0].name, 'watch-progress.json');
+  assert.equal(harness.hooks.state.progress.items[itemA.mediaPath].positionSeconds, 30);
+  assert.deepEqual(rowTitles(), ['Film B'], 'a pause in the player leaves the hidden Home row unchanged');
+  assert.equal(continueRenders(), 0, 'progress persistence does not render a hidden Resume row');
+
+  player.currentTime = 45;
+  await harness.intervalCallbacks[0].callback();
+  assert.equal(writes.length, 2, 'the periodic checkpoint sends one progress PUT and no extra render-triggered PUT');
+  assert.equal(writes[1].name, 'watch-progress.json');
+  assert.equal(writes[1].snapshot.items[itemA.mediaPath].positionSeconds, 45);
+  assert.deepEqual(rowTitles(), ['Film B']);
+  assert.equal(continueRenders(), 0, '15-second persistence leaves the hidden row untouched');
+
+  await harness.homeNavButton.dispatch('click');
+  assert.equal(harness.hooks.state.activeView, 'home');
+  assert.equal(continueRenders(), 1, 'returning Home refreshes the dirty Resume row exactly once');
+  assert.deepEqual(rowTitles(), ['Film A', 'Film B'], 'the updated checkpoint moves Film A to the most recent position');
+  assert.equal(recentRenders(), 0, 'navigation refreshes only the Resume row, not every Home row');
+  assert.equal(seriesRenders(), 0);
+  assert.equal(musicRenders(), 0);
+  assert.equal(writes.length, 2, 'rendering the Resume row does not send an extra progress PUT');
+
+  harness.hooks.openPlayer(itemA);
+  player.currentTime = player.duration;
+  player.ended = true;
+  await player.onended();
+  assert.equal(writes.length, 3, 'completion sends one progress PUT');
+  assert.equal(writes[2].snapshot.items[itemA.mediaPath].completed, true);
+  assert.deepEqual(rowTitles(), ['Film A', 'Film B'], 'the hidden row remains unchanged until Home is shown');
+  assert.equal(continueRenders(), 1);
+
+  await harness.homeNavButton.dispatch('click');
+  assert.equal(continueRenders(), 2, 'the completion refreshes the Resume row once on Home return');
+  assert.deepEqual(rowTitles(), ['Film B'], 'completed playback is removed from Resume');
+  assert.equal(recentRenders(), 0);
+  assert.equal(seriesRenders(), 0);
+  assert.equal(musicRenders(), 0);
+  assert.equal(writes.length, 3, 'the targeted completion refresh sends no extra PUT');
+});
+
 test('scanner bounds untrusted sidecar numbers and accepts only JSON numbers', async () => {
   const responses = new Map([
     ['/peergos-api/v0/folder/grant-1/', { files: [], subFolders: ['Films'] }],
@@ -2515,6 +2626,15 @@ function loadCatalogSaveHarness(options = {}) {
       const element = catalogSaveTestElement(selector.startsWith('#') ? 'div' : 'div');
       if (selector === '#catalog-save-warning') element.hidden = true;
       if (selector === '#retry-catalog-save') element.textContent = 'Réessayer la sauvegarde';
+      if (options.playerControls && (selector === '#video-player' || selector === '#audio-player')) {
+        element.currentTime = 0;
+        element.duration = 120;
+        element.ended = false;
+        element.paused = true;
+        element.pause = () => { element.paused = true; };
+        element.load = () => {};
+        element.play = () => { element.paused = false; return Promise.resolve(); };
+      }
       elements.set(selector, element);
     }
     return elements.get(selector);
@@ -2522,6 +2642,12 @@ function loadCatalogSaveHarness(options = {}) {
   const resumeButton = catalogSaveTestElement('button');
   resumeButton.dataset.view = 'resume';
   elements.set('button[data-view="resume"]', resumeButton);
+  const homeNavButton = options.includeHomeNavigation ? catalogSaveTestElement('button') : null;
+  if (homeNavButton) {
+    homeNavButton.dataset.view = 'home';
+    homeNavButton.classList.add('nav-link');
+    elements.set('button.nav-link[data-view="home"]', homeNavButton);
+  }
   const sortButtons = options.includeSortControls
     ? ['recent', 'title'].map((sort) => {
       const button = catalogSaveTestElement('button');
@@ -2533,7 +2659,8 @@ function loadCatalogSaveHarness(options = {}) {
     documentElement: { lang: '', dataset: {}, style: {} },
     querySelector: getElement,
     querySelectorAll(selector) {
-      if (selector === '[data-view]') return [resumeButton];
+      if (selector === '[data-view]') return [resumeButton, ...(homeNavButton ? [homeNavButton] : [])];
+      if (selector === '.nav-link') return homeNavButton ? [homeNavButton] : [];
       if (selector === '.filter-pill') return sortButtons;
       return [];
     },
@@ -2546,10 +2673,20 @@ function loadCatalogSaveHarness(options = {}) {
     addEventListener() {},
     clearInterval() {},
     clearTimeout() {},
-    setInterval() { return 1; },
+    setInterval(callback, delay) {
+      if (options.captureIntervals) {
+        intervalCallbacks.push({ callback, delay });
+        return intervalCallbacks.length;
+      }
+      return 1;
+    },
     setTimeout() { return 1; },
     scrollTo() {},
   };
+  if (options.playerControls) {
+    window.MediaCenterPlayback = { resolveTrustedFileUrl(value) { return value; } };
+  }
+  const intervalCallbacks = [];
   const bootstrap = "  document.addEventListener('DOMContentLoaded', initialize, { once: true });\n})();";
   const source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
   assert.ok(source.includes(bootstrap), 'application bootstrap marker supports private catalogue-save instrumentation');
@@ -2578,7 +2715,7 @@ function loadCatalogSaveHarness(options = {}) {
   ] : [];
   const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
     ...renderHomeInstrumentation,
-    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch };',
+    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch, openPlayer, setView, persistProgress };',
     bootstrap,
   ].join('\n'));
   const context = {
@@ -2632,6 +2769,8 @@ function loadCatalogSaveHarness(options = {}) {
     getElement,
     context,
     sortButtons,
+    homeNavButton,
+    intervalCallbacks,
     getArrayOperationCounts() {
       const counts = window.__phase3ArrayOperationCounts;
       return counts ? { filter: counts.filter, sort: counts.sort } : { filter: 0, sort: 0 };
