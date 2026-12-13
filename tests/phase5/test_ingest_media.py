@@ -562,7 +562,16 @@ class StagingTests(unittest.TestCase):
                 record = {**base, "trackNumber": track_number, "discNumber": disc_number}
                 self.assertEqual(record, ingest_media._validated_metadata(record))
 
-        invalid_values = (True, 0, -1, 1.0, 1.5, "1", [], {}, None, 10000, 1000)
+        for field in ("trackNumber", "discNumber"):
+            with self.subTest(field=field, value="1.0"):
+                record = {**base, field: 1.0}
+                normalized = ingest_media._validated_metadata(record)
+                self.assertEqual(1, normalized[field])
+                self.assertIs(type(normalized[field]), int)
+                self.assertEqual(1.0, record[field])
+                self.assertIs(type(record[field]), float, "normalization must not mutate the caller's mapping")
+
+        invalid_values = (True, 0, -1, 1.5, "1", [], {}, None, 10000, 1000)
         for field in ("trackNumber", "discNumber"):
             for value in invalid_values:
                 if value == 1000 and field == "trackNumber":
