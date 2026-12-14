@@ -2067,6 +2067,49 @@ Phase 4). BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : l’unique onglet de revue
 supplémentaire. Voir [`QA_CYCLE81.md`](QA_CYCLE81.md) pour les commandes et les
 limites.
 
+## Cycle 83 — budget mémoire des notes Wiki
+
+### Audit et comparaison
+
+Le Wiki lisait les notes avec `Response.text()` sans borne. La limite de
+100 000 caractères de l'aperçu ne limitait ni la lecture du fichier ni les
+chaînes envoyées par PUT/POST. Une réponse volumineuse pouvait donc être
+entièrement allouée avant que l'aperçu borné ne s'exécute.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [MDN — `Response.text()`](https://developer.mozilla.org/en-US/docs/Web/API/Response/text) | Lit le corps de la réponse jusqu'à sa fin et résout en chaîne. | Lire progressivement plutôt que tamponner une note de taille inconnue. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [Readable Streams](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API/Using_readable_streams), [`ReadableStream.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Le corps Fetch est un flux lisible qui peut être consommé et annulé. | Compter les octets reçus et interrompre au dépassement; Content-Length sert seulement de précontrôle. |
+| [MDN — `TextDecoder.decode()`](https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder/decode) | `stream: true` conserve les séquences UTF-8 incomplètes entre chunks. | Décoder les notes sans casser les caractères multi-octets aux frontières des chunks. |
+| [MDN — `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) | Valeur approximative, disponibilité limitée et quantifiée pour préserver la vie privée. | Utiliser l'indice seulement pour sélectionner un profil advisory; `unknown` utilise la limite basse. Ce signal n'est pas une mesure de RAM libre. |
+
+### Priorisation et contrat retenu
+
+| Amélioration | I | A | E | S = I×A/E | Décision |
+|---|---:|---:|---:|---:|---|
+| Borner le chargement et l'envoi des notes Wiki afin d'éviter les allocations texte sans limite sur les appareils à mémoire réduite | 8 | 10 | 4 | 20 | Retenue |
+
+Plafonds sélectionnés : `unknown`/≤2 Gio **1 Mio**, >2–4 Gio **2 Mio**,
+>4–8 Gio **4 Mio**, >8 Gio **8 Mio** (hard cap absolu). Ce sont des budgets
+d'application, pas des estimations de mémoire disponible. L'interface affiche
+le profil et le seuil utilisé. La lecture vérifie le Content-Length s'il est
+numérique et sûr, puis comptabilise impérativement le flux réel et l'annule
+au dépassement. Un body non streamable est refusé sans remplacer la note
+ouverte. Les deux opérations de sauvegarde font un comptage UTF-8 incrémental
+par blocs de 16 Kio avant la requête; aucune donnée n'est tronquée ou envoyée
+au-dessus du budget.
+
+Tests Wiki **19/19**. Phase 4 **195/195 sur 12 fichiers**; `tools/run_validation.py`
+**6/6 suites PASS** (P3 135, calendrier 23, Phase 4 195, Preview 61, Phase 5
+sûre 27, audit permissions 8; comptes distincts et les tests Wiki sont inclus
+dans Phase 4). `node --check` et `git diff --check` PASS.
+
+BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : le seul essai précédent sur
+`https://guuu.fr/` a renvoyé HTTP 521 au Cycle 81; aucune nouvelle requête n'a
+été envoyée. Aucun runtime Peergos ou test de route réelle n'a confirmé la
+disponibilité du stream du Service Worker. Aucun code externe n'a été repris.
+Rapport détaillé : [`QA_CYCLE83.md`](QA_CYCLE83.md).
+
 ## Cycle 82 — pagination de la bibliothèque Wiki
 
 ### Audit et comparaison
