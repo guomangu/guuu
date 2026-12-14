@@ -35,6 +35,16 @@ class CgroupSample:
     memory_high_bytes: int
     memory_swap_max_bytes: int
     cpu_limit_cpus: float
+    scope_memory_high_bytes: int | None = None
+
+
+@dataclass(frozen=True)
+class ContainerCgroupPaths:
+    """Validated host paths for a container's systemd scope and process leaf."""
+
+    leaf: Path
+    scope: Path
+    scope_unit: str
 
 
 def _process_environment() -> dict[str, str]:
@@ -258,13 +268,13 @@ def _parse_cgroup_sample(stdout: str) -> CgroupSample:
     return CgroupSample(memory_max, memory_current, memory_high, swap_max, cpu_limit)
 
 
-def _container_cgroup_directory(
+def _container_cgroup_paths(
     container_id: str,
     command_runner: Callable[..., subprocess.CompletedProcess[str]],
     *,
     proc_root: Path = Path("/proc"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
-) -> Path:
+) -> ContainerCgroupPaths:
     """Resolve the running container process to its delegated cgroup-v2 leaf.
 
     Podman has no runtime ``--cgroup-conf`` update operation, and its
@@ -340,23 +350,88 @@ def _container_cgroup_directory(
         process_group.relative_to(scope_group)
     except (OSError, ValueError):
         raise ResourceBudgetError("The Peergos cgroup is not contained by its Podman systemd scope.") from None
-    return process_group
+    return ContainerCgroupPaths(process_group, scope_group, scope_unit)
 
 
-def _read_cgroup_sample_from_directory(cgroup_group: Path) -> CgroupSample:
-    """Read the actual cgroup-v2 controls from the resolved process leaf."""
+def _container_cgroup_directory(
+    container_id: str,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]],
+    *,
+    proc_root: Path = Path("/proc"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> Path:
+    """Return the validated process leaf for existing internal callers."""
+    return _container_cgroup_paths(
+        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+    ).leaf
+
+
+def _read_cgroup_hard_controls(cgroup_group: Path) -> tuple[str, str, str]:
+    """Read immutable hard-control files without assuming finite ancestors."""
+    try:
+        memory_max_text = (cgroup_group / "memory.max").read_text(encoding="ascii").strip()
+        swap_max_text = (cgroup_group / "memory.swap.max").read_text(encoding="ascii").strip()
+        cpu_text = (cgroup_group / "cpu.max").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        raise ResourceBudgetError("Peergos cgroup-v2 hard controls are unavailable; adaptive control failed closed.") from None
+    cpu_fields = cpu_text.split()
+    if (
+        (memory_max_text != "max" and not memory_max_text.isdecimal())
+        or (swap_max_text != "max" and not swap_max_text.isdecimal())
+        or len(cpu_fields) != 2
+        or (cpu_fields[0] != "max" and not cpu_fields[0].isdecimal())
+        or not cpu_fields[1].isdecimal()
+        or int(cpu_fields[1]) <= 0
+    ):
+        raise ResourceBudgetError("Peergos cgroup-v2 hard controls are malformed; adaptive control failed closed.")
+    return memory_max_text, swap_max_text, cpu_text
+
+
+def _finite_cpu_quota(cpu_text: str) -> float | None:
+    """Return a finite cgroup CPU quota, or ``None`` for an unlimited scope."""
+    fields = cpu_text.split()
+    if len(fields) != 2 or not fields[1].isdecimal() or int(fields[1]) <= 0:
+        raise ResourceBudgetError("Peergos cgroup-v2 CPU quota is malformed; adaptive control failed closed.")
+    if fields[0] == "max":
+        return None
+    if not fields[0].isdecimal():
+        raise ResourceBudgetError("Peergos cgroup-v2 CPU quota is malformed; adaptive control failed closed.")
+    return int(fields[0]) / int(fields[1])
+
+
+def _read_cgroup_sample_from_paths(paths: ContainerCgroupPaths) -> CgroupSample:
+    """Read cgroup-v2 metrics from the process leaf and its systemd scope."""
+    cgroup_group = paths.leaf
     try:
         memory_max_text = (cgroup_group / "memory.max").read_text(encoding="ascii").strip()
         memory_current_text = (cgroup_group / "memory.current").read_text(encoding="ascii").strip()
         memory_high_text = (cgroup_group / "memory.high").read_text(encoding="ascii").strip()
         swap_max_text = (cgroup_group / "memory.swap.max").read_text(encoding="ascii").strip()
         cpu_text = (cgroup_group / "cpu.max").read_text(encoding="ascii").strip()
+        scope_high_text = (paths.scope / "memory.high").read_text(encoding="ascii").strip()
     except (OSError, UnicodeDecodeError):
         raise ResourceBudgetError("Peergos cgroup-v2 metrics are unavailable; adaptive control failed closed.") from None
     if memory_max_text == "max" or memory_high_text == "max" or swap_max_text == "max":
         raise ResourceBudgetError("Peergos cgroup-v2 hard and soft limits must be finite; adaptive control failed closed.")
-    return _parse_cgroup_sample(
+    if scope_high_text == "max":
+        scope_high = None
+    elif scope_high_text.isdecimal():
+        scope_high = int(scope_high_text)
+    else:
+        raise ResourceBudgetError("Peergos scope memory.high is malformed; adaptive control failed closed.")
+    sample = _parse_cgroup_sample(
         "\n".join((memory_max_text, memory_current_text, memory_high_text, swap_max_text, cpu_text))
+    )
+    return CgroupSample(
+        sample.memory_max_bytes, sample.memory_current_bytes, sample.memory_high_bytes,
+        sample.memory_swap_max_bytes, sample.cpu_limit_cpus, scope_high,
+    )
+
+
+def _read_cgroup_sample_from_directory(cgroup_group: Path) -> CgroupSample:
+    """Compatibility helper for callers with a leaf path only."""
+    return _read_cgroup_sample_from_paths(
+        ContainerCgroupPaths(cgroup_group, cgroup_group, ""),
     )
 
 
@@ -399,10 +474,10 @@ def read_cgroup_sample(
     proc_root: Path = Path("/proc"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> CgroupSample:
-    cgroup_group = _container_cgroup_directory(
+    paths = _container_cgroup_paths(
         container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
     )
-    sample = _read_cgroup_sample_from_directory(cgroup_group)
+    sample = _read_cgroup_sample_from_paths(paths)
     if sample.memory_max_bytes != memory_hard_limit_bytes:
         raise ResourceBudgetError("Peergos memory.max changed unexpectedly; adaptive control failed closed.")
     if sample.memory_high_bytes <= 0 or sample.memory_high_bytes > memory_hard_limit_bytes:
@@ -411,6 +486,9 @@ def read_cgroup_sample(
         raise ResourceBudgetError("Peergos memory.swap.max is not zero; adaptive control failed closed.")
     if sample.cpu_limit_cpus > cpu_hard_limit_cpus + 0.001:
         raise ResourceBudgetError("Peergos CPU quota exceeds its hard cap; adaptive control failed closed.")
+    scope_cpu_limit = _finite_cpu_quota(_read_cgroup_hard_controls(paths.scope)[2])
+    if scope_cpu_limit is not None and scope_cpu_limit > cpu_hard_limit_cpus + 0.001:
+        raise ResourceBudgetError("Peergos scope CPU quota exceeds its hard cap; adaptive control failed closed.")
     return sample
 
 
@@ -437,10 +515,10 @@ def apply_runtime_targets(
         raise ResourceBudgetError("No safe positive page-aligned memory.high target is available; controller failed closed.")
     if effective_memory_high_bytes > memory_hard_limit_bytes:
         raise ResourceBudgetError("Page-aligned memory.high exceeds the fixed Peergos hard cap; controller failed closed.")
-    cgroup_group = _container_cgroup_directory(
+    paths = _container_cgroup_paths(
         container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
     )
-    before = _read_cgroup_sample_from_directory(cgroup_group)
+    before = _read_cgroup_sample_from_paths(paths)
     if before.memory_max_bytes != memory_hard_limit_bytes:
         raise ResourceBudgetError("Peergos memory.max changed unexpectedly; adaptive control failed closed.")
     if before.memory_high_bytes <= 0 or before.memory_high_bytes > memory_hard_limit_bytes:
@@ -449,29 +527,73 @@ def apply_runtime_targets(
         raise ResourceBudgetError("Peergos memory.swap.max is not zero; adaptive control failed closed.")
     if before.cpu_limit_cpus > cpu_hard_limit_cpus + 0.001:
         raise ResourceBudgetError("Peergos CPU quota exceeds its hard cap; adaptive control failed closed.")
+    leaf_controls_before = _read_cgroup_hard_controls(paths.leaf)
+    scope_controls_before = _read_cgroup_hard_controls(paths.scope)
+    scope_memory_max = scope_controls_before[0]
+    if scope_memory_max != "max" and effective_memory_high_bytes > int(scope_memory_max):
+        raise ResourceBudgetError("Adaptive memory.high target exceeds the systemd scope memory.max.")
+    scope_cpu_before = _finite_cpu_quota(scope_controls_before[2])
+    if scope_cpu_before is not None and scope_cpu_before > cpu_hard_limit_cpus + 0.001:
+        raise ResourceBudgetError("Peergos scope CPU quota exceeds its hard cap; adaptive control failed closed.")
+    leaf_controls_for_high = leaf_controls_before
+    scope_controls_for_high = scope_controls_before
     if abs(before.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001:
         # Podman re-applies its stored memory reservation during update, even
-        # when only --cpus is requested. Apply the kernel memory.high target
-        # after this command so its stale reservation cannot overwrite it.
+        # when only --cpus is requested. Apply both kernel memory.high values
+        # after this command so the stale leaf/scope settings cannot overwrite them.
         _run([
             "podman", "update", "--cpus", f"{targets.cpu_limit_cpus:.3f}", container_id,
         ], command_runner)
-        after_cpu = _read_cgroup_sample_from_directory(cgroup_group)
+        after_cpu = _read_cgroup_sample_from_paths(paths)
+        leaf_controls_after_cpu = _read_cgroup_hard_controls(paths.leaf)
+        scope_controls_after_cpu = _read_cgroup_hard_controls(paths.scope)
+        scope_cpu_after_cpu = _finite_cpu_quota(scope_controls_after_cpu[2])
         if (
-            after_cpu.memory_max_bytes != before.memory_max_bytes
-            or after_cpu.memory_swap_max_bytes != before.memory_swap_max_bytes
+            leaf_controls_after_cpu[:2] != leaf_controls_before[:2]
+            or scope_controls_after_cpu[:2] != scope_controls_before[:2]
+            or after_cpu.memory_max_bytes != memory_hard_limit_bytes
+            or after_cpu.memory_swap_max_bytes != 0
+            or after_cpu.cpu_limit_cpus > cpu_hard_limit_cpus + 0.001
+            or abs(after_cpu.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001
+            or (scope_cpu_after_cpu is not None and scope_cpu_after_cpu > cpu_hard_limit_cpus + 0.001)
         ):
-            raise ResourceBudgetError("Peergos hard memory or swap controls changed during CPU update.")
-    _write_memory_high(cgroup_group, effective_memory_high_bytes)
-    actual = read_cgroup_sample(
-        container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus, command_runner,
-        proc_root=proc_root, cgroup_root=cgroup_root,
+            raise ResourceBudgetError("Peergos hard controls changed or exceeded their caps during CPU update.")
+        leaf_controls_for_high = leaf_controls_after_cpu
+        scope_controls_for_high = scope_controls_after_cpu
+    _write_memory_high(paths.scope, effective_memory_high_bytes)
+    if paths.leaf != paths.scope:
+        _write_memory_high(paths.leaf, effective_memory_high_bytes)
+    actual_paths = _container_cgroup_paths(
+        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
     )
+    if actual_paths != paths:
+        raise ResourceBudgetError("The controlled Peergos cgroup paths changed during adaptive update.")
+    actual = _read_cgroup_sample_from_paths(actual_paths)
+    leaf_controls_after = _read_cgroup_hard_controls(actual_paths.leaf)
+    scope_controls_after = _read_cgroup_hard_controls(actual_paths.scope)
+    scope_cpu_after = _finite_cpu_quota(scope_controls_after[2])
+    if (
+        leaf_controls_after[:2] != leaf_controls_before[:2]
+        or scope_controls_after[:2] != scope_controls_before[:2]
+        or leaf_controls_after[2] != leaf_controls_for_high[2]
+        or scope_controls_after[2] != scope_controls_for_high[2]
+        or actual.memory_max_bytes != memory_hard_limit_bytes
+        or actual.memory_swap_max_bytes != 0
+        or actual.cpu_limit_cpus > cpu_hard_limit_cpus + 0.001
+        or (scope_cpu_after is not None and scope_cpu_after > cpu_hard_limit_cpus + 0.001)
+    ):
+        raise ResourceBudgetError("Peergos hard controls changed or exceeded their caps during memory.high update.")
     mismatches = []
     if actual.memory_high_bytes != effective_memory_high_bytes:
         mismatches.append(
-            f"memory.high requested={effective_memory_high_bytes} bytes, "
+            f"leaf memory.high requested={effective_memory_high_bytes} bytes, "
             f"observed={actual.memory_high_bytes} bytes"
+        )
+    if actual.scope_memory_high_bytes != effective_memory_high_bytes:
+        observed_scope_high = "max" if actual.scope_memory_high_bytes is None else f"{actual.scope_memory_high_bytes} bytes"
+        mismatches.append(
+            f"scope memory.high requested={effective_memory_high_bytes} bytes, "
+            f"observed={observed_scope_high}"
         )
     if abs(actual.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001:
         mismatches.append(
@@ -519,6 +641,7 @@ def control_iteration(
         raise ResourceBudgetError("MemAvailable produced a zero-byte page-aligned memory.high target; controller failed closed.")
     if (
         sample.memory_high_bytes != effective_memory_high_bytes
+        or sample.scope_memory_high_bytes != effective_memory_high_bytes
         or abs(sample.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001
     ):
         apply_runtime_targets(
@@ -637,9 +760,26 @@ def run_controller(
             container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus,
             command_runner=command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
         )
+        if initial.scope_memory_high_bytes != initial.memory_high_bytes:
+            initial = apply_runtime_targets(
+                container_id,
+                ResourceTargets(
+                    initial.memory_high_bytes,
+                    initial.cpu_limit_cpus,
+                    False,
+                    False,
+                    False,
+                ),
+                memory_hard_limit_bytes,
+                cpu_hard_limit_cpus,
+                command_runner=command_runner,
+                proc_root=proc_root,
+                cgroup_root=cgroup_root,
+            )
         if (
             initial.memory_high_bytes <= 0
             or initial.memory_high_bytes > memory_hard_limit_bytes
+            or initial.scope_memory_high_bytes != initial.memory_high_bytes
             or abs(initial.cpu_limit_cpus - cpu_hard_limit_cpus) > 0.001
         ):
             raise ResourceBudgetError("Initial Peergos cgroup controls exceed the verified startup budget.")
