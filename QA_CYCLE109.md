@@ -114,18 +114,45 @@ pendant cet audit. Les indicateurs de configuration runtime n’ont pas été lu
 dans `.env` et le conteneur actif n’a pas été modifié. La cause exacte du scan
 actuel reste donc à confirmer depuis les flags/logs runtime par l’opérateur.
 
-La configuration Peergos S3 crée aussi un cache CBOR fichier local (limite
-1 Gio dans le mode S3 courant du `Builder`) et un `FileBlockBuffer` sur disque.
-Pour les petits blocs, le chemin d’écriture les place d’abord dans ce buffer,
-les ajoute à la file de flush, envoie le bloc vers S3 puis supprime le fichier
-buffer après succès; une erreur remet l’élément en file. Le cache reste
-évictable. Donc S3 est le blockstore distant visé, mais l’implémentation ne
-garantit pas « aucun octet de fichier écrit localement » : cache et tampon de
-reprise sont sur le volume Peergos. Si cette formulation est une exigence
-littérale, le critère n’est pas satisfait par le source épinglé; aucun
-changement de ce mode de stockage n’a été tenté.
+Le `Builder` S3 crée sans option de désactivation un cache CBOR fichier
+évictable (limite par défaut 1 Gio) et un `FileBlockBuffer` persistant. Le cache
+est une copie dérivée qui peut être évincée et rechargée depuis le blockstore.
+Pour les petits blocs, le chemin d’écriture les place d’abord dans le buffer,
+enregistre aussi une transaction, puis les ajoute à la file de flush; le worker
+envoie le bloc à S3 et supprime le fichier buffer après succès. Si le PUT
+échoue, il remet l’élément en file; au redémarrage, les fichiers du buffer sont
+reparcourus pour reprendre le flush. Le buffer est donc une file de transit
+durable, pas une preuve que l’objet a été validé dans S3. La sémantique exacte
+de l’accusé HTTP applicatif par rapport à la fin de ce flush n’a pas été
+confirmée dans ce jalon.
 
-Sources primaires : [S3BlockStorage.java au commit épinglé](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/storage/S3BlockStorage.java), [Builder.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/Builder.java), [FileBlockBuffer.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/storage/FileBlockBuffer.java), [Main.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/Main.java), [GarbageCollector.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/storage/GarbageCollector.java) et [NettyPinnedHttps.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/util/NettyPinnedHttps.java).
+Dans ce commit, `block-cache-dir` et `s3-block-buffer-dir` règlent les chemins,
+mais le `Builder` instancie les deux stockages; aucune option runtime ne les
+désactive. Le constructeur interne du cache peut aussi lire sa limite depuis
+son `config.json`, mais le chemin S3 standard garde un cache évictable et cela
+ne supprime pas le buffer. Un chemin absolu sous un tmpfs pourrait éviter la
+persistance disque du tampon, mais ne supprime pas l’écriture fichier; cela
+convertit la garantie de reprise en mémoire volatile, donc un redémarrage avant
+flush confirmé peut perdre des blocs non encore dans S3 et laisser les
+enregistrements de transaction associés. Le tmpfs serait en outre compté dans
+la mémoire du conteneur et aggraverait le gate actuel. Aucun de ces réglages
+n’a été appliqué.
+
+Conclusion de stockage : S3 est bien le blockstore distant, mais
+l’implémentation ne garantit pas « aucun octet de fichier écrit localement ».
+Les objets utilisateur ne sont prouvés présents/validés dans S3 qu’après un
+PUT distant réussi; le cache et le buffer ne permettent pas, seuls, de conclure
+qu’un upload est finalisé. Si l’exigence est littérale, le critère n’est pas
+satisfait par le source épinglé.
+
+La revue des endpoints ne peut pas commencer sur un vrai trajet HTTP tant que
+les GET observés localement n’obtiennent aucun octet et expirent. Le seul
+runner relancé ici est la validation hermétique synthétique; elle n’établit
+pas une joignabilité runtime. Une fois qu’un GET local répond avec un statut
+HTTP, un smoke test GET-only peut être fait sans modification Peergos; cela ne
+prouvera ni l’upload ni la lecture d’un objet utilisateur.
+
+Sources primaires : [S3BlockStorage.java au commit épinglé](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/storage/S3BlockStorage.java), [Builder.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/Builder.java), [FileBlockBuffer.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/storage/FileBlockBuffer.java), [FileBlockCache.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/storage/FileBlockCache.java), [Args.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/util/Args.java), [S3CborMirror.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/storage/S3CborMirror.java), [Main.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/Main.java), [GarbageCollector.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/storage/GarbageCollector.java) et [NettyPinnedHttps.java](https://github.com/Peergos/Peergos/blob/9de7934d65a9cd6460468ce1cafae87808128667/src/peergos/server/util/NettyPinnedHttps.java).
 
 Validation relancée sur `main` après intégration des commits runtime `53e433b`,
 `9c902cd`, `a21e4f5`, `2052adf` et du merge `3e4b7f1` :
