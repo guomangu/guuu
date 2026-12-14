@@ -18,6 +18,19 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 105 — audit du coût CPU du préflight JSON borné :** NO-GO pour
+  retirer/affaiblir la validation avant sérialisation : un stringify avant le
+  contrôle allouerait le JSON complet hors budget. Sur 4,66 MB, trois
+  diagnostics locaux ont mesuré environ 60,8 ms CPU stringify+comptage contre
+  468,4 ms préflight+stringify+fetch simulé; une mesure indépendante a observé
+  ~20,8 ms contre ~142,6 ms par écriture. Fixture Node, résultats indicatifs,
+  sans seuil et pas une mesure Peergos/navigateur. Aucun candidat exact plus
+  rapide avec la même borne mémoire démontré; le préflight synchrone reste une
+  limite (~150 ms pour cette fixture). Phase 3 **235/235**, `run_validation.py`
+  **6/6**, node-check/diff-check PASS. Audits Preview/backend/DB sans
+  changement requis; Preview 1 Mio atomique ne prouve pas les limites runtime.
+  Aucun runtime, grant, S3, secret ou média. Voir [`QA_CYCLE105.md`](QA_CYCLE105.md).
+
 - **Cycle 104 — snapshots immuables de progression :** `queueProgressSave()`
   réutilise maintenant la référence immuable de `state.progress`; le clone
   `JSON.stringify()`/`JSON.parse()` complet avant le PUT et lors des retries est

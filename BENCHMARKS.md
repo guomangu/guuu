@@ -2666,3 +2666,27 @@ Peergos. `writeData()` continue de parcourir l’objet pour le préflight puis d
 créer la chaîne JSON du PUT; ce cycle supprime uniquement le clone intermédiaire
 de progression. Phase 3 **235/235**, `tools/run_validation.py` **6/6**,
 node-check et diff-check passent. Voir [`QA_CYCLE104.md`](QA_CYCLE104.md).
+
+## Cycle 105 — audit du coût CPU du préflight JSON borné
+
+Décision **NO-GO** pour retirer ou affaiblir `measurePrivateJsonWithinBudget()` :
+`JSON.stringify()` avant vérification allouerait le document complet avant de
+refuser les payloads trop gros. Aucun remplacement n’a démontré un gain CPU
+tout en conservant la limite d’allocation et les protections getters,
+`toJSON`, prototypes, cycles, profondeur/nœuds et octets UTF‑8.
+
+Sur une fixture synthétique de **4 660 011 octets**, après échauffement,
+`process.cpuUsage()` a mesuré trois anciens chemins stringify+comptage à
+**60 847 µs CPU** au total contre **468 389 µs** pour le préflight+stringify+
+`fetch` simulé (~20,3 ms contre ~156,1 ms par écriture). Un diagnostic séparé
+sur 466 011 octets et 4 660 011 octets a observé respectivement environ 1,8 ms
+contre 20,9 ms puis 20,8 ms contre 142,6 ms par écriture; ces mesures
+indicatives Node dépendent de la machine, n’ont aucun seuil et ne décrivent ni
+le navigateur ni Peergos réel. Le préflight reste synchrone et son coût peut
+bloquer l’UI ~150 ms sur la grande fixture; le garde mémoire est conservé
+jusqu’à ce qu’une méthode équivalente et mesurée soit disponible.
+
+Phase 3 **235/235**, `tools/run_validation.py` **6/6 suites PASS**, node-check
+et diff-check PASS. Audits Preview/backend/DB : plafond Preview 1 Mio et
+écriture atomique, sans plafond équivalent prouvé pour Peergos runtime; aucun
+changement backend ou DB requis. Voir [`QA_CYCLE105.md`](QA_CYCLE105.md).
