@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { ReadableStream } = require('node:stream/web');
 
 const repoRoot = path.resolve(__dirname, '..');
 const podcasterAppSourcePath = process.env.GUUU_PODCASTER_APP_SOURCE
@@ -854,9 +855,12 @@ function clipStudioHarness({
   apiBase = 'https://api.guuu.fr/peergos-api/v0',
   mediaLimits = {},
   resultBytes = [0x4d, 0x34, 0x41],
+  pickerResponses = [],
+  peergosFileResponse,
 } = {}) {
   const appRoot = path.join(repoRoot, 'peergos-clip-studio');
-  const source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  const clipAppPath = process.env.GUUU_CLIP_STUDIO_APP_SOURCE || path.join(appRoot, 'assets/js/app.js');
+  const source = fs.readFileSync(clipAppPath, 'utf8');
   const ids = ['status', 'drive-picker', 'local-file', 'source-name', 'start-time', 'end-time',
     'operation', 'output-name', 'progress-bar', 'progress-text', 'process', 'clip-resource-limits'];
   const elements = new Map(ids.map((id) => [id, {
@@ -922,8 +926,18 @@ function clipStudioHarness({
   }
 
   const requests = [];
+  const pickerResponseQueue = [...pickerResponses];
   const fetch = async (url, options = {}) => {
-    requests.push({ url: String(url), options });
+    const request = { url: String(url), options };
+    requests.push(request);
+    if (String(url).includes('/file-picker?extension=mp4,mkv,avi,mov,webm')) {
+      return pickerResponseQueue.shift() || clipJsonResponse([]);
+    }
+    if ((options.method || 'GET') === 'GET') {
+      return peergosFileResponse || clipRawResponse(Uint8Array.of(1, 2, 3), {
+        'Content-Length': '3', 'Content-Type': 'video/mp4',
+      });
+    }
     return { ok: saveStatus >= 200 && saveStatus < 300, status: saveStatus };
   };
   let ready;
@@ -933,16 +947,21 @@ function clipStudioHarness({
     getElementById(id) { return elements.get(id); },
     addEventListener(type, callback) { if (type === 'DOMContentLoaded') ready = callback; },
   };
+  const lockManager = {
+    request(_name, _options, callback) { return Promise.resolve(callback({ name: 'synthetic-lock' })); },
+  };
   const window = {
     location: { search: '' },
+    navigator: { locks: lockManager },
     PEERGOS_API_BASE: apiBase,
     PEERGOS_MEDIA_LIMITS: mediaLimits,
     FFmpegWASM: { FFmpeg: FFmpegStub },
   };
   vm.runInNewContext(source, {
     window, document, URL, URLSearchParams, Uint8Array, Blob, Math, Number, String,
-    Promise, Error, encodeURIComponent, fetch, setTimeout: setTimeoutMock, clearTimeout: clearTimeoutMock,
-  }, { filename: 'peergos-clip-studio/assets/js/app.js' });
+    Promise, Error, TypeError, RangeError, TextDecoder, TextEncoder, File, ReadableStream,
+    encodeURIComponent, decodeURIComponent, fetch, setTimeout: setTimeoutMock, clearTimeout: clearTimeoutMock,
+  }, { filename: clipAppPath });
   ready();
 
   return {
@@ -974,6 +993,64 @@ function clipStudioHarness({
       return file;
     },
   };
+}
+
+const CLIP_PICKER_CAP_BYTES = 64 * 1024;
+
+function clipRawResponse(rawBytes, headers = {}, { chunkSize = 4096, emptyChunks = 0, missingBody = false } = {}) {
+  const bytes = Buffer.from(rawBytes);
+  const values = new Map(Object.entries(headers).map(([name, value]) => [String(name).toLowerCase(), String(value)]));
+  const metrics = { pulls: 0, chunks: 0, bytes: 0, cancelCalls: 0, getReaderCalls: 0, jsonCalls: 0 };
+  let offset = 0;
+  let emptyChunksRemaining = emptyChunks;
+  const body = missingBody ? null : new ReadableStream({
+    pull(controller) {
+      metrics.pulls += 1;
+      if (emptyChunksRemaining > 0) {
+        emptyChunksRemaining -= 1;
+        metrics.chunks += 1;
+        controller.enqueue(new Uint8Array(0));
+        return;
+      }
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      const end = Math.min(bytes.byteLength, offset + chunkSize);
+      const chunk = bytes.subarray(offset, end);
+      offset = end;
+      metrics.chunks += 1;
+      metrics.bytes += chunk.byteLength;
+      controller.enqueue(Uint8Array.from(chunk));
+    },
+    cancel() { metrics.cancelCalls += 1; },
+  }, { highWaterMark: 0 });
+  if (body && typeof body.getReader === 'function') {
+    const originalGetReader = body.getReader.bind(body);
+    body.getReader = (...args) => {
+      metrics.getReaderCalls += 1;
+      return originalGetReader(...args);
+    };
+  }
+  return {
+    ok: true,
+    status: 200,
+    headers: { get(name) { return values.get(String(name).toLowerCase()) ?? null; } },
+    body,
+    metrics,
+    async json() {
+      metrics.jsonCalls += 1;
+      return JSON.parse(bytes.toString('utf8'));
+    },
+  };
+}
+
+function clipJsonResponse(value, options = {}) {
+  const bytes = Buffer.from(typeof value === 'string' ? value : JSON.stringify(value), 'utf8');
+  const headers = { ...(options.headers || {}) };
+  if (options.contentLength === 'actual') headers['Content-Length'] = String(bytes.byteLength);
+  else if (options.contentLength !== null && options.contentLength !== undefined) headers['Content-Length'] = String(options.contentLength);
+  return clipRawResponse(bytes, headers, options);
 }
 
 test('all integrated manifests satisfy Peergos field limits and scoped permissions', () => {
@@ -3720,6 +3797,73 @@ test('Clip Studio rejects oversized local inputs before reading or starting FFmp
   const hardCapRejected = await attemptedRaise.selectSyntheticSource('over-hard-limit.mp4', 32 * 1024 * 1024 + 1);
   assert.equal(hardCapRejected.arrayBufferCalls, 0, 'public configuration cannot raise the hard 32 MiB ceiling');
   assert.equal(attemptedRaise.ffmpegInstances.length, 0);
+});
+
+test('Clip Studio reads one valid Peergos selection through a chunked, bounded UTF-8 stream', async () => {
+  const picker = clipJsonResponse(['/library/film-épisode.mkv'], { contentLength: null, chunkSize: 2 });
+  const harness = clipStudioHarness({ pickerResponses: [picker] });
+
+  await harness.elements.get('drive-picker').dispatch('click');
+
+  assert.equal(picker.metrics.jsonCalls, 0, 'file picker never calls Response.json()');
+  assert.ok(picker.metrics.chunks > 1, 'the picker body is consumed in multiple chunks');
+  assert.equal(harness.requests.length, 2, 'one valid selection triggers one picker GET and one file GET');
+  assert.ok(harness.requests[0].url.includes('/file-picker?extension=mp4,mkv,avi,mov,webm'));
+  assert.ok(harness.requests[1].url.endsWith('/library/film-%C3%A9pisode.mkv'));
+  assert.match(harness.elements.get('source-name').textContent, /film-épisode\.mkv/);
+});
+
+test('Clip Studio keeps the current source on a normal picker cancellation', async () => {
+  const harness = clipStudioHarness({ pickerResponses: [clipJsonResponse([])] });
+  await harness.selectSyntheticSource('kept-source.mp4');
+  const priorSource = harness.elements.get('source-name').textContent;
+  const priorKind = harness.elements.get('status').dataset.kind;
+
+  await harness.elements.get('drive-picker').dispatch('click');
+
+  assert.equal(harness.requests.length, 1, 'empty selection performs no file request');
+  assert.equal(harness.elements.get('source-name').textContent, priorSource);
+  assert.equal(harness.elements.get('status').dataset.kind, priorKind, 'cancellation does not become an error state');
+});
+
+test('Clip Studio rejects oversized and malformed picker responses before fetching or replacing the current source', async (t) => {
+  const overlongPath = `/library/${'x'.repeat(2048)}.mkv`;
+  const deepJson = `${'['.repeat(9)}${JSON.stringify(['/library/book.mkv'])}${']'.repeat(9)}`;
+  const tokenHeavy = `[${Array.from({ length: 70 }, (_, index) => JSON.stringify(`/library/${index}.mkv`)).join(',')}]`;
+  const hugeGrant = { paths: ['/library/book.mkv'], padding: 'x'.repeat(CLIP_PICKER_CAP_BYTES + 64) };
+  const cases = [
+    ['sur-déclaration Content-Length', clipJsonResponse(['/library/book.mkv'], { contentLength: CLIP_PICKER_CAP_BYTES + 1 })],
+    ['taille réelle sans Content-Length', clipJsonResponse(hugeGrant, { contentLength: null, chunkSize: 8192 })],
+    ['taille réelle malgré Content-Length sous-déclaré', clipJsonResponse(hugeGrant, { contentLength: 1, chunkSize: 8192 })],
+    ['UTF-8 invalide', clipRawResponse(Uint8Array.of(0xc3, 0x28))],
+    ['JSON incomplet', clipJsonResponse('{')],
+    ['JSON trop profond', clipJsonResponse(deepJson)],
+    ['trop de jetons ou plusieurs sélections', clipJsonResponse(tokenHeavy)],
+    ['plusieurs chemins', clipJsonResponse(['/library/one.mkv', '/library/two.mp4'])],
+    ['traversée de chemin', clipJsonResponse(['/library/../private.mkv'])],
+    ['extension non prise en charge', clipJsonResponse(['/library/document.pdf'])],
+    ['chemin trop long', clipJsonResponse([overlongPath])],
+    ['body absent', clipJsonResponse([], { missingBody: true })],
+    ['rafale de blocs vides', clipJsonResponse([], { emptyChunks: 1025, contentLength: '2' })],
+  ];
+
+  for (const [label, picker] of cases) {
+    await t.test(label, async () => {
+      const harness = clipStudioHarness({ pickerResponses: [picker] });
+      await harness.selectSyntheticSource('source-à-conserver.mp4');
+      const priorSource = harness.elements.get('source-name').textContent;
+      await harness.elements.get('drive-picker').dispatch('click');
+
+      assert.equal(harness.requests.length, 1, `${label}: invalid response must not fetch a selected file`);
+      assert.ok(harness.requests[0].url.includes('/file-picker?extension='));
+      assert.equal(harness.elements.get('source-name').textContent, priorSource, `${label}: existing source remains selected`);
+      assert.equal(harness.elements.get('status').dataset.kind, 'error');
+      assert.equal(picker.metrics.jsonCalls, 0, `${label}: never use Response.json()`);
+      if (/sur-déclaration|taille réelle|rafale/.test(label)) {
+        assert.ok(picker.metrics.cancelCalls >= 1, `${label}: response is cancelled`);
+      }
+    });
+  }
 });
 
 test('all eight interfaces expose the same-origin global app menu and identify the current route', () => {
