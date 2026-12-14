@@ -1744,6 +1744,7 @@ test('scanner applies a cumulative metadata budget without publishing partial ca
       relativePath: 'Existing/film.mp4', mediaPath: 'Existing/film.mp4', addedAt: 123,
     }];
     harness.hooks.state.items = oldCatalog;
+    harness.hooks.state.grants = [{ grantId: 'metadata-grant', stale: false, write: false, persist: true }];
     harness.hooks.renderHome();
     harness.hooks.renderLibrary();
     const previousHome = harness.getElement('#recent-row').textContent;
@@ -1765,7 +1766,9 @@ test('scanner applies a cumulative metadata budget without publishing partial ca
   await t.test('an individually oversized or invalid sidecar falls back to a safe filename', async (t) => {
     const malformedBytes = new TextEncoder().encode('{"type":"movie","title":"Ignore this metadata"');
     const scenarios = [
-      ['oversized individual sidecar', Object.assign(new Error('metadata sidecar too large'), { code: 'MEDIA_METADATA_FILE_TOO_LARGE', limit: 16 })],
+      ['oversized individual sidecar', Object.assign(new Error('metadata sidecar too large'), {
+        code: 'MEDIA_METADATA_FILE_TOO_LARGE', limit: 4 * 1024 * 1024,
+      })],
       ['malformed JSON sidecar', null],
     ];
     for (const [label, readError] of scenarios) {
@@ -1777,7 +1780,7 @@ test('scanner applies a cumulative metadata budget without publishing partial ca
             return streamedJsonResponse(malformedBytes);
           }
           return jsonResponse({}, 404);
-        }, { MAX_METADATA_SCAN_BYTES: 1024 });
+        }, { MAX_METADATA_SCAN_BYTES: 8 * 1024 * 1024 });
         window.navigator = {};
         const client = readError
           ? Object.assign({}, window.PeergosClient, { async readFile() { throw readError; } })
