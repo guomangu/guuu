@@ -617,3 +617,63 @@ tout lancement. Vérifier ensuite DNS, certificat apex et wildcard, accès S3,
 permissions des volumes, journaux ne contenant pas de secrets et procédure de
 restauration. Ces opérations n’ont pas été effectuées dans ce dépôt; aucun
 serveur Peergos, bucket S3 ou nom DNS réel n’est disponible pour les vérifier.
+
+## Sauvegarde, restauration et reprise
+
+Ne pas considérer la persistance des montages Compose comme une sauvegarde.
+Avant la mise en production, choisir les objectifs de perte de données (RPO),
+le délai de reprise (RTO), la rétention, les responsables et les supports de
+sauvegarde; ces choix ne sont pas définis par ce dépôt.
+
+La reprise doit couvrir les composants qui forment ensemble un état cohérent :
+
+- `PEERGOS_DATA_DIR`, qui contient l’état local Peergos et son fichier `config`;
+- le bucket S3 configuré, qui contient le blockstore si le mode S3 est activé;
+- `CADDY_DATA_DIR` et `CADDY_CONFIG_DIR`, montés respectivement sur `/data` et
+  `/config` dans Caddy.
+
+La documentation Peergos décrit `PEERGOS_PATH` comme l’emplacement des données
+locales et la configuration S3 comme un blockstore distinct. Une copie du seul
+répertoire Peergos ou du seul bucket n’est donc pas un plan de reprise complet.
+La documentation Caddy précise que `/data` contient notamment les certificats
+TLS et les clés privées et que `/config` peut conserver la dernière
+configuration active; protéger ces deux répertoires comme des données
+sensibles, les rendre persistants et conserver leurs propriétaires/modes utiles
+au conteneur.
+
+Avant d’activer des écritures utilisateur, faire valider par le fournisseur S3
+la méthode de sauvegarde/versionnage, sa rétention, son chiffrement, ses droits
+de restauration et la cohérence temporelle entre les objets S3 et l’état local
+Peergos. Ne pas supposer que le versionnage ou la réplication remplace un test
+de restauration cohérente. Au moment d’une sauvegarde coordonnée, arrêter
+proprement les écritures Peergos, capturer l’état local et utiliser un point de
+restauration S3 compatible avec ce même instant; si le fournisseur ne garantit
+pas ce point cohérent, ne pas annoncer une reprise testée.
+
+Les archives contenant `.env`, `PEERGOS_DATA_DIR/config`, `/data` Caddy ou des
+identifiants de récupération doivent être chiffrées, accessibles uniquement
+aux administrateurs désignés et exclues des journaux, tickets et dépôts. Ne
+jamais afficher le fichier `config` ou le modèle Compose résolu pendant une
+opération de sauvegarde/restauration. Conserver séparément les références
+d’images immuables, le Caddyfile et les procédures versionnées permet de
+reconstruire la configuration non secrète; ne pas restaurer des clés S3
+révoquées ou expirées.
+
+Avant l’ouverture au trafic, effectuer un exercice de restauration dans un
+environnement isolé, avec un bucket de test séparé, un compte de test et des
+données synthétiques. Vérifier la lisibilité des données restaurées, la
+connexion au compte de test, la disponibilité des applications, le certificat
+TLS, les permissions effectives des volumes et l’absence de secrets dans les
+journaux. Ne jamais attacher le bucket de production à un essai de restauration
+et ne jamais tester en écrivant dans un compte ou un domaine réel. Consigner la
+date, les versions restaurées, le résultat, le RPO/RTO mesuré et les écarts;
+répéter cet exercice selon la politique d’exploitation retenue.
+
+Le dépôt ne fournit pas de sauvegarde automatisée, de restauration
+Peergos/S3, de réplication ou de validation de cohérence. L’accès à un
+fournisseur S3, un domaine, un compte de test et un environnement de staging
+reste nécessaire pour lever ce blocage de préparation production.
+
+Références primaires consultées : [Peergos — Self hosting](https://book.peergos.org/features/self.html),
+[Caddy — Conventions et répertoires de données](https://caddyserver.com/docs/conventions),
+[Docker — Sauvegarder et restaurer des volumes](https://docs.docker.com/engine/storage/volumes#back-up-restore-or-migrate-data-volumes).
