@@ -95,3 +95,45 @@ Reprendre quand les deux domaines et leurs ressources répondent fraîchement
 listener `:8000` depuis le conteneur, et capturer un GET pendant son émission
 aux deux extrémités du VPN. L’upload et le streaming avec un compte/grant de
 test resteront à valider ensuite, sans média utilisateur.
+
+## Complément — diagnostic exécuté sur le runner
+
+Le runner de cette session est `ultraguu`; l’adresse `10.8.0.4` est portée par
+l’interface VPN `samyetscooby`. `podman ps` confirme que les deux ports publics
+sont publiés par `pasta` vers le même conteneur Peergos et son port `8000`.
+Depuis le VPS, le handshake TCP et l’envoi de GET rapportés par l’utilisateur
+ne signifient donc pas que Peergos a accepté la connexion : le handshake
+externe est terminé au niveau du port publié.
+
+Sonde dans le namespace réseau exact du conteneur :
+
+- le listener Peergos `*:8000` affichait `Recv-Q 501 / Send-Q 500`, soit une
+  file d’acceptation saturée;
+- 188 connexions établies sur `:8000` provenaient de `10.8.0.1`; chacune
+  avait 1509 octets en attente de lecture et `Send-Q 0`;
+- un `curl` vers `127.0.0.1:8000` dans ce namespace expirait au handshake TCP.
+
+Cela localise la panne actuelle dans l’acceptation/le traitement HTTP interne
+à Peergos, avant toute réponse HTTP. L’hypothèse MTU ne rend pas compte de cette
+file pleine et n’est pas le prochain axe d’investigation; une perte PMTU sur
+d’autres échanges n’est toutefois pas mesurée ici.
+
+Ressources observées au même moment : le cgroup est limité à 2 CPU et le
+conteneur utilisait environ 198 % CPU. Le processus Peergos utilisait ~76,5 %
+et `ThumbnailerWorker` ~116 % après 7 h 15 de fonctionnement. La mémoire était
+à ~263/521 Mio, sans OOM. Une pause contrôlée de 5 s du worker n’a pas vidé la
+file d’acceptation; il a été repris aussitôt et aucune donnée n’a été modifiée.
+Ce test ne prouve donc pas que le worker est l’unique cause. Les logs gardent
+des timeouts `MirrorCoreNode`/PKI, sans lien causal établi avec le listener.
+
+Limites de l’inspection : l’image ne contient pas `jcmd`/`jstack`; le `SIGQUIT`
+envoyé au JVM n’a pas produit de dump dans `podman logs`. Le thread ou executor
+qui bloque les requêtes reste à identifier. Les sondes locales depuis l’hôte
+vers sa propre adresse VPN `10.8.0.4` expirent au handshake et ne reproduisent
+pas le chemin VPS; la sonde loopback dans le namespace, elle, montre le backlog
+plein. Aucun changement de configuration Zoraxy, aucun redémarrage Peergos et
+aucune écriture S3 n’ont été effectués pendant ce diagnostic.
+
+Le jalon reste **IN_PROGRESS** : il faut rétablir l’acceptation HTTP, obtenir
+des réponses 200 fraîches sur les domaines et ressources, puis refaire le
+parcours S3 via Peergos et les validations de stockage/lecture synthétiques.
