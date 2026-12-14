@@ -1765,8 +1765,8 @@ def _validated_metadata(value: dict[str, Any]) -> dict[str, Any]:
         if "id" in source:
             source_id = source["id"]
             if isinstance(source_id, str):
-                if not source_id:
-                    raise IngestError("Metadata source id must be a non-empty string or integer.")
+                if not source_id or len(source_id) > 255:
+                    raise IngestError("Metadata source id must be a non-empty string of at most 255 characters or an integer.")
             else:
                 normalized_source_id = as_json_integer(source_id)
                 if normalized_source_id is None:

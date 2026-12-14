@@ -90,7 +90,7 @@
       "required": ["provider"],
       "properties": {
         "provider": { "enum": ["TMDb", "manual", "other"] },
-        "id": { "type": ["integer", "string"], "minLength": 1 },
+        "id": { "type": ["integer", "string"], "minLength": 1, "maxLength": 255 },
         "mediaType": { "enum": ["movie", "tv"] },
         "url": { "type": "string", "format": "uri", "pattern": "^https://", "maxLength": 2048 },
         "retrievedAt": {
