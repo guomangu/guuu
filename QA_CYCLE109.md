@@ -161,3 +161,41 @@ Phase 5 inclut 34/34 tests locaux de contrôleur/préflight. Ce runner précise
 qu’il ne lit pas le vrai `.env`, ne contacte pas Peergos/S3 et n’accède ni aux
 cgroups ni aux médias. Ces tests ne valident donc pas le chemin de listing S3
 ni le runtime actif.
+
+## Correctif du `memory.high` parent/leaf
+
+Le commit `0f605c9` met à jour le scope `libpod-<ID>.scope` et le leaf Peergos
+résolus à partir de l’ID canonique inspecté par Podman et de `ControlGroup`
+systemd. Une itération détecte maintenant un parent périmé même si le leaf est
+déjà à sa cible. Après un changement CPU demandé à Podman, le contrôleur
+réapplique `memory.high` au scope puis au leaf, relit les deux valeurs et
+confirme qu’elles correspondent exactement. Les chemins sont résolus à nouveau
+après l’opération; toute dérive de portée échoue fermé.
+
+Les contrôles `memory.max` et `memory.swap.max` du parent et du leaf doivent
+rester identiques avant/après; le leaf conserve le hard cap mémoire, le swap à
+zéro et un quota CPU dans la limite. `podman update --cpus` peut modifier le
+quota CPU des deux niveaux, donc le contrôleur accepte la valeur demandée si le
+leaf la relit exactement et que chaque quota fini reste sous le hard cap. Les
+écritures cgroup sont directes dans les chemins validés; aucun changement de
+propriété de service systemd durable n’est demandé.
+
+Régressions intégrées dans `2cacd3c`: parent high stale avec leaf déjà à la
+cible, ID/scope et relation de descendance, ordre CPU update puis écritures et
+readbacks scope/leaf, échecs fermés des deux portées, et invariants hard cap.
+Validation relancée sur `main` :
+`python3 -B -m unittest -v tests.phase5.test_run_peergos_podman tests.phase5.test_peergos_resource_preflight`
+— 106 tests PASS; `python3 -B tools/run_validation.py` — 6/6 suites PASS.
+Un probe Podman jetable avec réseau désactivé, aucun volume et aucun secret a
+confirmé la resynchronisation du parent, le readback exact des deux niveaux et
+la conservation du `memory.max` de 128 Mio, du swap à zéro et du quota CPU.
+Les tests et le probe n’ont touché ni au runtime Peergos, ni aux données, ni au
+bucket. Le déploiement et le diagnostic runtime demeurent sous la responsabilité
+de l’opérateur.
+
+Un allowlist runtime consulté séparément confirme `use-s3=true` et
+`enable-gc=true`; la partition reste terminée (`done=1`). Dans le source épinglé,
+le GC n’est disponible en mode S3 que lorsque `useIPFS=true` (ou si S3 est
+désactivé). Le booléen `useIPFS` et les indicateurs `cbor.s3.*` restent à
+confirmer avant d’attribuer avec certitude le pool de listing à GC ou au
+backfill du miroir.
