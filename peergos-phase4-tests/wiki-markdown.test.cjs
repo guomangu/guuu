@@ -322,6 +322,7 @@ function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [
     TextDecoder,
     TextEncoder: textEncoderClass,
     fetch,
+    AbortController,
     console,
   }, { filename: appPath });
   return { appDocument, documentListeners, elements, prompts, requests, window };
@@ -781,6 +782,39 @@ async function openDirectWikiFolder(folderFiles) {
   assert.equal(typeof initialize, 'function');
   await initialize();
   return harness;
+}
+
+function writableWikiHarness({ files = ['a.md', 'b.md'], noteBodies = {}, handleRequest } = {}) {
+  return editorHarness({
+    search: '',
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/grants/') {
+        return makeBoundedJsonResponse([{ grantId: 'notes', stale: false, write: true }]).response;
+      }
+      if (request.url === '/peergos-api/v0/folder/notes/') {
+        return makeBoundedJsonResponse({ files, subFolders: [] }).response;
+      }
+      const controlled = handleRequest?.(request);
+      if (controlled !== undefined) return controlled;
+      if (request.url.startsWith('/peergos-api/v0/folder/notes/') && request.url.endsWith('.md') && !request.method) {
+        const name = decodeURIComponent(request.url.split('/').pop());
+        const bytes = new TextEncoder().encode(noteBodies[name] ?? `# ${name}`);
+        return makeStreamResponse([bytes], { contentLength: bytes.byteLength }).response;
+      }
+      return makeJsonResponse({});
+    },
+  });
+}
+
+async function initializeWritableWiki(harness, expectedFiles = ['a.md', 'b.md']) {
+  await harness.documentListeners.get('DOMContentLoaded')();
+  assert.deepEqual(visibleWikiTitles(harness), expectedFiles);
+}
+
+function wikiNoteButton(harness, title) {
+  const row = fileListRows(harness.elements.get('#file-list')).find((candidate) => rowTitle(candidate) === title);
+  assert.ok(row, `the Wiki file list contains ${title}`);
+  return row.children.find((item) => item.tagName === 'BUTTON');
 }
 
 function directoryBudget(window, deviceMemory) {
@@ -1474,4 +1508,140 @@ test('Wiki releases the scan lock after a selected grant listing fails without c
   assertWikiScanActionsDisabled(harness, false, 'the selected grant listing failed');
   assert.deepEqual(visibleWikiTitles(harness), ['old.md'], 'a failed grant scan preserves the previous catalogue');
   assert.match(harness.elements.get('#status').textContent, /synthetic listing failure/i);
+});
+
+test('Wiki keeps the most recently selected note when older reads resolve later', async () => {
+  const firstRead = deferred();
+  const secondRead = deferred();
+  const harness = writableWikiHarness({
+    handleRequest(request) {
+      if (request.url.endsWith('/a.md') && !request.method) return firstRead.promise;
+      if (request.url.endsWith('/b.md') && !request.method) return secondRead.promise;
+    },
+  });
+  await initializeWritableWiki(harness);
+
+  const openingA = wikiNoteButton(harness, 'a.md').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.url.endsWith('/a.md') && !request.method),
+    'the first note read has started');
+  const firstRequest = harness.requests.find((request) => request.url.endsWith('/a.md') && !request.method);
+  assert.ok(firstRequest.signal, 'the note fetch receives an AbortSignal when AbortController is available');
+
+  const openingB = wikiNoteButton(harness, 'b.md').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.url.endsWith('/b.md') && !request.method),
+    'the newer note read has started');
+  assert.equal(firstRequest.signal.aborted, true, 'starting the newer read cancels the older fetch best-effort');
+
+  const secondBytes = new TextEncoder().encode('# B récent');
+  secondRead.resolve(makeStreamResponse([secondBytes], { contentLength: secondBytes.byteLength }).response);
+  await openingB;
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(harness.elements.get('#markdown').value, '# B récent');
+
+  // The mock deliberately ignores AbortSignal and returns the old response anyway.
+  const firstBytes = new TextEncoder().encode('# A tardif');
+  firstRead.resolve(makeStreamResponse([firstBytes], { contentLength: firstBytes.byteLength }).response);
+  await openingA;
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md', 'an obsolete completion cannot switch the current document');
+  assert.equal(harness.elements.get('#markdown').value, '# B récent', 'an obsolete response cannot replace newer editor text');
+  assert.equal(harness.elements.get('#status').textContent, 'Note ouverte : b.md', 'the obsolete completion does not replace the current status');
+});
+
+test('Wiki does not duplicate Save and preserves dirty edits made while the PUT is pending', async () => {
+  const putGate = deferred();
+  const harness = writableWikiHarness({
+    files: ['a.md'],
+    noteBodies: { 'a.md': '# Initial' },
+    handleRequest(request) {
+      if (request.method === 'PUT') return putGate.promise;
+    },
+  });
+  await initializeWritableWiki(harness, ['a.md']);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# Snapshot envoyé';
+  await editor.dispatch('input');
+
+  const saving = harness.elements.get('#save-note').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === 'PUT'), 'the PUT has started');
+  const put = harness.requests.find((request) => request.method === 'PUT');
+  assert.equal(put.body, '# Snapshot envoyé', 'the request captures the body present when Save began');
+  await harness.elements.get('#save-note').dispatch('click');
+  assert.equal(harness.requests.filter((request) => request.method === 'PUT').length, 1, 'a repeated click cannot duplicate the write');
+
+  editor.value = '# Modification plus récente';
+  await editor.dispatch('input');
+  putGate.resolve(makeJsonResponse({}));
+  await saving;
+
+  assert.equal(editor.value, '# Modification plus récente', 'the editor remains editable during the write');
+  assert.equal(harness.elements.get('#save-note').disabled, false, 'newer edits remain available to save');
+  assert.match(harness.elements.get('#save-mode').textContent, /modifications non enregistrées/i,
+    'success for an older snapshot does not mark a newer edit clean');
+});
+
+test('Wiki does not let a completed PUT for note A alter note B opened meanwhile', async () => {
+  const putGate = deferred();
+  const harness = writableWikiHarness({
+    handleRequest(request) {
+      if (request.method === 'PUT' && request.url.endsWith('/a.md')) return putGate.promise;
+    },
+  });
+  await initializeWritableWiki(harness);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# A changed';
+  await editor.dispatch('input');
+  const savingA = harness.elements.get('#save-note').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === 'PUT'), 'A’s PUT has started');
+
+  await wikiNoteButton(harness, 'b.md').dispatch('click');
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(editor.value, '# b.md');
+  const statusForB = harness.elements.get('#status').textContent;
+  const saveModeForB = harness.elements.get('#save-mode').textContent;
+
+  putGate.resolve(makeJsonResponse({}));
+  await savingA;
+
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(editor.value, '# b.md');
+  assert.equal(harness.elements.get('#status').textContent, statusForB, 'A’s delayed PUT cannot overwrite B’s status');
+  assert.equal(harness.elements.get('#save-mode').textContent, saveModeForB, 'A’s delayed PUT cannot alter B’s save state');
+  assert.equal(harness.elements.get('#save-note').disabled, false, 'Save is available again for the current writable note');
+});
+
+test('Wiki prevents duplicate Save As POSTs and keeps edits made during the POST dirty', async () => {
+  const postGate = deferred();
+  const harness = writableWikiHarness({
+    files: ['a.md'],
+    noteBodies: { 'a.md': '# Initial' },
+    handleRequest(request) {
+      if (request.method === 'POST') return postGate.promise;
+    },
+  });
+  await initializeWritableWiki(harness, ['a.md']);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# Snapshot Export';
+  await editor.dispatch('input');
+
+  const exporting = harness.elements.get('#save-as').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === 'POST'), 'the Save As POST has started');
+  assert.equal(harness.requests.filter((request) => request.method === 'POST').length, 1);
+  assert.equal(harness.requests.find((request) => request.method === 'POST').body, '# Snapshot Export');
+  assert.equal(harness.elements.get('#save-as').disabled, true, 'Save As is disabled while its POST is in flight');
+  await harness.elements.get('#save-as').dispatch('click');
+  assert.equal(harness.requests.filter((request) => request.method === 'POST').length, 1, 'a repeated click cannot duplicate the export');
+  assert.equal(harness.prompts.length, 1, 'a repeated click does not reopen the filename prompt');
+
+  editor.value = '# Editée pendant export';
+  await editor.dispatch('input');
+  postGate.resolve(makeJsonResponse({}));
+  await exporting;
+
+  assert.equal(editor.value, '# Editée pendant export');
+  assert.equal(harness.elements.get('#save-note').disabled, false, 'the newer edit can still be saved');
+  assert.match(harness.elements.get('#save-mode').textContent, /modifications non enregistrées/i,
+    'Save As success for an older snapshot does not clear a newer edit');
 });
