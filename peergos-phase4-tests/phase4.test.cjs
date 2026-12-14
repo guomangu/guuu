@@ -6,6 +6,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const repoRoot = path.resolve(__dirname, '..');
+const podcasterAppSourcePath = process.env.GUUU_PODCASTER_APP_SOURCE
+  || path.join(repoRoot, 'peergos-podcaster/assets/js/app.js');
 const comicResourceBudgetPath = process.env.GUUU_COMIC_RESOURCE_BUDGET_MODULE
   || path.join(repoRoot, 'peergos-comic-reader/assets/js/resource-budget.js');
 const ComicReaderResourceBudget = require(comicResourceBudgetPath);
@@ -1350,7 +1352,7 @@ test('Kanban still creates an empty private board when boards.json is genuinely 
 
 test('Podcaster exposes required audio controls and saves private progress/bookmarks periodically', () => {
   const html = read('peergos-podcaster/assets/index.html');
-  const source = read('peergos-podcaster/assets/js/app.js');
+  const source = fs.readFileSync(podcasterAppSourcePath, 'utf8');
   for (const control of ['audio', 'back-15', 'forward-30', 'speed', 'sleep-timer', 'add-bookmark']) {
     assert.match(html, new RegExp(`id=["']${control}["']`), `missing Podcaster control ${control}`);
   }
@@ -1405,7 +1407,17 @@ function podcasterElement(tagName = 'div') {
   };
 }
 
-function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60, onStateLoad = null, onStateWrite = null } = {}) {
+function podcasterHarness({
+  files = ['Book.m4b'],
+  metadata = null,
+  duration = 60,
+  onStateLoad = null,
+  onStateWrite = null,
+  grants = [{ grantId: 'podcaster-test', stale: false }],
+  onFetch = null,
+  deviceMemory,
+  promptText = '',
+} = {}) {
   const source = read('peergos-podcaster/assets/js/app.js');
   const ids = [...new Set([...source.matchAll(/\$\('#([^']+)'\)/g)].map((match) => match[1]))];
   const elements = new Map(ids.map((id) => [`#${id}`, podcasterElement(id === 'audio' ? 'audio' : 'div')]));
@@ -1422,14 +1434,47 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
     addEventListener(type, callback) { documentListeners.set(type, callback); },
   };
   const fetchCalls = [];
-  const response = (status, body = null, text = '') => ({
-    status,
-    ok: status >= 200 && status < 300,
-    async json() { return body; },
-    async text() { return text; },
-  });
+  const response = (status, body = null, text = undefined, headers = {}, streamOptions = {}) => {
+    const raw = text === undefined ? (body === null ? '' : JSON.stringify(body)) : String(text);
+    const bytes = streamOptions.bytes === undefined
+      ? new TextEncoder().encode(raw)
+      : new Uint8Array(streamOptions.bytes);
+    const chunkSize = Number.isSafeInteger(streamOptions.chunkSize) && streamOptions.chunkSize > 0
+      ? streamOptions.chunkSize
+      : Math.max(1, bytes.byteLength || 1);
+    let offset = 0;
+    const metrics = { jsonCalls: 0, textCalls: 0, cancelCalls: 0, readCalls: 0 };
+    const responseHeaders = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), String(value)]));
+    const stream = new ReadableStream({
+      pull(controller) {
+        metrics.readCalls += 1;
+        if (offset >= bytes.byteLength) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(bytes.byteLength, offset + chunkSize);
+        controller.enqueue(bytes.slice(offset, end));
+        offset = end;
+      },
+      cancel() { metrics.cancelCalls += 1; },
+    }, { highWaterMark: 0 });
+    const result = {
+      status,
+      ok: status >= 200 && status < 300,
+      headers: { get(name) { return responseHeaders.get(String(name).toLowerCase()) ?? null; } },
+      body: stream,
+      metrics,
+      async json() { metrics.jsonCalls += 1; return JSON.parse(raw); },
+      async text() { metrics.textCalls += 1; return raw; },
+    };
+    return result;
+  };
   const fetch = async (url, options = {}) => {
     fetchCalls.push({ url, options });
+    if (typeof onFetch === 'function') {
+      const overridden = await onFetch({ url, options, response });
+      if (overridden !== undefined) return overridden;
+    }
     if (url.endsWith('/data/audiobooks-state.json')) {
       if (options.method !== 'PUT' && typeof onStateLoad === 'function') {
         return onStateLoad({ url, options, response });
@@ -1439,9 +1484,9 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
       }
       return response(options.method === 'PUT' ? 200 : 404);
     }
-    if (url.endsWith('/grants/')) return response(200, [{ grantId: 'podcaster-test', stale: false }]);
-    if (url.endsWith('/folder/podcaster-test/')) return response(200, { files, subFolders: [] });
-    if (url.endsWith('/folder/podcaster-test/metadata.json') && metadata) {
+    if (url.endsWith('/grants/')) return response(200, grants);
+    if (url.endsWith(`/folder/${grants[0]?.grantId}/`)) return response(200, { files, subFolders: [] });
+    if (url.endsWith(`/folder/${grants[0]?.grantId}/metadata.json`) && metadata) {
       return response(200, null, JSON.stringify(metadata));
     }
     return response(404);
@@ -1449,16 +1494,21 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
   const location = { search: '' };
   const window = {
     PEERGOS_API_BASE: '/peergos-api/v0',
-    prompt() { return ''; },
+    prompt() { return promptText; },
   };
+  const navigator = { language: 'fr' };
+  if (deviceMemory !== undefined) navigator.deviceMemory = deviceMemory;
   const intervals = [];
   vm.runInNewContext(source, {
     document,
     window,
     location,
-    navigator: { language: 'fr' },
+    navigator,
     fetch,
     URLSearchParams,
+    TextDecoder,
+    TextEncoder,
+    ReadableStream,
     setInterval(callback) { intervals.push(callback); return intervals.length; },
     clearInterval() {},
     setTimeout: () => 1,
@@ -1483,6 +1533,501 @@ function podcasterHarness({ files = ['Book.m4b'], metadata = null, duration = 60
     },
   };
 }
+
+function podcasterPaddedJson(totalBytes, prefix, suffix = '"}') {
+  const paddingLength = totalBytes - prefix.length - suffix.length;
+  assert.ok(paddingLength >= 0, 'JSON padding budget must fit its envelope');
+  const raw = `${prefix}${'x'.repeat(paddingLength)}${suffix}`;
+  assert.equal(new TextEncoder().encode(raw).byteLength, totalBytes, 'fixture should match the requested UTF-8 byte budget exactly');
+  return raw;
+}
+
+test('Podcaster pages a 5,000-track library and rejects the 5,001st track atomically', async () => {
+  let fileCount = 5000;
+  const grants = [{ grantId: 'podcaster-test', stale: false }];
+  const app = podcasterHarness({
+    grants,
+    onFetch({ url, response }) {
+      if (url.endsWith('/grants/')) return response(200, grants);
+      if (url.endsWith('/folder/podcaster-test/')) {
+        return response(200, { files: Array.from({ length: fileCount }, (_, index) => `Book ${String(index).padStart(4, '0')}.m4b`), subFolders: [] });
+      }
+      return undefined;
+    },
+  });
+  await app.initialize();
+
+  const list = app.elements.get('#track-list');
+  const previous = app.elements.get('#track-page-prev');
+  const next = app.elements.get('#track-page-next');
+  const pageStatus = app.elements.get('#track-page-status');
+  assert.equal(app.elements.get('#track-count').textContent, '5000');
+  assert.equal(list.children.length, 50, 'the first page creates only 50 track rows');
+  assert.equal(previous.disabled, true);
+  assert.equal(next.disabled, false);
+  assert.match(pageStatus.textContent, /1\s*\/\s*100|1.*100/);
+
+  await next.dispatch('click');
+  assert.equal(list.children.length, 50, 'the next page remains bounded to 50 rows');
+  assert.equal(previous.disabled, false);
+  assert.match(pageStatus.textContent, /2\s*\/\s*100|2.*100/);
+
+  const filter = app.elements.get('#filter');
+  filter.value = 'Book 4999';
+  await filter.dispatch('input');
+  assert.equal(list.children.length, 1, 'filtering selects a single matching track');
+  assert.equal(previous.disabled, true);
+  assert.equal(next.disabled, true);
+  assert.match(pageStatus.textContent, /1\s*\/\s*1|1.*1/);
+
+  fileCount = 5001;
+  filter.value = '';
+  await filter.dispatch('input');
+  await app.elements.get('#scan-folder').dispatch('click');
+  assert.equal(app.elements.get('#track-count').textContent, '5000', 'a result beyond the global cap does not replace the previous complete library');
+  assert.equal(list.children.length, 50, 'a failed rescan leaves the current bounded page intact');
+  assert.equal(app.elements.get('#status').dataset.kind, 'error');
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0, 'a rejected scan never writes partial state');
+});
+
+test('Podcaster scans multiple grants serially and preserves the previous library when one grant fails', async () => {
+  const grants = [
+    { grantId: 'grant-a', stale: false },
+    { grantId: 'grant-b', stale: false },
+  ];
+  let failGrantB = false;
+  let activeListings = 0;
+  let maximumActiveListings = 0;
+  const app = podcasterHarness({
+    grants,
+    onFetch: async ({ url, response }) => {
+      if (url.endsWith('/grants/')) return response(200, grants);
+      const match = /\/folder\/([^/]+)\/$/.exec(url);
+      if (match) {
+        activeListings += 1;
+        maximumActiveListings = Math.max(maximumActiveListings, activeListings);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        activeListings -= 1;
+        if (failGrantB && match[1] === 'grant-b') throw new Error('simulated grant outage');
+        return response(200, { files: [`Book ${match[1]}.m4b`], subFolders: [] });
+      }
+      return undefined;
+    },
+  });
+
+  await app.initialize();
+  assert.equal(maximumActiveListings, 1, 'only one grant folder is fetched at a time');
+  assert.equal(app.elements.get('#track-count').textContent, '2');
+  const before = app.elements.get('#track-list').children.map((row) => row.children[0].children[1].children[0].textContent);
+
+  failGrantB = true;
+  await app.elements.get('#scan-folder').dispatch('click');
+  const after = app.elements.get('#track-list').children.map((row) => row.children[0].children[1].children[0].textContent);
+  assert.deepEqual(after, before, 'a later grant failure keeps all results from the last complete scan');
+  assert.equal(app.elements.get('#track-count').textContent, '2');
+  assert.equal(app.elements.get('#status').dataset.kind, 'error');
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0, 'an incomplete scan does not persist partial results');
+});
+
+test('Podcaster enforces the grant-count budget before traversal and preserves the prior library', async () => {
+  let grantCount = 800;
+  let excessiveGrantBytes = 0;
+  const listedFolderIds = [];
+  const app = podcasterHarness({
+    onFetch({ url, response }) {
+      if (url.endsWith('/grants/')) {
+        const values = Array.from({ length: grantCount }, (_, index) => ({
+          grantId: `grant-${String(index).padStart(4, '0')}`,
+          stale: false,
+        }));
+        const payload = JSON.stringify(values);
+        if (grantCount === 801) excessiveGrantBytes = new TextEncoder().encode(payload).byteLength;
+        return response(200, null, payload);
+      }
+      const match = /\/folder\/([^/]+)\/$/.exec(url);
+      if (match) {
+        listedFolderIds.push(match[1]);
+        return response(200, {
+          files: match[1] === 'grant-0000' ? ['Prior.m4b'] : [],
+          subFolders: [],
+        });
+      }
+      return undefined;
+    },
+  });
+
+  await app.initialize();
+  const initialFolderCalls = listedFolderIds.length;
+  assert.equal(initialFolderCalls, 800, 'the exact grant limit remains traversable');
+  assert.equal(app.elements.get('#track-count').textContent, '1');
+  grantCount = 801;
+  await app.elements.get('#scan-folder').dispatch('click');
+
+  assert.ok(excessiveGrantBytes < 256 * 1024, 'the fixture reaches the count ceiling without exceeding the unknown-profile byte ceiling');
+  assert.equal(listedFolderIds.length, initialFolderCalls, '801 grants are rejected before opening any folder');
+  assert.equal(app.elements.get('#track-count').textContent, '1', 'a grant-count failure leaves the prior catalogue intact');
+  assert.equal(app.elements.get('#status').dataset.kind, 'error');
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0);
+});
+
+test('Podcaster enforces the 800-directory budget globally and keeps a complete prior scan at +1', async () => {
+  const grants = [{ grantId: 'podcaster-test', stale: false }];
+  let childCount = 799;
+  const app = podcasterHarness({
+    grants,
+    onFetch({ url, response }) {
+      if (url.endsWith('/grants/')) return response(200, grants);
+      const root = '/folder/podcaster-test/';
+      if (url.endsWith(root)) {
+        return response(200, { files: ['Before.m4b'], subFolders: Array.from({ length: childCount }, (_, index) => `Child-${index}`) });
+      }
+      if (url.includes(root)) return response(200, { files: [], subFolders: [] });
+      return undefined;
+    },
+  });
+  await app.initialize();
+  assert.equal(app.elements.get('#track-count').textContent, '1', 'root plus 799 children is exactly the global directory ceiling');
+  const beforeRequests = app.fetchCalls.filter((call) => call.url.includes('/folder/podcaster-test/')).length;
+
+  childCount = 800;
+  await app.elements.get('#scan-folder').dispatch('click');
+  const afterRequests = app.fetchCalls.filter((call) => call.url.includes('/folder/podcaster-test/')).length;
+  assert.equal(afterRequests - beforeRequests, 800, 'the 801st directory is rejected before issuing its listing request');
+  assert.equal(app.elements.get('#track-count').textContent, '1', 'the over-budget scan never publishes a partial catalogue');
+  assert.equal(app.elements.get('#track-list').children[0].children[0].children[1].children[0].textContent, 'Before.m4b');
+  assert.equal(app.elements.get('#status').dataset.kind, 'error');
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0);
+});
+
+test('Podcaster allows depth 12 and rejects depth 13 before listing the deeper folder', async () => {
+  const grants = [{ grantId: 'podcaster-test', stale: false }];
+  let deepestFolderDepth = 12;
+  const listedDepths = [];
+  const app = podcasterHarness({
+    grants,
+    onFetch({ url, response }) {
+      if (url.endsWith('/grants/')) return response(200, grants);
+      const match = /\/folder\/podcaster-test\/(.*)$/.exec(url);
+      if (!match) return undefined;
+      const folderPath = match[1].replace(/\/$/, '');
+      const depth = folderPath ? folderPath.split('/').length : 0;
+      listedDepths.push(depth);
+      return response(200, {
+        files: depth === deepestFolderDepth ? ['Depth-12.m4b'] : [],
+        subFolders: depth < deepestFolderDepth ? [`d${depth + 1}`] : [],
+      });
+    },
+  });
+
+  await app.initialize();
+  assert.equal(app.elements.get('#track-count').textContent, '1', 'a media folder at depth 12 is reachable');
+  assert.equal(Math.max(...listedDepths), 12);
+  const listedBefore = listedDepths.length;
+
+  deepestFolderDepth = 13;
+  await app.elements.get('#scan-folder').dispatch('click');
+  assert.equal(listedDepths.length - listedBefore, 13, 'the rescan lists depths 0–12 but rejects depth 13 before its request');
+  assert.equal(app.elements.get('#track-count').textContent, '1', 'a depth-limit error preserves the previous library');
+  assert.equal(app.elements.get('#status').dataset.kind, 'error');
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0);
+});
+
+test('Podcaster reads grant and directory JSON by bounded UTF-8 streams with real byte counts', async (t) => {
+  const KiB = 1024;
+  const MiB = 1024 * KiB;
+  const grants = [{ grantId: 'podcaster-test', stale: false }];
+  const grantCap = 256 * KiB;
+  const listingCap = 4 * MiB;
+  const cases = [
+    {
+      name: 'exact unknown-profile grant and listing limits are accepted without Response.json()',
+      grantBytes: grantCap,
+      listingBytes: listingCap,
+      exact: true,
+    },
+    {
+      name: 'an underreported grant response over the cap is canceled before traversal',
+      grantBytes: grantCap + 1,
+      grantOversize: true,
+      underreportedGrant: true,
+    },
+    {
+      name: 'a declared oversized grant response is rejected before reading its body',
+      grantBytes: grantCap,
+      grantOversize: true,
+      declaredOversizedGrant: true,
+    },
+    {
+      name: 'an underreported listing over the cap is canceled and preserves the last library',
+      grantBytes: null,
+      listingBytes: listingCap + 1,
+      oversize: true,
+    },
+    {
+      name: 'a declared oversized listing is rejected before parsing',
+      grantBytes: null,
+      listingBytes: listingCap + 1,
+      oversize: true,
+      declaredOversize: true,
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, async () => {
+      let rejectOversize = false;
+      const responses = [];
+      const app = podcasterHarness({
+        grants,
+        onFetch({ url, response }) {
+          if (url.endsWith('/grants/')) {
+            if (scenario.grantBytes === null) return response(200, grants);
+            const raw = podcasterPaddedJson(scenario.grantBytes,
+              '[{"grantId":"podcaster-test","stale":false,"padding":"', '"}]');
+            const grantHeaders = scenario.underreportedGrant
+              ? {}
+              : { 'Content-Length': String(scenario.declaredOversizedGrant ? grantCap + 1 : scenario.grantBytes) };
+            const result = response(200, null, raw, grantHeaders, { chunkSize: 64 * KiB });
+            responses.push(result);
+            return result;
+          }
+          if (url.endsWith('/folder/podcaster-test/')) {
+            const expected = rejectOversize || scenario.exact ? scenario.listingBytes : null;
+            if (expected !== null) {
+              const raw = podcasterPaddedJson(expected, '{"files":[],"subFolders":[],"padding":"', '"}');
+              const declared = scenario.declaredOversize ? listingCap + 1 : expected;
+              const result = response(200, null, raw, { 'Content-Length': String(declared) }, { chunkSize: 64 * KiB });
+              responses.push(result);
+              return result;
+            }
+            return response(200, { files: ['Existing.m4b'], subFolders: [] });
+          }
+          return undefined;
+        },
+      });
+
+      await app.initialize();
+      if (scenario.grantOversize) {
+        assert.equal(app.elements.get('#status').dataset.kind, 'error', 'an oversized grants response fails closed');
+        assert.equal(app.elements.get('#track-count').textContent, '', 'no grant data is used after a rejected response');
+        assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0);
+        assert.equal(responses[0].metrics.jsonCalls, 0);
+        assert.equal(responses[0].metrics.textCalls, 0);
+        if (scenario.underreportedGrant) assert.ok(responses[0].metrics.cancelCalls >= 1, 'the overflowing grants stream is canceled');
+        else assert.equal(responses[0].metrics.readCalls, 0, 'declared overflow is rejected before reading');
+        return;
+      }
+      assert.equal(app.elements.get('#track-count').textContent, scenario.exact ? '0' : '1');
+      if (scenario.oversize) {
+        rejectOversize = true;
+        await app.elements.get('#scan-folder').dispatch('click');
+        assert.equal(app.elements.get('#track-count').textContent, '1', 'oversized scan data must not replace the previous library');
+        assert.equal(app.elements.get('#status').dataset.kind, 'error');
+        assert.equal(responses.at(-1).metrics.jsonCalls, 0, 'bounded responses must never call Response.json()');
+        assert.equal(responses.at(-1).metrics.textCalls, 0, 'bounded responses must never fall back to Response.text()');
+        assert.ok(responses.at(-1).metrics.cancelCalls >= 1, 'the oversized stream should be canceled');
+        assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0);
+      } else {
+        assert.notEqual(app.elements.get('#status').dataset.kind, 'error', 'an exact-limit response is accepted');
+        assert.equal(responses.every((item) => item.metrics.jsonCalls === 0 && item.metrics.textCalls === 0), true);
+      }
+    });
+  }
+});
+
+test('Podcaster rejects malformed, unavailable, deeply nested, and excessively fragmented response bodies', async (t) => {
+  const deep = { grantId: 'podcaster-test', stale: false };
+  let nested = deep;
+  for (let index = 0; index < 34; index += 1) nested = { child: nested };
+  const fragmentedRaw = JSON.stringify([{ grantId: 'podcaster-test', stale: false, padding: 'x'.repeat(8192) }]);
+  const scenarios = [
+    ['invalid UTF-8', (response) => response(200, null, '', {}, { bytes: new Uint8Array([0x5b, 0xc3, 0x28, 0x5d]), chunkSize: 1 })],
+    ['invalid JSON', (response) => response(200, null, '[not-json]')],
+    ['too deeply nested JSON', (response) => response(200, null, JSON.stringify([nested]))],
+    ['too many small chunks', (response) => response(200, null, fragmentedRaw, {}, { chunkSize: 1 })],
+    ['no readable body', (response) => { const result = response(200, []); result.body = null; return result; }],
+  ];
+
+  for (const [label, makeResponse] of scenarios) {
+    await t.test(label, async () => {
+      let responseValue;
+      const app = podcasterHarness({
+        onFetch({ url, response }) {
+      if (!url.endsWith('/grants/')) return undefined;
+          responseValue = makeResponse(response);
+          return responseValue;
+        },
+      });
+      await app.initialize();
+      assert.equal(app.elements.get('#status').dataset.kind, 'error', `${label}: invalid data fails closed`);
+      assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0, `${label}: invalid grants cannot cause a state write`);
+      assert.equal(responseValue.metrics.jsonCalls, 0, `${label}: the unbounded JSON API is never used`);
+      assert.equal(responseValue.metrics.textCalls, 0, `${label}: the unbounded text API is never used`);
+      if (label === 'invalid UTF-8' || label === 'too many small chunks') {
+        assert.ok(responseValue.metrics.cancelCalls >= 1, `${label}: the rejected stream is canceled`);
+      }
+    });
+  }
+});
+
+test('Podcaster bounds private state reads and refuses a progress PUT that would exceed the byte budget', async () => {
+  const MiB = 1024 * 1024;
+  const stateCap = 4 * MiB;
+  const grants = [{ grantId: 'podcaster-test', stale: false }];
+  const bodyPrefix = '{"items":{"podcaster-test:Book.m4b":{"positionSeconds":0,"updatedAt":0,"bookmarks":[]}},"padding":"';
+  const exactState = podcasterPaddedJson(stateCap, bodyPrefix, '"}');
+  const exactResponses = [];
+  const exact = podcasterHarness({
+    grants,
+    onStateLoad: ({ response }) => {
+      const result = response(200, null, exactState, { 'Content-Length': String(stateCap) }, { chunkSize: 64 * 1024 });
+      exactResponses.push(result);
+      return result;
+    },
+  });
+  await exact.initialize();
+  assert.equal(exact.elements.get('#saved-state-warning').hidden, true, 'the exact state limit remains readable');
+  assert.equal(exactResponses[0].metrics.jsonCalls, 0);
+  assert.equal(exactResponses[0].metrics.textCalls, 0);
+  assert.equal(exact.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0,
+    'loading an exact-limit state does not write or truncate it');
+
+  const oversizedState = podcasterPaddedJson(stateCap + 1, bodyPrefix, '"}');
+  const overResponses = [];
+  const over = podcasterHarness({
+    grants,
+    onStateLoad: ({ response }) => {
+      const result = response(200, null, oversizedState, { 'Content-Length': String(stateCap) }, { chunkSize: 64 * 1024 });
+      overResponses.push(result);
+      return result;
+    },
+  });
+  await over.initialize();
+  assert.equal(over.elements.get('#saved-state-warning').hidden, false, 'a byte-count overflow is surfaced as a persistent warning');
+  await over.playTrack();
+  over.audio.currentTime = 17;
+  await over.audio.dispatch('pause');
+  assert.equal(over.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0, 'an unreadable prior state is never replaced with an empty state');
+  assert.equal(overResponses[0].metrics.jsonCalls, 0);
+  assert.ok(overResponses[0].metrics.cancelCalls >= 1, 'the underreported oversized state body is canceled');
+});
+
+test('Podcaster refuses a normalized progress state that crosses the state cap before PUT', async () => {
+  const stateCap = 4 * 1024 * 1024;
+  const items = {};
+  const noteSlots = [];
+  for (let itemIndex = 0; itemIndex < 130; itemIndex += 1) {
+    const bookmarks = Array.from({ length: itemIndex === 0 ? 99 : 100 }, () => {
+      const bookmark = { positionSeconds: 0, note: '' };
+      noteSlots.push(bookmark);
+      return bookmark;
+    });
+    const key = itemIndex === 0
+      ? 'podcaster-test:Book.m4b'
+      : `grant-${String(itemIndex).padStart(3, '0')}:Book-${itemIndex}.m4b`;
+    items[key] = { positionSeconds: 0, updatedAt: 0, bookmarks };
+  }
+  const savedState = { items };
+  const encoder = new TextEncoder();
+  let remainingNoteBytes = stateCap - 100 - encoder.encode(JSON.stringify(savedState)).byteLength;
+  assert.ok(remainingNoteBytes > 0);
+  for (const bookmark of noteSlots) {
+    const size = Math.min(300, remainingNoteBytes);
+    bookmark.note = 'x'.repeat(size);
+    remainingNoteBytes -= size;
+    if (!remainingNoteBytes) break;
+  }
+  assert.equal(remainingNoteBytes, 0, 'valid bookmark notes can fill the state close to its cap');
+  const serializedState = JSON.stringify(savedState);
+  assert.equal(encoder.encode(serializedState).byteLength, stateCap - 100);
+
+  const grants = [{ grantId: 'podcaster-test', stale: false }];
+  const app = podcasterHarness({
+    grants,
+    promptText: 'x'.repeat(300),
+    onStateLoad: ({ response }) => response(200, null, serializedState, {
+      'Content-Length': String(stateCap - 100),
+    }, { chunkSize: 64 * 1024 }),
+  });
+  await app.initialize();
+  assert.equal(app.elements.get('#saved-state-warning').hidden, true, 'the nearly full state remains within bounds when loaded');
+  await app.playTrack();
+  await app.elements.get('#add-bookmark').dispatch('click');
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0,
+    'adding a valid bookmark that crosses the byte cap is rejected before any PUT');
+  assert.equal(app.elements.get('#status').dataset.kind, 'error');
+});
+
+test('Podcaster bounds each metadata sidecar and falls back to the audio filename when one file is oversized', async () => {
+  const MiB = 1024 * 1024;
+  const grants = [{ grantId: 'podcaster-test', stale: false }];
+  const capPlusOne = podcasterPaddedJson(4 * MiB + 1, '{"title":"Ignored","padding":"', '"}');
+  let metadataResponse;
+  const app = podcasterHarness({
+    grants,
+    onFetch({ url, response }) {
+      if (url.endsWith('/grants/')) return response(200, grants);
+      if (url.endsWith('/folder/podcaster-test/')) return response(200, { files: ['metadata.json', 'Fallback.m4b'], subFolders: [] });
+      if (url.endsWith('/folder/podcaster-test/metadata.json')) {
+        metadataResponse = response(200, null, capPlusOne, { 'Content-Length': String(capPlusOne.length) }, { chunkSize: 64 * 1024 });
+        return metadataResponse;
+      }
+      return undefined;
+    },
+  });
+  await app.initialize();
+  assert.equal(app.elements.get('#track-count').textContent, '1', 'a per-file metadata failure does not hide otherwise readable audio');
+  assert.match(app.elements.get('#track-list').children[0].children[0].children[1].children[0].textContent, /Fallback\.m4b/,
+    'oversized metadata falls back to the media filename');
+  assert.equal(metadataResponse.metrics.jsonCalls, 0);
+  assert.equal(metadataResponse.metrics.textCalls, 0);
+  assert.ok(metadataResponse.metrics.cancelCalls >= 1, 'the sidecar stream is canceled when its declared size exceeds the cap');
+});
+
+test('Podcaster accepts an exact cumulative listing and metadata budget and rejects +1 atomically', async () => {
+  const MiB = 1024 * 1024;
+  const scanCap = 8 * MiB;
+  const grants = [{ grantId: 'podcaster-test', stale: false }];
+  const listingBodies = [
+    { files: [], subFolders: ['Album-A', 'Album-B'] },
+    { files: ['metadata.json', 'Album-A.m4b'], subFolders: [] },
+    { files: ['metadata.json', 'Album-B.m4b'], subFolders: [] },
+  ];
+  const listingBytes = listingBodies.reduce((sum, body) => sum + new TextEncoder().encode(JSON.stringify(body)).byteLength, 0);
+  const metadataABytes = 4 * MiB;
+  const metadataBBytes = scanCap - listingBytes - metadataABytes;
+  assert.ok(metadataBBytes > 0 && metadataBBytes <= 4 * MiB);
+  let overflowSecondScan = false;
+  let metadataReads = 0;
+  const makeAlbumMetadata = (title, bytes) => podcasterPaddedJson(bytes, `{"title":"${title}","padding":"`, '"}');
+  const app = podcasterHarness({
+    grants,
+    onFetch({ url, response }) {
+      if (url.endsWith('/grants/')) return response(200, grants);
+      if (url.endsWith('/folder/podcaster-test/')) return response(200, listingBodies[0]);
+      const album = /\/folder\/podcaster-test\/(Album-[AB])$/.exec(url);
+      if (album) return response(200, listingBodies[album[1] === 'Album-A' ? 1 : 2]);
+      const metadata = /\/folder\/podcaster-test\/(Album-[AB])\/metadata\.json$/.exec(url);
+      if (metadata) {
+        metadataReads += 1;
+        const size = metadata[1] === 'Album-A'
+          ? metadataABytes
+          : metadataBBytes + (overflowSecondScan ? 1 : 0);
+        return response(200, null, makeAlbumMetadata(metadata[1], size), {}, { chunkSize: 64 * 1024 });
+      }
+      return undefined;
+    },
+  });
+  await app.initialize();
+  assert.equal(metadataReads, 2);
+  assert.equal(app.elements.get('#track-count').textContent, '2', 'the encoded listings and sidecars exactly fill the unknown-profile cumulative budget');
+
+  overflowSecondScan = true;
+  await app.elements.get('#scan-folder').dispatch('click');
+  assert.equal(metadataReads, 4, 'the second scan attempts exactly the sidecar that crosses the byte cap');
+  assert.equal(app.elements.get('#track-count').textContent, '2', 'the third sidecar exceeds the scan budget and cannot publish partial results');
+  assert.equal(app.elements.get('#status').dataset.kind, 'error');
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0);
+});
 
 test('Podcaster caps and renders chapters as text and only seeks the active track', async () => {
   const chapters = Array.from({ length: 105 }, (_, index) => ({
