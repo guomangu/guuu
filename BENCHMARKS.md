@@ -1973,3 +1973,60 @@ Les tests ciblés intégrés passent **93/93**; la suite Phase 5 sûre, exécut�
 dans un périmètre séparé qui recouvre le module preflight, passe **27/27**. Ces
 comptes ne s’additionnent pas. Les commandes et limites figurent dans
 [`QA_CYCLE79.md`](QA_CYCLE79.md).
+
+## Cycle 80 — budgets adaptatifs du Comic Reader
+
+### Audit et comparaison
+
+Avant ce cycle, le Comic Reader lisait jusqu’à 150 Mio d’archive compressée
+avec `response.arrayBuffer()`, puis vérifiait la taille; ses limites d’archive,
+de décompression et de pages étaient fixes. Les indices disponibles dans le
+navigateur ne permettent pas de connaître la mémoire libre ni le coût réel du
+décodage. JSZip reçoit l’archive complète, ce qui impose de conserver un buffer
+complet pour analyser le ZIP.
+
+| Source primaire | Constat pertinent | Décision et limite |
+|---|---|---|
+| [MDN — `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) | Valeur non standard, approximative et volontairement grossière pour la confidentialité; disponibilité limitée. | Utiliser au plus comme indice advisory de profil. Une valeur absente ou invalide doit choisir le profil inconnu prudent; elle n’est ni la RAM disponible ni une mesure de heap. |
+| [MDN — `Navigator.hardwareConcurrency`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/hardwareConcurrency) | Le nombre de processeurs logiques annoncé peut être inférieur au matériel réel. | Indice advisory seulement; aucune identification d’appareil ou déduction de type desktop/téléphone/TV. Aucun sniffing du user-agent. |
+| [MDN — `Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response), [Readable Streams](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API/Using_readable_streams) et [`ReadableStreamDefaultReader.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStreamDefaultReader/cancel) | Un corps de réponse lisible peut être consommé progressivement et son reader annulé. | Rejeter rapidement un `Content-Length` décimal fiable au-dessus du plafond, puis compter les octets effectivement reçus et annuler au dépassement. En absence de body lisible, échouer explicitement; ne pas revenir à une lecture `arrayBuffer()` non bornée. |
+| Contrat interne JSZip 3.10.1 et décompression du Comic Reader | Le ZIP doit être assemblé comme buffer complet; JSZip conserve aussi une vue/référence sur le buffer compressé tant que l’archive est ouverte. | Le budget compte la copie temporaire chunks→buffer et libère les chunks avant l’analyse JSZip. Le pic d’assemblage à 2× ne décrit pas la mémoire résidentielle du livre ouvert: un buffer compressé demeure ensuite référencé, avec les métadonnées et les images résidentes. Les allocations JSZip et du décodeur natif restent hors garantie. |
+
+Les caps mémoire dépendent uniquement de `deviceMemory`: absent, non fini ou
+`≤ 0` donne `unknown`; `0 < deviceMemory ≤ 2` donne `constrained`,
+`2 < deviceMemory < 8` donne `standard`, et `deviceMemory ≥ 8` donne
+`capable`. Le profil reste borné par les caps absolus même quand l’indice
+dépasse 8 Gio. L’indice `hardwareConcurrency` ne change aucun de ces caps; il
+permet deux décompressions simultanées uniquement pour le profil `capable` avec
+au moins six cœurs annoncés, sinon la concurrence reste à un. Aucun hint ne
+reconnaît la classe d’appareil. Les limites courantes sont sous les plafonds
+absolus existants :
+
+| Profil | Archive compressée (capacité assemblage transitoire) | Total décompressé estimé/réel | Pages | Image encodée | Pixels/image | Décompressions simultanées / ressources résidentes |
+|---|---:|---:|---:|---:|---:|---:|
+| `unknown` | 16 / 32 Mio | 64 Mio | 256 | 8 Mio | 2 MP | 1 / 1 |
+| `constrained` | 32 / 64 Mio | 96 Mio | 500 | 12 Mio | 4 MP | 1 / 2 |
+| `standard` | 64 / 128 Mio | 192 Mio | 1 000 | 24 Mio | 8 MP | 1 / 2 |
+| `capable` | 150 / 300 Mio | 500 Mio | 2 000 | 48 Mio | 16 MP | 1 ou 2* / 3 |
+
+Les plafonds absolus restent 150 Mio compressés, 500 Mio décompressés estimés,
+2 000 pages, 48 Mio encodés et 16 000 000 pixels par image, avec au plus deux
+décompressions et trois ressources résidentes. **Deux décompressions ne sont
+autorisées que si le profil mémoire est `capable` et que `hardwareConcurrency`
+annonce au moins six processeurs logiques; les cœurs ne modifient jamais les
+caps d’archive, de pages ou d’image. Une hint `deviceMemory` manquante conserve
+`unknown` pour les caps mémoire, même si les cœurs annoncés sont nombreux. Les
+octets d’archive sont comptés au fil du body, et le reader est annulé lorsque le
+cap du profil est dépassé. La copie chunks→buffer peut atteindre deux fois le
+cap compressé au pic d’assemblage; une fois le livre ouvert, JSZip conserve
+encore le buffer compressé avec ses métadonnées et les images résidentes. Ces
+caps bornent des entrées applicatives, pas le pic ou la durée de résidence de
+la RAM/heap du navigateur ou du système; le coût interne de JSZip et du décodage
+reste dépendant du runtime.
+
+Priorité retenue : **I=8, A=10, E=4, S=(I×A)/E=20**. Aucun code externe ni
+nouvelle dépendance n’est repris. Seuils, tests synthétiques et limites de
+validation sont consignés dans [`QA_CYCLE80.md`](QA_CYCLE80.md). Les quatre
+tests ciblés passent **35/35**; l’agrégat passe **6/6 suites**, dont Phase 4
+**181/181**. BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** faute de MCP exploitable et
+de preview disponible dans la session QA. Aucun test matériel ou Peergos réel.
