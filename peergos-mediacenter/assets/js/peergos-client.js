@@ -339,6 +339,22 @@
     return error;
   }
 
+  function textFileResponseError(kind, limit, status, endpoint) {
+    const messages = {
+      tooLarge: "Le fichier texte dépasse la limite de lecture sûre pour cet appareil.",
+      tooFragmented: "Le fichier texte est transmis sous trop de petits blocs.",
+      invalidStream: "Peergos a renvoyé un flux de fichier texte invalide.",
+      invalidUtf8: "Peergos a renvoyé du texte UTF-8 invalide.",
+      incompleteUtf8: "Peergos a renvoyé du texte UTF-8 incomplet.",
+      readFailed: "Le fichier texte n’a pas pu être lu complètement.",
+      streamUnavailable: "Peergos a renvoyé le fichier texte sans flux lisible.",
+    };
+    const code = kind === "tooLarge" ? "MEDIA_TEXT_FILE_TOO_LARGE" : "MEDIA_TEXT_FILE_INVALID";
+    const error = new PeergosApiError(messages[kind] || messages.readFailed, status, endpoint, code);
+    if (kind === "tooLarge") error.limit = limit;
+    return error;
+  }
+
   async function boundedPrivateJsonResponse(response, name, endpoint) {
     return boundedJsonResponse(response, endpoint, {
       limit: getDataBudget(name),
@@ -505,20 +521,22 @@
   async function readFile(grantId, relativePath, options) {
     const segments = safeSegments(relativePath || "", "relative path");
     const isMetadata = segments[segments.length - 1] === "metadata.json";
-    const requestedLimit = options && Object.prototype.hasOwnProperty.call(options, "maxBytes")
+    const hasRequestedLimit = options && Object.prototype.hasOwnProperty.call(options, "maxBytes");
+    const requestedLimit = hasRequestedLimit
       ? options.maxBytes
       : getMetadataFileBudget();
-    if (isMetadata && (!Number.isSafeInteger(requestedLimit) || requestedLimit <= 0)) {
-      throw new TypeError("Metadata read maxBytes must be a positive safe integer");
+    if (!Number.isSafeInteger(requestedLimit) || requestedLimit <= 0) {
+      throw new TypeError("Text file read maxBytes must be a positive safe integer");
     }
     const endpoint = grantUrl(grantId, relativePath);
     const response = await expectOk(endpoint, { method: "GET" });
-    if (!isMetadata) return response.text();
     const limit = Math.min(getMetadataFileBudget(), requestedLimit);
     const result = await boundedResponseText(response, endpoint, {
       limit,
-      maxDepth: MAX_METADATA_JSON_DEPTH,
-      error: (kind, maxBytes, status, url) => metadataResponseError(kind, maxBytes, status, url),
+      ...(isMetadata ? { maxDepth: MAX_METADATA_JSON_DEPTH } : {}),
+      error: (kind, maxBytes, status, url) => isMetadata
+        ? metadataResponseError(kind, maxBytes, status, url)
+        : textFileResponseError(kind, maxBytes, status, url),
     });
     return result.text;
   }
