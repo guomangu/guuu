@@ -2306,7 +2306,7 @@ laisser `aria-busy` sur le bouton de B, sans expliquer ce délai.
 
 | Source primaire | Constat utilisé | Décision et limite |
 |---|---|---|
-| [W3C WAI-ARIA 1.2 — `status`](https://www.w3.org/TR/wai-aria-1.2/) | `status` est une région live pour un message d’information; elle annonce poliment sans déplacer le focus. | Donner à l’état de sauvegarde un rôle `status` et un `aria-live="polite"`, afin d’expliquer l’attente et les modifications non enregistrées. |
+| [W3C WAI-ARIA 1.2 — `status`](https://www.w3.org/TR/wai-aria-1.2/) | `status` est une région live pour un message d’information; elle annonce poliment sans déplacer le focus. | Utiliser une région dédiée pour signaler le début et le résultat des PUT/POST devenus des écritures en arrière-plan, sans écraser le statut de navigation ni déplacer le focus. |
 | [W3C WCAG Technique ARIA22 — `role=status`](https://www.w3.org/WAI/WCAG21/Techniques/aria/ARIA22) | Les mises à jour annoncées comme statut sont perceptibles avec les technologies d’assistance sans que l’utilisateur doive déplacer le focus. | Présenter séparément l’attente d’un PUT antérieur et l’état dirty de B; la technique d’implémentation ne prouve pas une compatibilité avec tous les lecteurs d’écran. |
 
 Priorité retenue **I=6, A=10, E=2, S=(I×A)/E=30**. Le single-flight des PUT
