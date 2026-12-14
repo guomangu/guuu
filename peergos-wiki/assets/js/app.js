@@ -15,15 +15,34 @@
     const settings = options || {};
     const isDirty = typeof settings.isDirty === 'function' ? settings.isDirty : () => false;
     const confirmAction = typeof settings.confirm === 'function' ? settings.confirm : () => false;
-    const schedule = typeof settings.setTimeout === 'function' ? settings.setTimeout : window.setTimeout.bind(window);
-    const cancel = typeof settings.clearTimeout === 'function' ? settings.clearTimeout : window.clearTimeout.bind(window);
     let approvedUnload = false;
     let approvalTimer = null;
+    let approvalTimerScheduled = false;
+
+    function scheduleExpiry(callback) {
+      try {
+        if (typeof settings.setTimeout === 'function') return { scheduled: true, id: settings.setTimeout(callback, 1500) };
+        if (typeof window === 'object' && typeof window.setTimeout === 'function') return { scheduled: true, id: window.setTimeout(callback, 1500) };
+        if (typeof globalThis === 'object' && typeof globalThis.setTimeout === 'function') return { scheduled: true, id: globalThis.setTimeout(callback, 1500) };
+      } catch (error) {
+        return { scheduled: false, id: null };
+      }
+      return { scheduled: false, id: null };
+    }
+
+    function cancelExpiry(timerId) {
+      try {
+        if (typeof settings.clearTimeout === 'function') settings.clearTimeout(timerId);
+        else if (typeof window === 'object' && typeof window.clearTimeout === 'function') window.clearTimeout(timerId);
+        else if (typeof globalThis === 'object' && typeof globalThis.clearTimeout === 'function') globalThis.clearTimeout(timerId);
+      } catch { /* Expiry still clears the token when no cancel API is exposed. */ }
+    }
 
     function clearApproval() {
       approvedUnload = false;
-      if (approvalTimer !== null) cancel(approvalTimer);
+      if (approvalTimerScheduled) cancelExpiry(approvalTimer);
       approvalTimer = null;
+      approvalTimerScheduled = false;
     }
 
     function consumeApprovedUnload() {
@@ -43,9 +62,15 @@
       }
       clearApproval();
       approvedUnload = true;
-      approvalTimer = schedule(clearApproval, 1500);
+      const expiry = scheduleExpiry(clearApproval);
+      approvalTimer = expiry.id;
+      approvalTimerScheduled = expiry.scheduled;
       try {
         action();
+        // A missing timer API is tolerated by Peergos harnesses. The shell's
+        // iframe navigation fires beforeunload synchronously; if it does not,
+        // clear the token here so it cannot suppress a later unrelated unload.
+        if (!approvalTimerScheduled && approvedUnload) clearApproval();
         return true;
       } catch (error) {
         clearApproval();
