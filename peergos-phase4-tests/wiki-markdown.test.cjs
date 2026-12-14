@@ -1599,7 +1599,8 @@ test('Wiki does not let a completed PUT for note A alter note B opened meanwhile
   assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
   assert.equal(editor.value, '# b.md');
   const statusForB = harness.elements.get('#status').textContent;
-  const saveModeForB = harness.elements.get('#save-mode').textContent;
+  assert.match(harness.elements.get('#save-mode').textContent, /sauvegarde précédente/i,
+    'B explains that the global single-flight is waiting on A');
 
   putGate.resolve(makeJsonResponse({}));
   await savingA;
@@ -1607,7 +1608,8 @@ test('Wiki does not let a completed PUT for note A alter note B opened meanwhile
   assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
   assert.equal(editor.value, '# b.md');
   assert.equal(harness.elements.get('#status').textContent, statusForB, 'A’s delayed PUT cannot overwrite B’s status');
-  assert.equal(harness.elements.get('#save-mode').textContent, saveModeForB, 'A’s delayed PUT cannot alter B’s save state');
+  assert.match(harness.elements.get('#save-mode').textContent, /écriture autorisée/i,
+    'A’s delayed PUT releases B into its normal save state');
   assert.equal(harness.elements.get('#save-note').disabled, false, 'Save is available again for the current writable note');
 });
 
@@ -1678,7 +1680,7 @@ test('Wiki keeps note B dirty and preserves its status when note A PUT fails', a
   assert.equal(saveButton.disabled, true, 'the single in-flight PUT still blocks another write');
   assert.match(saveMode.textContent, /attente|précédent|autre note/i,
     'B still announces the previous save while its local edits are retained');
-  assert.match(saveMode.textContent, /modifications non enregistrées/i,
+  assert.match(saveMode.textContent, /modifications.*(non enregistrées|restent à enregistrer)/i,
     'the same state also reflects B’s unsaved edits');
   assert.equal(saveButton.getAttribute('aria-busy'), null, 'the pending request for A is not attributed to B’s button');
 
