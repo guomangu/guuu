@@ -254,8 +254,10 @@ def _validate_references(app: str, root: Path, data: dict[str, Any], files: tupl
     if parser.has_base:
         raise BundleError(f"{app}: a base element makes asset resolution ambiguous.")
     allowed = set(files) | ({GENERATED_ASSETS[app]} if app in GENERATED_ASSETS else set())
-    for ref in [*parser.refs, *_icon_refs(data)]:
+    for ref in parser.refs:
         _check_ref(html_path, ref, root, allowed)
+    for ref in _icon_refs(data):
+        _check_ref(root / "peergos-app.json", ref, root, allowed)
 
     css_url = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
     css_import = re.compile(r"@import\s+(?:url\(\s*)?(['\"])(.*?)\1\s*\)?", re.I)
