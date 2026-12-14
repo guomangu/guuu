@@ -20,6 +20,8 @@
   });
   const HARD_MAX_DIRECTORY_RESPONSE_BYTES = 256 * 1024;
   const HARD_MAX_DIRECTORY_SCAN_BYTES = 8 * MIB;
+  const HARD_MAX_DIRECTORY_SCAN_DIRECTORIES = 800;
+  const HARD_MAX_DIRECTORY_SCAN_FILES = 4000;
   const DIRECTORY_RESPONSE_BYTE_BUDGETS = Object.freeze({
     unknown: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
     constrained: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
@@ -58,6 +60,8 @@
       profile,
       maxResponseBytes: Math.min(DIRECTORY_RESPONSE_BYTE_BUDGETS[profile], HARD_MAX_DIRECTORY_RESPONSE_BYTES),
       maxScanBytes: Math.min(DIRECTORY_SCAN_BYTE_BUDGETS[profile], HARD_MAX_DIRECTORY_SCAN_BYTES),
+      maxDirectories: HARD_MAX_DIRECTORY_SCAN_DIRECTORIES,
+      maxFiles: HARD_MAX_DIRECTORY_SCAN_FILES,
     });
   }
 
@@ -78,6 +82,8 @@
     ...DIRECTORY_RESOURCE_BUDGET,
     hardMaxResponseBytes: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
     hardMaxScanBytes: HARD_MAX_DIRECTORY_SCAN_BYTES,
+    hardMaxDirectories: HARD_MAX_DIRECTORY_SCAN_DIRECTORIES,
+    hardMaxFiles: HARD_MAX_DIRECTORY_SCAN_FILES,
     select: selectWikiDirectoryResourceBudget,
   });
 
@@ -123,7 +129,32 @@
   }
 
   function newDirectoryScanBudget() {
-    return { maxBytes: DIRECTORY_RESOURCE_BUDGET.maxScanBytes, usedBytes: 0 };
+    return {
+      maxBytes: DIRECTORY_RESOURCE_BUDGET.maxScanBytes,
+      usedBytes: 0,
+      maxDirectories: HARD_MAX_DIRECTORY_SCAN_DIRECTORIES,
+      scannedDirectories: 0,
+      maxFiles: HARD_MAX_DIRECTORY_SCAN_FILES,
+      scannedFiles: 0,
+    };
+  }
+
+  function recordScannedDirectory(scanBudget) {
+    if (scanBudget.scannedDirectories >= scanBudget.maxDirectories) {
+      throw new Error('L’indexation a atteint le nombre maximal de dossiers. Le catalogue actuel est conservé.');
+    }
+    scanBudget.scannedDirectories += 1;
+  }
+
+  function assertScannedFileCapacity(scanBudget) {
+    if (scanBudget.scannedFiles >= scanBudget.maxFiles) {
+      throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
+    }
+  }
+
+  function recordScannedFile(scanBudget) {
+    assertScannedFileCapacity(scanBudget);
+    scanBudget.scannedFiles += 1;
   }
 
   async function cancelDirectoryReader(reader, body, reason) {
@@ -357,23 +388,21 @@
   async function scanGrant(grant, scanBudget = newDirectoryScanBudget()) {
     const files = [];
     const visited = new Set();
-    let directories = 0;
     async function walk(path, depth) {
       if (visited.has(path)) return;
       if (depth > 12) throw new Error('L’indexation a atteint la profondeur maximale du dossier. Le catalogue actuel est conservé.');
-      if (directories >= 800) throw new Error('L’indexation a atteint le nombre maximal de dossiers. Le catalogue actuel est conservé.');
-      if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
-      directories += 1; visited.add(path);
+      recordScannedDirectory(scanBudget);
+      visited.add(path);
       const listing = await folderListing(grantUrl(grant.grantId, path), scanBudget);
       for (const name of listing.files) {
         if (typeof name !== 'string' || !markdownPath(name)) continue;
-        if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
         const relativePath = path ? `${path}/${name}` : name;
         relativeSegments(relativePath);
+        assertScannedFileCapacity(scanBudget);
         files.push({ mode: 'grant', grantId: grant.grantId, relativePath, title: name });
+        recordScannedFile(scanBudget);
       }
       for (const folder of listing.subFolders) {
-        if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
         const child = path ? `${path}/${folder}` : folder;
         relativeSegments(child);
         await walk(child, depth + 1);
@@ -386,23 +415,21 @@
   async function scanDirectFolder(path, scanBudget = newDirectoryScanBudget()) {
     const files = [];
     const visited = new Set();
-    let directories = 0;
     async function walk(folder, depth) {
       if (visited.has(folder)) return;
       if (depth > 12) throw new Error('L’indexation a atteint la profondeur maximale du dossier. Le catalogue actuel est conservé.');
-      if (directories >= 800) throw new Error('L’indexation a atteint le nombre maximal de dossiers. Le catalogue actuel est conservé.');
-      if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
-      directories += 1; visited.add(folder);
+      recordScannedDirectory(scanBudget);
+      visited.add(folder);
       const listing = await folderListing(directUrl(folder), scanBudget);
       for (const name of listing.files) {
         if (typeof name !== 'string' || !markdownPath(name)) continue;
-        if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
         const fullPath = `${folder.replace(/\/$/, '')}/${name}`;
         absoluteSegments(fullPath);
+        assertScannedFileCapacity(scanBudget);
         files.push({ mode: 'direct-readonly', directPath: fullPath, title: fullPath.split('/').pop() });
+        recordScannedFile(scanBudget);
       }
       for (const child of listing.subFolders) {
-        if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
         await walk(`${folder.replace(/\/$/, '')}/${child}`, depth + 1);
       }
     }
