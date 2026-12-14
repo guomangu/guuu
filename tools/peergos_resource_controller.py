@@ -404,15 +404,28 @@ def _safe_stop_own_container(
     container_id: str,
     command_runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    if CONTAINER_ID_RE.fullmatch(container_id):
-        try:
-            command_runner(
-                ["podman", "stop", "--time", "10", container_id],
-                capture_output=True, text=True, check=False, timeout=20,
-                env=_process_environment(),
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
+    if not CONTAINER_ID_RE.fullmatch(container_id):
+        raise ResourceBudgetError("Refusing to stop Peergos without a valid immutable container ID.")
+    try:
+        command_runner(
+            ["podman", "stop", "--time", "10", container_id],
+            capture_output=True, text=True, check=False, timeout=20,
+            env=_process_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        # A failed stop command is not proof that the target remains running;
+        # the immutable ID is inspected below before reporting cleanup.
+        pass
+    try:
+        running = _container_running(container_id, command_runner)
+    except ResourceBudgetError:
+        raise ResourceBudgetError(
+            "Could not verify that the controlled Peergos container stopped; inspect its state before proceeding."
+        ) from None
+    if running:
+        raise ResourceBudgetError(
+            "The controlled Peergos container is still running after stop; inspect its state before proceeding."
+        )
 
 
 def _write_ready_file(path: Path) -> None:
