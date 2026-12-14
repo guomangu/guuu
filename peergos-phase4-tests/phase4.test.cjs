@@ -464,7 +464,9 @@ function kanbanBoardPayloadAtBytes(targetBytes, cardCount = 900) {
   let remaining = targetBytes - bytes;
   assert.ok(remaining >= 0, 'base Kanban fixture must fit the byte target');
   const candidates = board.columns.flatMap((column) => column.cards);
-  for (const card of candidates) {
+  // Keep the first card below its field limit: save tests edit that card to
+  // prove the UTF-8 payload guard runs before the outgoing PUT.
+  for (const card of candidates.reverse()) {
     if (remaining === 0) break;
     const additional = Math.min(1000, remaining);
     card.description += 'x'.repeat(additional);
@@ -1019,7 +1021,8 @@ test('Kanban new-file placeholder is empty and the app validates persisted board
   assert.equal(fs.statSync(path.join(repoRoot, 'peergos-kanban/assets/board.kanban')).size, 0);
   const source = kanbanAppSource();
   assert.match(source, /function validateBoard\(value\)/);
-  assert.match(source, /columns\.length > 30/);
+  assert.match(source, /const MAX_COLUMNS = 30;/);
+  assert.match(source, /columns\.length > MAX_COLUMNS/);
   assert.doesNotMatch(source, /cards\.slice\(0,\s*500\)/, 'invalid imports are rejected, never silently truncated');
 });
 
@@ -1184,7 +1187,7 @@ test('Kanban never truncates imported card arrays or overlong fields', async (t)
       await harness.initialize();
       assert.equal(harness.elements.get('#mode').textContent, 'Fichier Kanban non chargé');
       assert.equal(harness.elements.get('#export').disabled, true);
-      assert.match(harness.elements.get('#status').textContent, /invalide|limite|format/i);
+      assert.match(harness.elements.get('#status').textContent, /invalide|limite|format|500 cartes/i);
       assert.deepEqual(harness.fetchCalls.map((request) => request.method), ['GET'], 'invalid data is never rewritten or exported');
     });
   }
@@ -1519,7 +1522,7 @@ test('Kanban preserves raw Markdown through file import, card editing, save, exp
   await new Promise((resolve) => setImmediate(resolve));
 
   const apiSave = first.fetchCalls.find((request) => request.method === 'PUT' && request.url.endsWith('/share/notes.kanban'));
-  assert.ok(apiSave, 'editing saves to the opened .kanban path');
+  assert.ok(apiSave, `editing saves to the opened .kanban path (status: ${first.elements.get('#status').textContent})`);
   assert.equal(JSON.parse(apiSave.body).columns[0].cards[0].description, editedMarkdown);
 
   await first.elements.get('#export').dispatch('click');
