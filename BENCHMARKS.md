@@ -2178,3 +2178,46 @@ passent. BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : après HTTP 521 sur
 Peergos, grant, secret, S3, service ou média n'a été touché; les tests client
 ne prouvent aucun plafond serveur. AnythingLLM n'est pas configuré. Voir
 [`QA_CYCLE84.md`](QA_CYCLE84.md).
+
+## Cycle 85 — limites cumulatives du scan Wiki multi-grants
+
+### Audit et comparaison
+
+Le scan partageait déjà un budget d’octets entre les listings, mais chaque
+appel à `scanGrant()` remettait ses compteurs de dossiers et de notes à zéro.
+Un rafraîchissement qui combinait plusieurs grants pouvait donc dépasser les
+limites de 800 dossiers et 4 000 notes. Le scan d’un grant choisi et celui d’un
+dossier direct sont des opérations distinctes et gardent leur budget propre.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [OWASP API Security Top 10 — API4:2023, Unrestricted Resource Consumption](https://api-security.owasp.org/editions/2023/en/0xa4-unrestricted-resource-consumption/) | Le risque inclut les limites absentes ou inadaptées du nombre d’opérations par requête et de résultats retournés; OWASP recommande des limites de taille, de fréquence et de résultats. | Appliquer une enveloppe de dossiers et de notes à toute l’opération `refresh()`, car elle agrège plusieurs grants. OWASP ne fixe pas de seuil universel; les routes Peergos restent hors de contrôle de ce dépôt. |
+| [MDN — Using the Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch) | Le corps Fetch est un flux; MDN décrit le traitement incrémental comme plus économe en mémoire que le tamponnage complet. | Conserver les listings séquentiels, le budget d’octets déjà partagé et ajouter les deux compteurs au même objet de scan; aucun nouveau mécanisme de buffer ni de dépendance. |
+
+### Priorisation et contrat retenu
+
+Priorité : **I=8, A=10, E=3, S=(I×A)/E=26,7**. Les plafonds conservés
+sont **800 dossiers** et **4 000 entrées Markdown** par scan complet. Le
+compteur de notes couvre les entrées de catalogue de tous les grants; le
+4 001e fichier Markdown provoque un échec avant son ajout. Le 4 000e est
+accepté si aucun autre fichier ne suit, y compris si d’autres dossiers vides
+doivent être examinés. Le compteur de dossiers s’arrête avant la requête du
+801e dossier. Les erreurs ne publient aucun résultat partiel et préservent les
+grants, le catalogue et le contexte direct précédents. Ces limites sont des
+plafonds côté client; elles ne prouvent aucun quota du Service Worker ou du
+stockage Peergos.
+
+Les régressions synthétiques vérifient 800 dossiers cumulés et l’absence du
+801e GET, le cas exact de 4 000 notes sur deux grants, le rejet de la 4 001e
+et l’atomicité des états. Chaque réponse de fixture reste sous 256 Kio et le
+cumul de fixture sous le budget conservateur de 1 Mio. Wiki ciblé **32/32**;
+Phase 4 **208/208 sur 12 fichiers**; `tools/run_validation.py` **6/6 PASS**
+(P3 135, calendrier 23, Phase 4 208, Preview 61, Phase 5 sûre 27, audit
+permissions 8; comptes de suites distincts). `node --check` et
+`git diff --check` PASS.
+
+BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : un essai antérieur de `guuu.fr` a
+retourné HTTP 521 et aucune requête supplémentaire n’a été faite. Aucun
+serveur Peergos, grant réel, stockage S3, secret ou média utilisateur n’a été
+touché. Les sources guident l’enveloppe locale; elles ne valident pas la
+disponibilité ou les limites du service Peergos. Voir [`QA_CYCLE85.md`](QA_CYCLE85.md).
