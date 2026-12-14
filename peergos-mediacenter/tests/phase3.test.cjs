@@ -454,6 +454,43 @@ function exactLengthDirectoryListing(byteLength) {
   return bytes;
 }
 
+function exactLengthMetadata(byteLength, title = 'Metadata') {
+  const prefix = JSON.stringify({ type: 'movie', title }).slice(0, -1) + ',"padding":"';
+  const suffix = '"}';
+  const paddingBytes = byteLength - new TextEncoder().encode(prefix + suffix).byteLength;
+  assert.ok(paddingBytes >= 0, 'requested metadata fixture must fit its JSON wrapper');
+  const json = prefix + 'x'.repeat(paddingBytes) + suffix;
+  const bytes = new TextEncoder().encode(json);
+  assert.equal(bytes.byteLength, byteLength);
+  return { json, bytes };
+}
+
+function maximumSchemaMusicMetadata() {
+  const firstAudioFile = `🎼${'🎼'.repeat(239)}-0000.mp3`;
+  return {
+    schemaVersion: 1,
+    type: 'music',
+    title: 'T'.repeat(300),
+    artist: 'A'.repeat(300),
+    album: 'B'.repeat(300),
+    audioFile: firstAudioFile,
+    overview: 'é'.repeat(20000),
+    genres: Array.from({ length: 30 }, (_, index) => `G${String(index).padStart(98, 'x')}`),
+    cast: Array.from({ length: 50 }, (_, index) => `C${String(index).padStart(198, 'x')}`),
+    tracks: Array.from({ length: 1000 }, (_, index) => ({
+      audioFile: `🎼${'🎼'.repeat(239)}-${String(index).padStart(4, '0')}.mp3`,
+      title: '🎬'.repeat(300),
+      trackNumber: index + 1,
+      discNumber: 999,
+    })),
+    subtitles: Array.from({ length: 32 }, (_, index) => ({
+      file: `${'🎞'.repeat(240)}-${String(index).padStart(3, '0')}.vtt`,
+      lang: 'fr-CA',
+      label: 'S'.repeat(100),
+    })),
+  };
+}
+
 function exactLengthGrantList(byteLength) {
   const prefix = '[{"grantId":"stale-grant","path":"","write":false,"persist":false,"granted":1,"stale":true,"padding":"';
   const suffix = '"}]';
@@ -510,7 +547,7 @@ function loadMediaScanner(fetchImpl, testLimits = {}) {
   vm.createContext(context);
   let scannerSource = fs.readFileSync(path.join(appRoot, 'assets/js/scanner.js'), 'utf8');
   for (const [name, value] of Object.entries(testLimits)) {
-    assert.ok(['MAX_DEPTH', 'MAX_DIRECTORIES', 'MAX_ITEMS'].includes(name), `unsupported test-only scanner limit: ${name}`);
+    assert.ok(['MAX_DEPTH', 'MAX_DIRECTORIES', 'MAX_ITEMS', 'MAX_METADATA_SCAN_BYTES'].includes(name), `unsupported test-only scanner limit: ${name}`);
     assert.ok(Number.isInteger(value) && value >= 0, `invalid test-only scanner limit: ${name}`);
     const declaration = new RegExp(`const ${name} = \\d+;`, 'g');
     assert.equal([...scannerSource.matchAll(declaration)].length, 1, `${name} must have exactly one scanner declaration`);
@@ -1553,6 +1590,215 @@ test('Media Center grants and folder listings stay within adaptive streamed JSON
     await assert.rejects(harness.hooks.refreshGrants());
 
     assert.strictEqual(harness.hooks.state.grants, previousGrants);
+  });
+});
+
+test('Media Center metadata sidecars are bounded before decoding and parsing', async (t) => {
+  const mebibyte = 1024 * 1024;
+
+  await t.test('schema-max 1,000-track album fits the hard per-file cap', async () => {
+    let response;
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    window.navigator = { deviceMemory: 16 };
+    const cap = window.PeergosClient.getMetadataFileBudget(16);
+    assert.equal(cap, 4 * mebibyte, 'schema-max sidecars have a fixed 4 MiB hard ceiling');
+
+    const metadata = maximumSchemaMusicMetadata();
+    const serialized = JSON.stringify(metadata);
+    const bytes = new TextEncoder().encode(serialized);
+    assert.equal(metadata.tracks.length, 1000);
+    assert.ok(bytes.byteLength > 2 * mebibyte, 'fixture exercises the schema maximum rather than a compact album');
+    assert.ok(bytes.byteLength < cap, 'schema-max album remains below the hard per-file cap');
+    response = streamedJsonResponse(bytes, { contentLength: bytes.byteLength, chunkBytes: 64 * 1024 });
+
+    const result = await window.PeergosClient.readFile('music-grant', 'Albums/Album/metadata.json');
+    assert.equal(result, serialized, 'sidecar is returned intact without Response.text()');
+    assert.equal(JSON.parse(result).tracks.length, 1000);
+  });
+
+  await t.test('exact per-call byte cap is accepted and a stream at cap plus one is cancelled', async (t) => {
+    const callCap = 128;
+    const exact = exactLengthMetadata(callCap, 'Exact boundary');
+    let response;
+    const exactWindow = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    exactWindow.navigator = {};
+    response = streamedJsonResponse(exact.bytes, { contentLength: callCap, chunkBytes: 17 });
+    assert.equal(await exactWindow.PeergosClient.readFile('grant', 'Album/metadata.json', { maxBytes: callCap }), exact.json);
+
+    for (const [label, contentLength] of [['absent', null], ['underreported', 1]]) {
+      await t.test(label, async () => {
+        let cancels = 0;
+        let reads = 0;
+        const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+        clientWindow.navigator = {};
+        response = streamedJsonResponse(exactLengthMetadata(callCap + 1).bytes, {
+          contentLength,
+          chunkBytes: 13,
+          onRead() { reads += 1; },
+          onCancel() { cancels += 1; },
+        });
+        await assert.rejects(
+          clientWindow.PeergosClient.readFile('grant', 'Album/metadata.json', { maxBytes: callCap }),
+          (error) => error.code === 'MEDIA_METADATA_FILE_TOO_LARGE' && error.limit === callCap,
+        );
+        assert.ok(reads > 0, 'actual streamed bytes are counted despite absent or false Content-Length');
+        assert.ok(cancels > 0, 'oversized body is cancelled');
+      });
+    }
+  });
+
+  await t.test('declared oversize rejects before reading and cancels promptly', async () => {
+    let reads = 0;
+    let cancels = 0;
+    let response;
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    window.navigator = {};
+    response = streamedJsonResponse(new TextEncoder().encode('{"title":"Small"}'), {
+      contentLength: 129,
+      chunkBytes: 16,
+      onRead() { reads += 1; },
+      onCancel() { cancels += 1; },
+    });
+    await assert.rejects(
+      window.PeergosClient.readFile('grant', 'Album/metadata.json', { maxBytes: 128 }),
+      (error) => error.code === 'MEDIA_METADATA_FILE_TOO_LARGE',
+    );
+    assert.equal(reads, 0);
+    assert.ok(cancels > 0);
+  });
+
+  await t.test('missing, malformed and excessively fragmented streams fail closed', async (t) => {
+    const cases = [
+      ['missing body', () => ({ ok: true, status: 200, headers: { get: () => null }, body: null, async text() { throw new Error('unbounded text fallback forbidden'); } })],
+      ['invalid UTF-8', () => streamedJsonResponse(Uint8Array.from([0x7b, 0x22, 0x74, 0x69, 0x74, 0x6c, 0x65, 0x22, 0x3a, 0x22, 0xc3, 0x22, 0x7d]))],
+      ['fragment flood', () => streamedJsonResponse(new TextEncoder().encode('x'.repeat(9000)), { chunkBytes: 1 })],
+    ];
+    for (const [label, createResponse] of cases) {
+      await t.test(label, async () => {
+        const window = loadBrowserScript('assets/js/peergos-client.js', async () => createResponse());
+        window.navigator = {};
+        await assert.rejects(window.PeergosClient.readFile('grant', 'Album/metadata.json'));
+      });
+    }
+  });
+});
+
+test('scanner applies a cumulative metadata budget without publishing partial catalogs', async (t) => {
+  const albumNames = ['Album A', 'Album B'];
+
+  function makeScanFetch(sidecars, metadataCalls = []) {
+    const base = '/peergos-api/v0/folder/metadata-grant/';
+    return async (url) => {
+      const requestUrl = decodeURIComponent(String(url));
+      if (requestUrl === base) return jsonResponse({ files: [], subFolders: albumNames });
+      for (const albumName of albumNames) {
+        const albumPath = `${base}${albumName}`;
+        if (requestUrl === albumPath) {
+          return jsonResponse({ files: [`${albumName}.mp3`, 'metadata.json'], subFolders: [] });
+        }
+        if (requestUrl === `${albumPath}/metadata.json`) {
+          metadataCalls.push(requestUrl);
+          return streamedJsonResponse(sidecars[albumName].bytes, {
+            contentLength: sidecars[albumName].bytes.byteLength,
+            chunkBytes: 31,
+          });
+        }
+      }
+      return jsonResponse({}, 404);
+    };
+  }
+
+  const sidecars = {
+    'Album A': exactLengthMetadata(128, 'Album A'),
+    'Album B': exactLengthMetadata(192, 'Album B'),
+  };
+  const exactScanBytes = sidecars['Album A'].bytes.byteLength + sidecars['Album B'].bytes.byteLength;
+
+  await t.test('metadata total exactly at the scan budget completes', async () => {
+    const metadataCalls = [];
+    const { window, scanner } = loadMediaScanner(makeScanFetch(sidecars, metadataCalls), {
+      MAX_METADATA_SCAN_BYTES: exactScanBytes,
+    });
+    window.navigator = {};
+    const records = await scanner.scan(window.PeergosClient, [{ grantId: 'metadata-grant', stale: false }]);
+    assert.equal(records.length, 2);
+    assert.deepEqual(metadataCalls, [
+      '/peergos-api/v0/folder/metadata-grant/Album A/metadata.json',
+      '/peergos-api/v0/folder/metadata-grant/Album B/metadata.json',
+    ]);
+    assert.deepEqual(Array.from(records, (record) => record.title), ['Album A', 'Album B']);
+  });
+
+  await t.test('one byte beyond the cumulative budget preserves the previous UI catalog and sends no PUT', async () => {
+    const metadataCalls = [];
+    const writes = [];
+    const { window, scanner } = loadMediaScanner(makeScanFetch(sidecars, metadataCalls), {
+      MAX_METADATA_SCAN_BYTES: exactScanBytes - 1,
+    });
+    window.navigator = {};
+    const harness = loadCatalogSaveHarness({ scanner });
+    const oldCatalog = [{
+      id: 'existing', type: 'movie', title: 'Catalogue existant', grantId: 'metadata-grant',
+      relativePath: 'Existing/film.mp4', mediaPath: 'Existing/film.mp4', addedAt: 123,
+    }];
+    harness.hooks.state.items = oldCatalog;
+    harness.hooks.renderHome();
+    harness.hooks.renderLibrary();
+    const previousHome = harness.getElement('#recent-row').textContent;
+    const previousLibrary = harness.getElement('#library-grid').textContent;
+    harness.hooks.state.client = Object.assign({}, window.PeergosClient, {
+      async writeData(name, value) { writes.push({ name, value: catalogSnapshot(value) }); },
+    });
+
+    await harness.hooks.scanLibrary();
+
+    assert.strictEqual(harness.hooks.state.items, oldCatalog);
+    assert.equal(harness.getElement('#recent-row').textContent, previousHome);
+    assert.equal(harness.getElement('#library-grid').textContent, previousLibrary);
+    assert.equal(writes.length, 0);
+    assert.equal(metadataCalls.length, 2, 'the second sidecar is cancelled at the exact remaining scan budget');
+    assert.match(harness.getElement('#status-banner').textContent, /métadonn|partiel|limite/i);
+  });
+
+  await t.test('an individually oversized or invalid sidecar falls back to a safe filename', async (t) => {
+    const malformedBytes = new TextEncoder().encode('{"type":"movie","title":"Ignore this metadata"');
+    const scenarios = [
+      ['oversized individual sidecar', Object.assign(new Error('metadata sidecar too large'), { code: 'MEDIA_METADATA_FILE_TOO_LARGE', limit: 16 })],
+      ['malformed JSON sidecar', null],
+    ];
+    for (const [label, readError] of scenarios) {
+      await t.test(label, async () => {
+        const { window, scanner } = loadMediaScanner(async (url) => {
+          if (String(url).endsWith('/')) return jsonResponse({ files: ['Fallback.mp4', 'metadata.json'], subFolders: [] });
+          if (String(url).endsWith('/metadata.json')) {
+            if (readError) throw readError;
+            return streamedJsonResponse(malformedBytes);
+          }
+          return jsonResponse({}, 404);
+        }, { MAX_METADATA_SCAN_BYTES: 1024 });
+        window.navigator = {};
+        const client = readError
+          ? Object.assign({}, window.PeergosClient, { async readFile() { throw readError; } })
+          : window.PeergosClient;
+        const records = await scanner.scan(client, [{ grantId: 'metadata-grant', stale: false }]);
+        assert.equal(records.length, 1);
+        assert.equal(records[0].title, 'Fallback');
+      });
+    }
+  });
+
+  await t.test('metadata JSON nesting beyond the safety depth falls back without aborting the media scan', async () => {
+    const nestedValue = '['.repeat(128) + '0' + ']'.repeat(128);
+    const bytes = new TextEncoder().encode(`{"type":"movie","title":"Must not be used","nested":${nestedValue}}`);
+    const { window, scanner } = loadMediaScanner(async (url) => {
+      if (String(url).endsWith('/')) return jsonResponse({ files: ['Fallback.mp4', 'metadata.json'], subFolders: [] });
+      if (String(url).endsWith('/metadata.json')) return streamedJsonResponse(bytes);
+      return jsonResponse({}, 404);
+    }, { MAX_METADATA_SCAN_BYTES: 1024 * 1024 });
+    window.navigator = {};
+    const records = await scanner.scan(window.PeergosClient, [{ grantId: 'metadata-grant', stale: false }]);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].title, 'Fallback');
   });
 });
 
