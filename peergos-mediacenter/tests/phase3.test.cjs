@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
+const { TextEncoder } = require('node:util');
 
 const appRoot = path.resolve(__dirname, '..');
 
@@ -2333,10 +2335,13 @@ test('Resume row updates on Home return but stays untouched during hidden player
     addedAt: 1,
   };
   harness.hooks.state.items = [itemA, itemB];
+  await harness.hooks.prepareProgressKeys([itemA, itemB]);
+  const keyA = harness.hooks.getProgressStorageKey(itemA);
+  const keyB = harness.hooks.getProgressStorageKey(itemB);
   harness.hooks.state.progressReady = true;
   harness.hooks.state.progress = {
     items: {
-      [itemB.mediaPath]: { positionSeconds: 20, durationSeconds: 120, updatedAt: 200, completed: false },
+      [keyB]: { positionSeconds: 20, durationSeconds: 120, updatedAt: 200, completed: false },
     },
   };
   const writes = [];
@@ -2380,7 +2385,7 @@ test('Resume row updates on Home return but stays untouched during hidden player
   await player.onpause();
   assert.equal(writes.length, 1, 'pause sends exactly its progress checkpoint');
   assert.equal(writes[0].name, 'watch-progress.json');
-  assert.equal(harness.hooks.state.progress.items[itemA.mediaPath].positionSeconds, 30);
+  assert.equal(harness.hooks.state.progress.items[keyA].positionSeconds, 30);
   assert.deepEqual(rowTitles(), ['Film B'], 'a pause in the player leaves the hidden Home row unchanged');
   assert.equal(continueRenders(), 0, 'progress persistence does not render a hidden Resume row');
 
@@ -2388,7 +2393,7 @@ test('Resume row updates on Home return but stays untouched during hidden player
   await harness.intervalCallbacks[0].callback();
   assert.equal(writes.length, 2, 'the periodic checkpoint sends one progress PUT and no extra render-triggered PUT');
   assert.equal(writes[1].name, 'watch-progress.json');
-  assert.equal(writes[1].snapshot.items[itemA.mediaPath].positionSeconds, 45);
+  assert.equal(writes[1].snapshot.items[keyA].positionSeconds, 45);
   assert.deepEqual(rowTitles(), ['Film B']);
   assert.equal(continueRenders(), 0, '15-second persistence leaves the hidden row untouched');
 
@@ -2406,7 +2411,7 @@ test('Resume row updates on Home return but stays untouched during hidden player
   player.ended = true;
   await player.onended();
   assert.equal(writes.length, 3, 'completion sends one progress PUT');
-  assert.equal(writes[2].snapshot.items[itemA.mediaPath].completed, true);
+  assert.equal(writes[2].snapshot.items[keyA].completed, true);
   assert.deepEqual(rowTitles(), ['Film A', 'Film B'], 'the hidden row remains unchanged until Home is shown');
   assert.equal(continueRenders(), 1);
 
@@ -2429,15 +2434,16 @@ test('Player Back restores the view that launched playback instead of a stale se
     relativePath: `Synthetic/${id}.mkv`,
     addedAt,
   });
-  const makeHarness = (items, progressItems = {}) => {
+  const makeHarness = async (items, makeProgressItems = () => ({})) => {
     const harness = loadCatalogSaveHarness({
       includeHomeNavigation: true,
       instrumentRenderHome: true,
       playerControls: true,
     });
     harness.hooks.state.items = items;
+    await harness.hooks.prepareProgressKeys(items);
     harness.hooks.state.progressReady = true;
-    harness.hooks.state.progress = { items: progressItems };
+    harness.hooks.state.progress = { items: makeProgressItems(harness.hooks) };
     const writes = [];
     harness.hooks.state.client = {
       fileUrl(grantId, path) { return `https://guuu.test/peergos-api/v0/folder/${grantId}/${path}`; },
@@ -2486,7 +2492,7 @@ test('Player Back restores the view that launched playback instead of a stale se
   await t.test('Details A → Home → play card B → Back returns Home', async () => {
     const itemA = makeItem('movie-a', 'Film A', 'movie', 1);
     const itemB = makeItem('movie-b', 'Film B', 'movie', 2);
-    const { harness, writes, counters } = makeHarness([itemA, itemB]);
+    const { harness, writes, counters } = await makeHarness([itemA, itemB]);
     await openCardDetails(cardNamed(harness.getElement('#recent-row').children, 'Film A'));
     assert.equal(harness.hooks.state.activeView, 'details');
     assert.strictEqual(harness.hooks.state.selected, itemA);
@@ -2508,9 +2514,14 @@ test('Player Back restores the view that launched playback instead of a stale se
 
   await t.test('play from the Home Resume row returns Home', async () => {
     const item = makeItem('resume-a', 'Reprise A', 'movie', 1);
-    const { harness, writes, counters } = makeHarness([item], {
-      [item.mediaPath]: { positionSeconds: 30, durationSeconds: 120, updatedAt: 50, completed: false },
-    });
+    const { harness, writes, counters } = await makeHarness([item], (hooks) => ({
+      [hooks.getProgressStorageKey(item)]: {
+        positionSeconds: 30,
+        durationSeconds: 120,
+        updatedAt: 50,
+        completed: false,
+      },
+    }));
     const resumeCard = cardNamed(harness.getElement('#continue-row').children, 'Reprise A');
     await playButton(resumeCard).dispatch('click');
     assert.equal(harness.hooks.state.activeView, 'player');
@@ -2529,7 +2540,7 @@ test('Player Back restores the view that launched playback instead of a stale se
       const number = index + 1;
       return makeItem(`library-${number}`, `Film ${String(number).padStart(3, '0')}`, 'movie', number);
     });
-    const { harness, writes, counters } = makeHarness(movies);
+    const { harness, writes, counters } = await makeHarness(movies);
     harness.hooks.openLibrary('movie');
     await harness.getElement('#library-page-next').dispatch('click');
     assert.equal(harness.hooks.state.libraryPage, 2);
@@ -2553,7 +2564,7 @@ test('Player Back restores the view that launched playback instead of a stale se
       const number = index + 1;
       return makeItem(`search-${number}`, `Film ${String(number).padStart(3, '0')}`, 'movie', number);
     });
-    const { harness, writes, counters } = makeHarness(movies);
+    const { harness, writes, counters } = await makeHarness(movies);
     const searchInput = harness.getElement('#search-input');
     searchInput.value = 'Film';
     await searchInput.dispatch('input');
@@ -2576,7 +2587,7 @@ test('Player Back restores the view that launched playback instead of a stale se
 
   await t.test('Details playback returns to the selected movie Details', async () => {
     const movie = makeItem('details-movie', 'Film Details', 'movie', 1);
-    const { harness, writes } = makeHarness([movie]);
+    const { harness, writes } = await makeHarness([movie]);
     await openCardDetails(cardNamed(harness.getElement('#recent-row').children, 'Film Details'));
     await harness.getElement('#detail-play').dispatch('click');
     assert.equal(harness.hooks.state.playerReturnView, 'details');
@@ -2608,7 +2619,7 @@ test('Player Back restores the view that launched playback instead of a stale se
       mediaPath: 'Series/Serie A',
       children: [episode],
     };
-    const { harness, writes } = makeHarness([series]);
+    const { harness, writes } = await makeHarness([series]);
     harness.hooks.showDetails(series);
     assert.equal(harness.hooks.state.activeView, 'details');
     await harness.getElement('#detail-play').dispatch('click');
@@ -3976,12 +3987,23 @@ test('scanner indexes only the named synthetic unsupported-codec fixture for pla
 });
 
 function progressPersistenceElement() {
+  const classes = new Set();
   return {
     textContent: '',
     hidden: true,
     disabled: false,
     dataset: {},
     style: {},
+    classList: {
+      add(value) { classes.add(value); },
+      remove(value) { classes.delete(value); },
+      contains(value) { return classes.has(value); },
+      toggle(value, force) {
+        if (force === undefined ? !classes.has(value) : force) classes.add(value);
+        else classes.delete(value);
+        return classes.has(value);
+      },
+    },
     currentTime: 0,
     duration: 120,
     ended: false,
@@ -3996,6 +4018,7 @@ function progressPersistenceElement() {
     load() {},
     pause() { this.paused = true; },
     play() { this.paused = false; return Promise.resolve(); },
+    focus() { this.focused = true; },
   };
 }
 
@@ -4017,9 +4040,15 @@ function loadProgressPersistenceHarness() {
   };
   const window = {
     HTMLMediaElement: { MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 },
+    crypto: webcrypto,
+    MediaCenterPlayback: {
+      resolveTrustedFileUrl(value) { return value; },
+      errorDetails() { return { message: 'synthetic playback error', showFallback: false }; },
+    },
     PEERGOS_API_BASE: '/peergos-api/v0',
     location: { href: 'https://guuu.test/', search: '' },
     addEventListener() {},
+    scrollTo() {},
     clearInterval() {},
     setInterval() { return 1; },
   };
@@ -4027,7 +4056,7 @@ function loadProgressPersistenceHarness() {
   let source = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
   assert.ok(source.includes(bootstrap), 'application bootstrap marker supports private progress-state instrumentation');
   source = source.replace(bootstrap, [
-    '  window.__progressPersistenceTestHooks = { state, loadProgress, persistProgress, retryProgressState };',
+    '  window.__progressPersistenceTestHooks = { state, loadProgress, persistProgress, captureActiveProgress, retryProgressState, progressData, prepareProgressKeys, getProgressStorageKey, renderHome, openPlayer, reconcileActivePlayerProgress };',
     bootstrap,
   ].join('\n'));
   const context = {
@@ -4041,12 +4070,14 @@ function loadProgressPersistenceHarness() {
     clearInterval() {},
     setTimeout,
     clearTimeout,
+    TextEncoder,
     Date,
   };
   vm.createContext(context);
   vm.runInContext(source, context, { filename: 'assets/js/app.js (progress persistence harness)' });
   return {
     hooks: window.__progressPersistenceTestHooks,
+    window,
     elements,
     getElement(selector) { return document.querySelector(selector); },
   };
@@ -4055,6 +4086,194 @@ function loadProgressPersistenceHarness() {
 function progressSnapshot(value) {
   return JSON.parse(JSON.stringify(value));
 }
+
+async function prepareProgressTestItems(hooks, items) {
+  hooks.state.items = items;
+  const grantIds = [...new Set(items.map((item) => item.grantId).filter(Boolean))];
+  hooks.state.grants = grantIds.map((grantId) => ({ grantId, stale: false }));
+  hooks.state.catalogCoversActiveGrants = true;
+  await hooks.prepareProgressKeys(items);
+  return items.map((item) => hooks.getProgressStorageKey(item));
+}
+
+function resumeRowEntries(row) {
+  return row.children.map((card) => {
+    const details = card.children[0];
+    const poster = details.children.find((child) => child.className === 'poster-wrap');
+    const info = details.children.find((child) => child.className === 'card-info');
+    const labels = info.children.find((child) => child.className === 'card-labels');
+    const fill = poster.children.find((child) => child.className === 'progress-fill');
+    return {
+      title: labels.children[0].textContent,
+      summary: labels.children[1].textContent,
+      width: fill.style.width,
+    };
+  });
+}
+
+test('Media Center playback progress is stable within a grant and isolated across grants', async () => {
+  const { hooks, getElement } = loadProgressPersistenceHarness();
+  const sharedPath = 'Music/shared-track.m4a';
+  const itemA = { type: 'music', title: 'Track from A', grantId: 'grant-a-secret', mediaPath: sharedPath };
+  const itemB = { type: 'music', title: 'Track from B', grantId: 'grant-b-secret', mediaPath: sharedPath };
+  const [keyA, keyB] = await prepareProgressTestItems(hooks, [itemA, itemB]);
+
+  assert.equal(typeof keyA, 'string');
+  assert.equal(typeof keyB, 'string');
+  assert.notEqual(keyA, keyB, 'the same relative path under different grants gets different storage keys');
+  assert.equal(hooks.getProgressStorageKey({ ...itemA }), keyA, 'a new object for the same grant and media gets the stable key');
+
+  const writes = [];
+  hooks.state.progress = { items: {} };
+  hooks.state.progressReady = true;
+  hooks.state.client = {
+    async writeData(name, value) { writes.push({ name, value: progressSnapshot(value) }); },
+  };
+  await hooks.persistProgress(itemA, { currentTime: 24, duration: 120, ended: false });
+  await hooks.persistProgress(itemB, { currentTime: 60, duration: 120, ended: false });
+
+  assert.deepEqual(Object.keys(hooks.state.progress.items).sort(), [keyA, keyB].sort());
+  assert.equal(hooks.state.progress.items[keyA].positionSeconds, 24);
+  assert.equal(hooks.state.progress.items[keyB].positionSeconds, 60);
+  assert.ok(writes.length >= 2);
+  const serializedWrites = JSON.stringify(writes);
+  assert.doesNotMatch(serializedWrites, /grant-a-secret|grant-b-secret/);
+  assert.doesNotMatch(serializedWrites, /https?:\/\/|\/peergos-api\/v0\/folder\//);
+
+  hooks.renderHome();
+  const cardsByTitle = new Map(resumeRowEntries(getElement('#continue-row')).map((entry) => [entry.title, entry]));
+  assert.equal(cardsByTitle.get('Track from A').width, '20%');
+  assert.equal(cardsByTitle.get('Track from B').width, '50%');
+});
+
+test('Media Center reads a legacy path-only checkpoint when exactly one active grant owns that path', async () => {
+  const { hooks, getElement } = loadProgressPersistenceHarness();
+  const item = { type: 'music', title: 'Legacy track', grantId: 'legacy-grant', mediaPath: 'Music/legacy.m4a' };
+  await prepareProgressTestItems(hooks, [item]);
+  hooks.state.catalogCoversActiveGrants = false;
+  hooks.state.progress = {
+    items: {
+      [item.mediaPath]: { positionSeconds: 60, durationSeconds: 120, updatedAt: 1, completed: false },
+    },
+  };
+
+  hooks.renderHome();
+  const entries = resumeRowEntries(getElement('#continue-row'));
+  assert.equal(entries.length, 1);
+  assert.deepEqual(entries[0], { title: 'Legacy track', summary: '1 min vus', width: '50%' });
+});
+
+test('Media Center allows legacy progress for a uniquely owned path in a complete multi-grant catalogue', async () => {
+  const { hooks, getElement } = loadProgressPersistenceHarness();
+  const itemA = { type: 'music', title: 'Unique legacy track', grantId: 'legacy-owner', mediaPath: 'Music/unique.m4a' };
+  const itemB = { type: 'movie', title: 'Other grant', grantId: 'other-grant', mediaPath: 'Films/other.mkv' };
+  await prepareProgressTestItems(hooks, [itemA, itemB]);
+  hooks.state.progress = {
+    items: {
+      [itemA.mediaPath]: { positionSeconds: 30, durationSeconds: 120, updatedAt: 1, completed: false },
+    },
+  };
+
+  hooks.renderHome();
+  const entries = resumeRowEntries(getElement('#continue-row'));
+  assert.deepEqual(entries.map((entry) => entry.title), ['Unique legacy track']);
+  assert.equal(entries[0].width, '25%');
+});
+
+test('Media Center refuses legacy path-only progress when a multi-grant catalogue is incomplete', async () => {
+  const { hooks, getElement } = loadProgressPersistenceHarness();
+  const item = { type: 'music', title: 'Possibly ambiguous', grantId: 'visible-grant', mediaPath: 'Music/incomplete-catalogue.m4a' };
+  await prepareProgressTestItems(hooks, [item]);
+  hooks.state.grants.push({ grantId: 'unscanned-grant', stale: false });
+  hooks.state.catalogCoversActiveGrants = false;
+  hooks.state.progress = {
+    items: {
+      [item.mediaPath]: { positionSeconds: 30, durationSeconds: 120, updatedAt: 1, completed: false },
+    },
+  };
+
+  hooks.renderHome();
+  assert.equal(getElement('#continue-row').children.length, 0, 'an incomplete multi-grant catalogue cannot establish a unique legacy owner');
+});
+
+test('Media Center ignores a legacy path-only checkpoint when two grants share the path', async () => {
+  const { hooks, getElement } = loadProgressPersistenceHarness();
+  const sharedPath = 'Music/legacy-shared.m4a';
+  const items = [
+    { type: 'music', title: 'Legacy A', grantId: 'legacy-grant-a', mediaPath: sharedPath },
+    { type: 'music', title: 'Legacy B', grantId: 'legacy-grant-b', mediaPath: sharedPath },
+  ];
+  await prepareProgressTestItems(hooks, items);
+  hooks.state.progress = {
+    items: {
+      [sharedPath]: { positionSeconds: 60, durationSeconds: 120, updatedAt: 1, completed: false },
+    },
+  };
+
+  hooks.renderHome();
+  assert.equal(getElement('#continue-row').children.length, 0, 'ambiguous legacy progress is not attributed to either grant');
+  assert.equal(getElement('#continue-section').hidden, true);
+});
+
+test('Media Center loadedmetadata and delayed reconciliation use the selected grant scoped key', async () => {
+  const { hooks, getElement } = loadProgressPersistenceHarness();
+  const sharedPath = 'Film/shared.mkv';
+  const itemA = { type: 'movie', title: 'Film A', grantId: 'player-grant-a', mediaPath: sharedPath };
+  const itemB = { type: 'movie', title: 'Film B', grantId: 'player-grant-b', mediaPath: sharedPath };
+  const [keyA, keyB] = await prepareProgressTestItems(hooks, [itemA, itemB]);
+  hooks.state.progressReady = true;
+  hooks.state.progress = {
+    items: {
+      [keyA]: { positionSeconds: 18, durationSeconds: 120, updatedAt: 1, completed: false },
+      [keyB]: { positionSeconds: 66, durationSeconds: 120, updatedAt: 2, completed: false },
+    },
+  };
+  hooks.state.client = {
+    fileUrl(grantId, path) { return `https://guuu.test/peergos-api/v0/folder/${grantId}/${path}`; },
+    async writeData() { return 200; },
+  };
+
+  const video = getElement('#video-player');
+  video.hidden = false;
+  video.currentTime = 5;
+  video.duration = 120;
+  hooks.state.activeMedia = itemB;
+  hooks.reconcileActivePlayerProgress();
+  assert.equal(video.currentTime, 66, 'late reconciliation restores the checkpoint for the active grant');
+
+  video.currentTime = 0;
+  hooks.openPlayer(itemB);
+  assert.equal(typeof video.onloadedmetadata, 'function');
+  video.onloadedmetadata();
+  assert.equal(video.currentTime, 66, 'loadedmetadata restores the same grant-scoped checkpoint');
+
+  video.currentTime = 41;
+  hooks.state.activeMedia = itemA;
+  hooks.captureActiveProgress();
+  hooks.state.activeMedia = itemB;
+  video.currentTime = 66;
+  hooks.captureActiveProgress();
+  assert.equal(hooks.state.progress.items[keyA].positionSeconds, 41, 'capture before switching items writes under the outgoing grant key');
+  assert.equal(hooks.state.progress.items[keyB].positionSeconds, 66, 'the incoming grant keeps its own checkpoint');
+});
+
+test('Media Center refuses new path-only progress writes without Web Crypto', async () => {
+  const { hooks, window } = loadProgressPersistenceHarness();
+  const item = { type: 'music', title: 'No crypto', grantId: 'no-crypto-grant', mediaPath: 'Music/no-crypto.m4a' };
+  window.crypto = null;
+  hooks.state.items = [item];
+  hooks.state.grants = [{ grantId: item.grantId, stale: false }];
+  await hooks.prepareProgressKeys([item]).catch(() => false);
+  assert.equal(hooks.getProgressStorageKey(item), null);
+  hooks.state.progressReady = true;
+  hooks.state.progress = { items: {} };
+  let writeCount = 0;
+  hooks.state.client = { async writeData() { writeCount += 1; } };
+
+  await hooks.persistProgress(item, { currentTime: 30, duration: 120, ended: false });
+  assert.equal(writeCount, 0);
+  assert.deepEqual(hooks.state.progress.items, {}, 'the path-only key is not used as a fallback for new writes');
+});
 
 test('Media Center progress remains fail-closed after network, HTTP, JSON, or shape read errors', async (t) => {
   const failures = [
@@ -4069,6 +4288,8 @@ test('Media Center progress remains fail-closed after network, HTTP, JSON, or sh
   for (const [label, createResult] of failures) {
     await t.test(label, async () => {
       const { hooks, elements } = loadProgressPersistenceHarness();
+      const item = { grantId: 'fail-closed-grant', mediaPath: 'Film/test.mkv' };
+      await prepareProgressTestItems(hooks, [item]);
       const puts = [];
       hooks.state.client = {
         readData: createResult,
@@ -4081,7 +4302,7 @@ test('Media Center progress remains fail-closed after network, HTTP, JSON, or sh
       assert.equal(elements.get('#retry-progress-state').hidden, false, 'Retry stays visible with the warning');
       assert.equal(elements.get('#retry-progress-state').disabled, false, 'Retry is available after a read failure');
 
-      hooks.state.activeMedia = { mediaPath: 'Film/test.mkv' };
+      hooks.state.activeMedia = item;
       await hooks.persistProgress(hooks.state.activeMedia, { currentTime: 23, duration: 120, ended: false });
       assert.equal(puts.length, 0, 'a failed read must never trigger a replacement PUT');
     });
@@ -4090,6 +4311,8 @@ test('Media Center progress remains fail-closed after network, HTTP, JSON, or sh
 
 test('Media Center accepts a 404 as a new empty progress store and saves its first checkpoint', async () => {
   const { hooks, elements } = loadProgressPersistenceHarness();
+  const item = { grantId: 'new-progress-grant', mediaPath: 'Film/new.mkv' };
+  const [key] = await prepareProgressTestItems(hooks, [item]);
   const puts = [];
   hooks.state.client = {
     async readData() { return null; },
@@ -4099,17 +4322,18 @@ test('Media Center accepts a 404 as a new empty progress store and saves its fir
   assert.equal(await hooks.loadProgress(), true);
   assert.equal(hooks.state.progressReady, true);
   assert.equal(elements.get('#progress-state-warning').hidden, true);
-  hooks.state.activeMedia = { mediaPath: 'Film/new.mkv' };
+  hooks.state.activeMedia = item;
   await hooks.persistProgress(hooks.state.activeMedia, { currentTime: 19, duration: 120, ended: false });
 
   assert.equal(puts.length, 1);
   assert.equal(puts[0].name, 'watch-progress.json');
-  assert.equal(puts[0].value.items['Film/new.mkv'].positionSeconds, 19);
+  assert.equal(puts[0].value.items[key].positionSeconds, 19);
 });
 
 test('Media Center retry loads remote data before writing and preserves a later checkpoint and other titles', async () => {
   const { hooks, elements, getElement } = loadProgressPersistenceHarness();
-  const currentItem = { mediaPath: 'Film/current.mkv' };
+  const currentItem = { grantId: 'retry-grant', mediaPath: 'Film/current.mkv' };
+  const [currentKey] = await prepareProgressTestItems(hooks, [currentItem]);
   const player = getElement('#video-player');
   player.hidden = false;
   player.currentTime = 23;
@@ -4117,7 +4341,7 @@ test('Media Center retry loads remote data before writing and preserves a later 
   player.ended = false;
   const remote = {
     items: {
-      'Film/current.mkv': { positionSeconds: 45, durationSeconds: 120, updatedAt: 12, completed: false },
+      [currentKey]: { positionSeconds: 45, durationSeconds: 120, updatedAt: 12, completed: false },
       'Film/other.mkv': { positionSeconds: 71, durationSeconds: 100, updatedAt: 11, completed: false },
     },
   };
@@ -4141,14 +4365,15 @@ test('Media Center retry loads remote data before writing and preserves a later 
   assert.equal(reads, 2, 'Retry must read the remote document before enabling persistence');
   assert.equal(elements.get('#progress-state-warning').hidden, true);
   assert.equal(puts.length, 0, 'a remote checkpoint that is already further ahead needs no replacement PUT');
-  assert.equal(hooks.state.progress.items['Film/current.mkv'].positionSeconds, 45, 'the more advanced remote checkpoint wins');
+  assert.equal(hooks.state.progress.items[currentKey].positionSeconds, 45, 'the more advanced remote checkpoint wins');
   assert.equal(hooks.state.progress.items['Film/other.mkv'].positionSeconds, 71, 'unrelated remote checkpoints are preserved');
   assert.equal(player.currentTime, 45, 'the active player resumes from the more advanced remote checkpoint');
 });
 
 test('Media Center retry preserves local completion recorded during a read outage', async () => {
   const { hooks, getElement } = loadProgressPersistenceHarness();
-  const currentItem = { mediaPath: 'Film/completed.mkv' };
+  const currentItem = { grantId: 'completion-grant', mediaPath: 'Film/completed.mkv' };
+  const [currentKey] = await prepareProgressTestItems(hooks, [currentItem]);
   const player = getElement('#video-player');
   player.hidden = false;
   player.currentTime = 119;
@@ -4156,7 +4381,7 @@ test('Media Center retry preserves local completion recorded during a read outag
   player.ended = true;
   const remote = {
     items: {
-      'Film/completed.mkv': { positionSeconds: 115, durationSeconds: 120, updatedAt: 12, completed: false },
+      [currentKey]: { positionSeconds: 115, durationSeconds: 120, updatedAt: 12, completed: false },
       'Film/other.mkv': { positionSeconds: 54, durationSeconds: 100, updatedAt: 11, completed: false },
     },
   };
@@ -4178,14 +4403,15 @@ test('Media Center retry preserves local completion recorded during a read outag
 
   assert.equal(await hooks.retryProgressState(), true);
   assert.equal(puts.length, 1);
-  assert.equal(puts[0].value.items['Film/completed.mkv'].completed, true, 'local completion must take precedence over an incomplete remote checkpoint');
-  assert.equal(puts[0].value.items['Film/completed.mkv'].positionSeconds, 0);
+  assert.equal(puts[0].value.items[currentKey].completed, true, 'local completion must take precedence over an incomplete remote checkpoint');
+  assert.equal(puts[0].value.items[currentKey].positionSeconds, 0);
   assert.equal(puts[0].value.items['Film/other.mkv'].positionSeconds, 54, 'unrelated remote progress remains intact');
 });
 
 test('Media Center retry treats replayed active playback as incomplete after an offline completion', async () => {
   const { hooks, getElement } = loadProgressPersistenceHarness();
-  const currentItem = { mediaPath: 'Film/replayed.mkv' };
+  const currentItem = { grantId: 'replay-grant', mediaPath: 'Film/replayed.mkv' };
+  const [currentKey] = await prepareProgressTestItems(hooks, [currentItem]);
   const player = getElement('#video-player');
   player.hidden = false;
   player.currentTime = 120;
@@ -4193,7 +4419,7 @@ test('Media Center retry treats replayed active playback as incomplete after an 
   player.ended = true;
   const remote = {
     items: {
-      'Film/replayed.mkv': { positionSeconds: 5, durationSeconds: 120, updatedAt: 12, completed: false },
+      [currentKey]: { positionSeconds: 5, durationSeconds: 120, updatedAt: 12, completed: false },
     },
   };
   let reads = 0;
@@ -4215,13 +4441,14 @@ test('Media Center retry treats replayed active playback as incomplete after an 
 
   assert.equal(await hooks.retryProgressState(), true);
   assert.equal(puts.length, 1);
-  assert.equal(puts[0].value.items['Film/replayed.mkv'].completed, false, 'active replay must replace the stale completion marker');
-  assert.equal(puts[0].value.items['Film/replayed.mkv'].positionSeconds, 14, 'the replay checkpoint must be retained');
+  assert.equal(puts[0].value.items[currentKey].completed, false, 'active replay must replace the stale completion marker');
+  assert.equal(puts[0].value.items[currentKey].positionSeconds, 14, 'the replay checkpoint must be retained');
 });
 
 test('Media Center keeps failed PUTs visible and Retry reloads before resending the retained snapshot', async () => {
   const { hooks, elements } = loadProgressPersistenceHarness();
-  const item = { mediaPath: 'Film/write-retry.mkv' };
+  const item = { grantId: 'write-retry-grant', mediaPath: 'Film/write-retry.mkv' };
+  const [key] = await prepareProgressTestItems(hooks, [item]);
   const puts = [];
   let reads = 0;
   hooks.state.client = {
@@ -4238,7 +4465,7 @@ test('Media Center keeps failed PUTs visible and Retry reloads before resending 
   assert.equal(elements.get('#progress-state-warning').hidden, false, 'a failed PUT stays visible to the user');
   assert.match(elements.get('#progress-state-message').textContent, /sauvegard/i);
   assert.equal(elements.get('#retry-progress-state').disabled, false, 'Retry remains available after a failed PUT');
-  assert.equal(puts[0].value.items['Film/write-retry.mkv'].positionSeconds, 26);
+  assert.equal(puts[0].value.items[key].positionSeconds, 26);
 
   assert.equal(await hooks.retryProgressState(), true);
   assert.equal(reads, 2, 'Retry must reload the remote document before resending a failed PUT');
@@ -4250,7 +4477,8 @@ test('Media Center keeps failed PUTs visible and Retry reloads before resending 
 
 test('Media Center failed PUT retry merges a fresh remote document before writing', async () => {
   const { hooks } = loadProgressPersistenceHarness();
-  const item = { mediaPath: 'Film/remote-merge.mkv' };
+  const item = { grantId: 'remote-merge-grant', mediaPath: 'Film/remote-merge.mkv' };
+  const [key] = await prepareProgressTestItems(hooks, [item]);
   const writes = [];
   let reads = 0;
   let remote = { items: { 'Film/existing.mkv': { positionSeconds: 20, updatedAt: 4, completed: false } } };
@@ -4267,7 +4495,7 @@ test('Media Center failed PUT retry merges a fresh remote document before writin
   assert.equal(hooks.state.progressSaveBlocked, true);
   remote = {
     items: {
-      'Film/remote-merge.mkv': { positionSeconds: 8, durationSeconds: 120, updatedAt: 1, completed: false },
+      [key]: { positionSeconds: 8, durationSeconds: 120, updatedAt: 1, completed: false },
       'Film/existing.mkv': { positionSeconds: 20, updatedAt: 4, completed: false },
       'Film/added-remotely.mkv': { positionSeconds: 41, updatedAt: 5, completed: false },
     },
@@ -4276,14 +4504,15 @@ test('Media Center failed PUT retry merges a fresh remote document before writin
   assert.equal(await hooks.retryProgressState(), true);
   assert.equal(reads, 2, 'the retry GET observes changes written after the failed PUT');
   assert.equal(writes.length, 2);
-  assert.equal(writes[1].value.items['Film/remote-merge.mkv'].positionSeconds, 26, 'the more recent local playback checkpoint is merged');
+  assert.equal(writes[1].value.items[key].positionSeconds, 26, 'the more recent local playback checkpoint is merged');
   assert.equal(writes[1].value.items['Film/existing.mkv'].positionSeconds, 20, 'pre-existing remote data survives');
   assert.equal(writes[1].value.items['Film/added-remotely.mkv'].positionSeconds, 41, 'new remote data survives');
 });
 
 test('Media Center failed PUT retry leaves the write pending when its reload GET fails', async () => {
   const { hooks, elements } = loadProgressPersistenceHarness();
-  const item = { mediaPath: 'Film/get-retry.mkv' };
+  const item = { grantId: 'get-retry-grant', mediaPath: 'Film/get-retry.mkv' };
+  await prepareProgressTestItems(hooks, [item]);
   const writes = [];
   let reads = 0;
   hooks.state.client = {
@@ -4321,13 +4550,13 @@ test('Media Center completed-state conflicts use timestamps and favor completion
   for (const [label, remoteTimestamp, expectedCompleted] of scenarios) {
     await t.test(label, async () => {
       const { hooks, getElement } = loadProgressPersistenceHarness();
-      const item = { mediaPath: `Film/conflict-${remoteTimestamp}.mkv` };
+      const item = { grantId: 'conflict-grant', mediaPath: `Film/conflict-${remoteTimestamp}.mkv` };
+      const [key] = await prepareProgressTestItems(hooks, [item]);
       const player = getElement('#video-player');
       player.hidden = false;
       player.currentTime = 14;
       player.duration = 120;
       player.ended = false;
-      const key = item.mediaPath;
       const writes = [];
       let reads = 0;
       hooks.state.client = {
@@ -4372,13 +4601,13 @@ test('Media Center local completion conflicts use timestamps and favor completio
   for (const [label, remoteTimestamp, expectedCompleted] of scenarios) {
     await t.test(label, async () => {
       const { hooks, getElement } = loadProgressPersistenceHarness();
-      const item = { mediaPath: `Film/local-complete-${remoteTimestamp}.mkv` };
+      const item = { grantId: 'local-complete-grant', mediaPath: `Film/local-complete-${remoteTimestamp}.mkv` };
+      const [key] = await prepareProgressTestItems(hooks, [item]);
       const player = getElement('#video-player');
       player.hidden = false;
       player.currentTime = 120;
       player.duration = 120;
       player.ended = true;
-      const key = item.mediaPath;
       const writes = [];
       let reads = 0;
       hooks.state.client = {
@@ -4414,6 +4643,8 @@ test('Media Center local completion conflicts use timestamps and favor completio
 
 test('Media Center progress PUTs are serialized and coalesce pending snapshots to the latest position', async () => {
   const { hooks } = loadProgressPersistenceHarness();
+  const item = { grantId: 'queue-grant', mediaPath: 'Film/queue.mkv' };
+  const [key] = await prepareProgressTestItems(hooks, [item]);
   const writes = [];
   let activeWrites = 0;
   let maximumActiveWrites = 0;
@@ -4428,7 +4659,6 @@ test('Media Center progress PUTs are serialized and coalesce pending snapshots t
     },
   };
   await hooks.loadProgress();
-  const item = { mediaPath: 'Film/queue.mkv' };
   hooks.state.activeMedia = item;
   const player = { currentTime: 11, duration: 120, ended: false };
   const first = hooks.persistProgress(item, player);
@@ -4438,17 +4668,17 @@ test('Media Center progress PUTs are serialized and coalesce pending snapshots t
   const third = hooks.persistProgress(item, player);
 
   assert.equal(writes.length, 1, 'only one PUT may be active before its deferred response');
-  assert.equal(writes[0].snapshot.items['Film/queue.mkv'].positionSeconds, 11);
+  assert.equal(writes[0].snapshot.items[key].positionSeconds, 11);
   writes[0].complete();
   for (let turn = 0; turn < 10 && writes.length < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(writes.length, 2, 'pending updates are coalesced into one follow-up PUT');
-  assert.equal(writes[1].snapshot.items['Film/queue.mkv'].positionSeconds, 33);
+  assert.equal(writes[1].snapshot.items[key].positionSeconds, 33);
   writes[1].complete();
   await Promise.all([first, second, third]);
 
   assert.equal(maximumActiveWrites, 1, 'there must never be overlapping progress PUTs');
   assert.equal(activeWrites, 0);
-  assert.equal(persisted.items['Film/queue.mkv'].positionSeconds, 33, 'the latest checkpoint must win');
+  assert.equal(persisted.items[key].positionSeconds, 33, 'the latest checkpoint must win');
 });
 
 test('Media Center primary navigation exposes exactly the current page without false current states', async () => {
@@ -4709,6 +4939,7 @@ function loadCatalogSaveHarness(options = {}) {
   };
   const window = {
     PEERGOS_API_BASE: '/peergos-api/v0',
+    crypto: webcrypto,
     location: { href: 'https://guuu.test/', search: '' },
     addEventListener() {},
     clearInterval() {},
@@ -4755,7 +4986,7 @@ function loadCatalogSaveHarness(options = {}) {
   ] : [];
   const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
     ...renderHomeInstrumentation,
-    '  window.__catalogSaveTestHooks = { state, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, refreshGrants, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress };',
+    '  window.__catalogSaveTestHooks = { state, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, refreshGrants, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress, prepareProgressKeys, getProgressStorageKey };',
     bootstrap,
   ].join('\n'));
   const context = {
@@ -4770,6 +5001,7 @@ function loadCatalogSaveHarness(options = {}) {
     setTimeout() { return 1; },
     clearTimeout() {},
     Date,
+    TextEncoder,
     Map,
     Set,
   };
@@ -4889,9 +5121,10 @@ test('Media Center paginates category and search grids and keeps only the latest
     }
   }
   harness.hooks.state.items = items;
+  await harness.hooks.prepareProgressKeys(items);
   harness.hooks.state.progress = { items: {} };
   items.forEach((item, index) => {
-    harness.hooks.state.progress.items[item.mediaPath] = {
+    harness.hooks.state.progress.items[harness.hooks.getProgressStorageKey(item)] = {
       positionSeconds: 30 + index,
       durationSeconds: 180,
       completed: false,
@@ -5149,7 +5382,7 @@ test('Media Center caches derived category and resume lists until their source i
   const progressDocument = (entries) => ({
     items: Object.fromEntries(entries.map(([title, updatedAt]) => {
       const item = items.find((candidate) => candidate.title === title);
-      return [item.mediaPath, { positionSeconds: 30, durationSeconds: 180, completed: false, updatedAt }];
+      return [harness.hooks.getProgressStorageKey(item), { positionSeconds: 30, durationSeconds: 180, completed: false, updatedAt }];
     })),
   });
   const snapshots = () => harness.getArrayOperationCounts();
@@ -5160,6 +5393,7 @@ test('Media Center caches derived category and resume lists until their source i
   const libraryTitles = () => harness.getElement('#library-grid').children.map(paginationCardTitle);
 
   harness.hooks.state.items = toVmArray(items);
+  await harness.hooks.prepareProgressKeys(harness.hooks.state.items);
   harness.hooks.state.progress = progressDocument([
     ['Film 001', 50],
     ['Serie Alpha', 70],
