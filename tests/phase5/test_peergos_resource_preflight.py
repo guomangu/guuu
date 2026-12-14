@@ -331,12 +331,10 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         proc_cgroup.parent.mkdir(parents=True, exist_ok=True)
         proc_cgroup.write_text(f"0::{relative_cgroup}\n", encoding="ascii")
 
+        scope_dir = self.cgroup_root / scope_path.lstrip("/")
+        scope_dir.mkdir(parents=True, exist_ok=True)
         cgroup_dir = self.cgroup_root / relative_cgroup.lstrip("/")
         cgroup_dir.mkdir(parents=True, exist_ok=True)
-        (self.cgroup_root / "user.slice" / f"libpod-{self.SYNTHETIC_CONTAINER_ID}.scope").mkdir(
-            parents=True,
-            exist_ok=True,
-        )
         hard_limit = (
             self.SYNTHETIC_MEMORY_HARD_LIMIT
             if memory_hard_limit is None else memory_hard_limit
@@ -352,7 +350,14 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         (cgroup_dir / "cpu.max").write_text(
             f"{int(cpu_limit * 100000)} 100000\n", encoding="ascii",
         )
-        return pid, cgroup_dir, high_path
+        (scope_dir / "memory.max").write_text(f"{hard_limit}\n", encoding="ascii")
+        (scope_dir / "memory.current").write_text(f"{512 * MIB}\n", encoding="ascii")
+        (scope_dir / "memory.high").write_text(f"{initial_high}\n", encoding="ascii")
+        (scope_dir / "memory.swap.max").write_text("0\n", encoding="ascii")
+        (scope_dir / "cpu.max").write_text(
+            f"{int(cpu_limit * 100000)} 100000\n", encoding="ascii",
+        )
+        return pid, scope_dir, cgroup_dir, high_path
 
     def _apply_synthetic_memory_high(
         self,
@@ -368,7 +373,7 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
     ):
         controller = load_resource_controller()
         budget = load_resource_budget()
-        pid, cgroup_dir, high_path = self._runtime_cgroup_fixture(
+        pid, scope_dir, cgroup_dir, high_path = self._runtime_cgroup_fixture(
             memory_high=memory_high,
             memory_hard_limit=memory_hard_limit,
             cpu_limit=initial_cpu_limit,
@@ -409,7 +414,11 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
                     high_path.write_text(
                         f"{self.HISTORIC_MEMORY_HIGH}\n", encoding="ascii",
                     )
+                    (scope_dir / "memory.high").write_text(
+                        f"{self.HISTORIC_MEMORY_HIGH}\n", encoding="ascii",
+                    )
                     (cgroup_dir / "cpu.max").write_text("50000 100000\n", encoding="ascii")
+                    (scope_dir / "cpu.max").write_text("50000 100000\n", encoding="ascii")
                 return subprocess.CompletedProcess(
                     command,
                     0,
@@ -457,7 +466,9 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         self.assertIsNone(error)
         self.assertIsNotNone(sample)
         self.assertEqual(self.REQUESTED_MEMORY_HIGH, sample.memory_high_bytes)
+        self.assertEqual(self.REQUESTED_MEMORY_HIGH, sample.scope_memory_high_bytes)
         self.assertEqual(f"{self.REQUESTED_MEMORY_HIGH}\n", high_path.read_text(encoding="ascii"))
+        scope_dir = cgroup_dir.parent
         self.assertEqual(
             f"{self.SYNTHETIC_MEMORY_HARD_LIMIT}\n",
             (cgroup_dir / "memory.max").read_text(encoding="ascii"),
@@ -492,6 +503,7 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
             "a high-only change must not invoke Podman update",
         )
         self.assertEqual(self.REQUESTED_MEMORY_HIGH, int((cgroup_dir / "memory.high").read_text(encoding="ascii")))
+        self.assertEqual(self.REQUESTED_MEMORY_HIGH, int((scope_dir / "memory.high").read_text(encoding="ascii")))
         self.assertFalse(any(call[0][:3] == ["systemctl", "--user", "set-property"] for call in calls))
         self.assertFalse(any(
             argument in {"--memory", "--memory-reservation", "--memory-swap"}
