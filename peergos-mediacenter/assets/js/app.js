@@ -1125,7 +1125,10 @@
 
   function queueProgressSave() {
     if (!state.progressReady || !state.client || typeof state.client.writeData !== 'function') return Promise.resolve(false);
-    state.progressPendingSnapshot = JSON.stringify(state.progress);
+    // Progress is persistent state: every update replaces the root/items map and
+    // each entry instead of mutating an existing snapshot. Keep that immutable
+    // reference until writeData performs its bounded serialization.
+    state.progressPendingSnapshot = state.progress;
     if (state.progressSaveBlocked) return Promise.resolve(false);
     if (state.progressSavePump) return state.progressSavePump;
 
@@ -1135,7 +1138,7 @@
         const snapshot = state.progressPendingSnapshot;
         state.progressPendingSnapshot = null;
         try {
-          await state.client.writeData('watch-progress.json', JSON.parse(snapshot));
+          await state.client.writeData('watch-progress.json', snapshot);
         } catch (error) {
           if (!state.progressPendingSnapshot) state.progressPendingSnapshot = snapshot;
           state.progressSaveBlocked = true;
@@ -1208,7 +1211,7 @@
         const merged = mergeLocalProgress(remoteProgress, localEntries);
         state.progress = merged.progress;
         markResumeRowDirty(true);
-        state.progressPendingSnapshot = JSON.stringify(state.progress);
+        state.progressPendingSnapshot = state.progress;
         state.progressRetryReadError = '';
         state.progressReadError = '';
         state.progressWriteError = '';
@@ -1219,7 +1222,7 @@
       } catch (error) {
         console.warn('Impossible de relire la progression avant une nouvelle sauvegarde', error);
         state.progressRetryReadError = 'Progress could not be reloaded before retrying the save.';
-        state.progressPendingSnapshot = JSON.stringify(state.progress);
+        state.progressPendingSnapshot = state.progress;
         state.progressSaveBlocked = true;
         updateProgressWarning();
         return false;
