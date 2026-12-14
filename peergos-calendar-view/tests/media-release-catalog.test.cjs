@@ -275,11 +275,12 @@ test('annule le flux si la taille réelle dépasse la limite', async () => {
 });
 
 test('le calendrier privé n’inclut pas les événements média dans la persistence ou ICS', () => {
-  const persist = appSource.match(/async function persist\(\) \{([\s\S]*?)\n  \}\n\n  async function load\(\)/);
+  const persist = appSource.match(/async function persist\([^)]*\) \{([\s\S]*?)\n  \}\n\n  async function load\(\)/);
   const exportICS = appSource.match(/async function exportICS\(\) \{([\s\S]*?)\n  \}\n\n  async function [a-zA-Z]+\(/);
   assert.ok(persist, 'persist() function is present');
   assert.ok(exportICS, 'exportICS() function is present');
-  assert.match(persist[1], /events\.map\(/);
+  assert.match(persist[1], /prepareEventList\(nextEvents\)/);
+  assert.match(persist[1], /events:\s*preparedEvents/);
   assert.doesNotMatch(persist[1], /mediaEvents/);
   assert.match(exportICS[1], /serializeICS\(events\)/);
   assert.doesNotMatch(exportICS[1], /mediaEvents/);
