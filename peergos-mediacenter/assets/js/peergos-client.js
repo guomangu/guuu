@@ -547,7 +547,9 @@
       addPrivateJsonBytes(state, 1); // {
       let written = 0;
       for (const key in value) {
-        if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+        // Own enumerable keys are visited before prototype keys by for-in; stopping here
+        // avoids walking an inherited enumerable chain after our plain-prototype check.
+        if (!Object.prototype.hasOwnProperty.call(value, key)) break;
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
         if (!descriptor || !descriptor.enumerable) continue;
         addPrivateJsonNode(state); // also bounds properties whose JSON value is omitted
