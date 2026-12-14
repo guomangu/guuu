@@ -2480,3 +2480,30 @@ externe n’est repris. Le buffer assemblé, `TextDecoder`, `JSON.parse()` et le
 objets JavaScript consomment davantage que le seul Mio de données; les bornes
 ne constituent pas un quota du heap ou de la RAM. Voir
 [`QA_CYCLE97.md`](QA_CYCLE97.md).
+
+## Cycle 98 — sélecteurs Peergos à réponse bornée
+
+PDF Studio, Clip Studio et le catalogue média facultatif de l’Agenda lisaient
+les sélecteurs via `Response.json()`, ce qui consommait tout le body avant
+validation. Les trois réponses sont maintenant lues comme flux UTF‑8 stricts,
+plafonnées à **64 Kio** et **1 024 chunks**. Le Content-Length sert seulement
+de précontrôle; les octets réels déterminent le dépassement et causent alors
+l’annulation du reader. La validation JSON limite la profondeur à 8; PDF et
+Clip limitent à 128 tokens structurels, Agenda à 1 024. Les chemins sont
+plafonnés à 2 048 unités UTF‑16 et validés avant téléchargement. PDF exige un
+seul chemin `.pdf`; Clip refuse les sélections multiples, garde la source
+actuelle lors d’une annulation/erreur, libère l’ancienne source uniquement
+après validation du nouveau chemin, et affiche correctement les noms Unicode
+sans décoder l’URL. Agenda accepte zéro ou un grant et ne lit pas le catalogue
+si le picker est invalide. Aucun JSON non borné de fallback n’est utilisé.
+
+Priorité retenue **I=8, A=10, E=3, S=26,7**. PDF ciblé **24/24**, Phase 4
+**122/122**, catalogue Agenda **39/39**, `tools/run_validation.py` **6/6 suites
+PASS**; node-check et diff-check passent. L’audit Preview/backend/DB n’a
+confirmé aucune lacune de contrat serveur ou schéma nécessitant une modification.
+Le mock renvoie une sélection PDF de fixture ou `[]` pour les autres pickers;
+ses réponses ne prouvent pas les limites Peergos réelles. Aucun code externe
+n’est repris. Le body borné ne garantit pas le heap total après assemblage,
+décodage et `JSON.parse()`. BrowserOS est **BLOQUÉE / NON EXÉCUTÉE** après
+l’échec HTTP 521 antérieur; aucun runtime, grant réel, S3, secret ou média
+utilisateur n’a été touché. Voir [`QA_CYCLE98.md`](QA_CYCLE98.md).

@@ -18,6 +18,20 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 98 — PDF, Clip et picker média Agenda bornés :** réponses des trois
+  sélecteurs lues en flux UTF‑8 strict, limite **64 Kio**, **1 024 chunks**,
+  profondeur JSON 8, limite de tokens et chemins à **2 048 unités UTF‑16**;
+  Content-Length précontrôle seulement, dépassement réel annulé. PDF valide un
+  unique `.pdf` et préserve les documents existants lors d’une erreur. Clip
+  valide un seul fichier, traite `[]` comme annulation, garde l’ancienne source
+  lors d’un picker invalide et affiche correctement les noms Unicode. Agenda
+  valide zéro ou un grant avant toute lecture de catalogue. PDF ciblé **24/24**,
+  Phase 4 **122/122**, Agenda catalogue **39/39**; `tools/run_validation.py`
+  **6/6 suites PASS**, node-check et diff-check PASS. Audit Preview/backend/DB :
+  aucune modification justifiée. BrowserOS **BLOQUÉE / NON EXÉCUTÉE** après
+  HTTP 521 antérieur; aucun runtime Peergos, grant réel, S3, secret ou média
+  touché. Les limites de body ne garantissent pas le heap total. Voir
+  [`QA_CYCLE98.md`](QA_CYCLE98.md).
 - **Cycle 97 — Comic Reader, progression privée et picker bornés :** les deux
   réponses sont lues en flux UTF‑8 strict à 1 Mio chacune, 8 192 chunks maximum;
   Content-Length n’est qu’un précontrôle et le compte réel entraîne l’annulation
