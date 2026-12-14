@@ -1602,8 +1602,10 @@ test('Wiki does not let a completed PUT for note A alter note B opened meanwhile
   assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
   assert.equal(editor.value, '# b.md');
   const statusForB = harness.elements.get('#status').textContent;
-  assert.match(harness.elements.get('#save-mode').textContent, /sauvegarde précédente/i,
-    'B explains that the global single-flight is waiting on A');
+  const saveModeForB = harness.elements.get('#save-mode').textContent;
+  assert.match(saveModeForB, /écriture autorisée/i,
+    'B’s Save mode describes B and is independent of the global write lock');
+  assert.equal(harness.elements.get('#save-note').disabled, true, 'the global write lock still prevents a parallel PUT for B');
 
   putGate.resolve(makeJsonResponse({}));
   await savingA;
@@ -1611,12 +1613,12 @@ test('Wiki does not let a completed PUT for note A alter note B opened meanwhile
   assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
   assert.equal(editor.value, '# b.md');
   assert.equal(harness.elements.get('#status').textContent, statusForB, 'A’s delayed PUT cannot overwrite B’s status');
-  assert.match(harness.elements.get('#save-mode').textContent, /écriture autorisée/i,
-    'A’s delayed PUT releases B into its normal save state');
+  assert.equal(harness.elements.get('#save-mode').textContent, saveModeForB,
+    'A’s delayed PUT does not change B’s Save mode');
   assert.equal(harness.elements.get('#save-note').disabled, false, 'Save is available again for the current writable note');
 });
 
-test('Wiki explains when Save for note B waits for the pending PUT of note A', async () => {
+test('Wiki keeps note B Save locked without attributing note A’s write to B', async () => {
   const putGate = deferred();
   const harness = writableWikiHarness({
     handleRequest(request) {
@@ -1639,8 +1641,9 @@ test('Wiki explains when Save for note B waits for the pending PUT of note A', a
   const statusForB = harness.elements.get('#status').textContent;
   assert.equal(saveButton.disabled, true, 'the page still serializes PUTs while A is being saved');
   assert.equal(saveButton.getAttribute('aria-busy'), null, 'B’s Save button is not marked busy by A’s request');
-  assert.match(saveMode.textContent, /attente|précédent|autre note/i,
-    'B explains why Save is temporarily unavailable');
+  const saveModeForB = saveMode.textContent;
+  assert.match(saveModeForB, /écriture autorisée/i,
+    'B’s Save mode reflects B’s own write permission while the button enforces the global lock');
   assert.equal(saveMode.getAttribute('role'), 'status', 'the save-state message is exposed as a status');
   assert.equal(saveMode.getAttribute('aria-live'), 'polite', 'the save-state message is announced politely');
 
@@ -1656,7 +1659,7 @@ test('Wiki explains when Save for note B waits for the pending PUT of note A', a
   assert.equal(harness.elements.get('#status').textContent, statusForB, 'A’s completion does not overwrite B’s status');
   assert.equal(saveButton.disabled, false, 'B can be saved after A’s PUT completes');
   assert.equal(saveButton.getAttribute('aria-busy'), null);
-  assert.match(saveMode.textContent, /écriture autorisée/i, 'B’s normal save state is restored');
+  assert.equal(saveMode.textContent, saveModeForB, 'A’s completion does not change B’s Save mode');
 });
 
 test('Wiki keeps note B dirty and preserves its status when note A PUT fails', async () => {
@@ -1681,10 +1684,9 @@ test('Wiki keeps note B dirty and preserves its status when note A PUT fails', a
   editor.value = '# Modification locale de B';
   await editor.dispatch('input');
   assert.equal(saveButton.disabled, true, 'the single in-flight PUT still blocks another write');
-  assert.match(saveMode.textContent, /attente|précédent|autre note/i,
-    'B still announces the previous save while its local edits are retained');
-  assert.match(saveMode.textContent, /modifications.*(non enregistrées|restent à enregistrer)/i,
-    'the same state also reflects B’s unsaved edits');
+  const saveModeForDirtyB = saveMode.textContent;
+  assert.match(saveModeForDirtyB, /modifications non enregistrées/i,
+    'B’s Save mode reflects only B’s local unsaved edits');
   assert.equal(saveButton.getAttribute('aria-busy'), null, 'the pending request for A is not attributed to B’s button');
 
   putGate.reject(new Error('synthetic A PUT failure'));
@@ -1695,8 +1697,109 @@ test('Wiki keeps note B dirty and preserves its status when note A PUT fails', a
   assert.equal(harness.elements.get('#status').textContent, statusForB, 'A’s failure does not overwrite B’s status');
   assert.equal(saveButton.disabled, false, 'B can be saved after A’s failed request settles');
   assert.equal(saveButton.getAttribute('aria-busy'), null);
-  assert.match(saveMode.textContent, /modifications non enregistrées/i,
-    'B remains dirty after A’s request fails');
+  assert.equal(saveMode.textContent, saveModeForDirtyB, 'A’s failure does not change B’s Save mode or dirty state');
+});
+
+async function startBackgroundWriteScenario(method, gate) {
+  const harness = writableWikiHarness({
+    handleRequest(request) {
+      if (request.method === method) return gate.promise;
+    },
+  });
+  await initializeWritableWiki(harness);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# A changed';
+  await editor.dispatch('input');
+
+  const action = method === 'PUT' ? '#save-note' : '#save-as';
+  const writing = harness.elements.get(action).dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === method), `A’s ${method} has started`);
+
+  await wikiNoteButton(harness, 'b.md').dispatch('click');
+  editor.value = '# B dirty local text';
+  await editor.dispatch('input');
+  const feedback = harness.elements.get('#background-save-feedback');
+  assert.ok(feedback, 'the dedicated background-write status region exists');
+  assert.match(feedback.textContent, /a\.md/i, 'the in-flight announcement names the captured source note');
+  assert.match(feedback.textContent, /en cours|attente|continue en arrière-plan/i,
+    'the background write is announced while pending');
+  const writeCount = harness.requests.filter((request) => request.method === method).length;
+  await harness.elements.get(action).dispatch('click');
+  assert.equal(harness.requests.filter((request) => request.method === method).length, writeCount,
+    'a repeated action while A’s background write is pending cannot start a duplicate request');
+  if (method === 'POST') assert.equal(harness.prompts.length, 1, 'a repeated Save As action cannot reopen its filename prompt');
+
+  return {
+    harness,
+    editor,
+    feedback,
+    writing,
+    visibleState: {
+      title: harness.elements.get('#doc-title').textContent,
+      text: editor.value,
+      status: harness.elements.get('#status').textContent,
+      saveMode: harness.elements.get('#save-mode').textContent,
+    },
+  };
+}
+
+function assertBackgroundWriteDidNotReplaceNoteB(scenario) {
+  const { harness, editor, visibleState } = scenario;
+  assert.equal(harness.elements.get('#doc-title').textContent, visibleState.title, 'A’s result cannot change B’s title');
+  assert.equal(visibleState.title, 'b.md');
+  assert.equal(editor.value, visibleState.text, 'A’s result cannot replace B’s editor text');
+  assert.equal(visibleState.text, '# B dirty local text');
+  assert.equal(harness.elements.get('#status').textContent, visibleState.status, 'A’s result cannot replace B’s navigation status');
+  assert.equal(harness.elements.get('#save-mode').textContent, visibleState.saveMode,
+    'A’s result cannot change B’s Save mode or dirty state');
+  assert.match(visibleState.saveMode, /modifications non enregistrées/i, 'B remains dirty');
+  assert.doesNotMatch(harness.elements.get('#save-mode').textContent, /a\.md|échec|erreur|enregistrée dans Peergos/i,
+    'A’s outcome is reported only in the dedicated background region');
+}
+
+test('Wiki announces a successful background PUT without changing dirty note B', async () => {
+  const putGate = deferred();
+  const scenario = await startBackgroundWriteScenario('PUT', putGate);
+  putGate.resolve(makeJsonResponse({}));
+  await scenario.writing;
+
+  assert.match(scenario.feedback.textContent, /a\.md/i);
+  assert.match(scenario.feedback.textContent, /enregistr|réussi|sauvegard/i, 'the separate region announces PUT success');
+  assertBackgroundWriteDidNotReplaceNoteB(scenario);
+});
+
+test('Wiki announces a failed background PUT without changing dirty note B', async () => {
+  const putGate = deferred();
+  const scenario = await startBackgroundWriteScenario('PUT', putGate);
+  putGate.reject(new Error('synthetic A PUT failure'));
+  await scenario.writing;
+
+  assert.match(scenario.feedback.textContent, /a\.md/i);
+  assert.match(scenario.feedback.textContent, /échec|échou|erreur|impossible/i, 'the separate region announces PUT failure');
+  assertBackgroundWriteDidNotReplaceNoteB(scenario);
+});
+
+test('Wiki announces a successful background Save As POST without changing dirty note B', async () => {
+  const postGate = deferred();
+  const scenario = await startBackgroundWriteScenario('POST', postGate);
+  postGate.resolve(makeJsonResponse({}));
+  await scenario.writing;
+
+  assert.match(scenario.feedback.textContent, /a\.md/i);
+  assert.match(scenario.feedback.textContent, /envoy|export|réussi|reçu/i, 'the separate region announces Save As success');
+  assertBackgroundWriteDidNotReplaceNoteB(scenario);
+});
+
+test('Wiki announces a failed background Save As POST without changing dirty note B', async () => {
+  const postGate = deferred();
+  const scenario = await startBackgroundWriteScenario('POST', postGate);
+  postGate.reject(new Error('synthetic A POST failure'));
+  await scenario.writing;
+
+  assert.match(scenario.feedback.textContent, /a\.md/i);
+  assert.match(scenario.feedback.textContent, /échec|échou|erreur|impossible/i, 'the separate region announces Save As failure');
+  assertBackgroundWriteDidNotReplaceNoteB(scenario);
 });
 
 async function startBackgroundWriteScenario(method, gate) {
