@@ -474,6 +474,43 @@ test('Wiki fails closed when a note response has no usable readable stream', asy
   }
 });
 
+test('Wiki rejects malformed UTF-8 split across chunks and preserves the open note', async () => {
+  const priorText = 'Note précédente complète';
+  const priorBytes = new TextEncoder().encode(priorText);
+  const prior = makeStreamResponse([priorBytes], { contentLength: priorBytes.byteLength });
+  // E2 starts a three-byte UTF-8 sequence. The next chunk begins with 28,
+  // which is not a continuation byte, so this is malformed across the boundary.
+  const malformed = makeStreamResponse(
+    [Uint8Array.of(0xE2), Uint8Array.of(0x28, 0xA1)],
+    { contentLength: 3 },
+  );
+  const harness = editorHarness({
+    search: '?path=%2Fnotes',
+    folderFiles: ['prior.md', 'malformed.md'],
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/notes') return makeJsonResponse({ files: ['prior.md', 'malformed.md'], subFolders: [] });
+      if (request.url.endsWith('/prior.md')) return prior.response;
+      if (request.url.endsWith('/malformed.md')) return malformed.response;
+      return makeJsonResponse({});
+    },
+  });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+  const list = harness.elements.get('#file-list');
+  const priorRow = () => fileListRows(list).find((row) => rowTitle(row) === 'prior.md');
+  await priorRow().children[0].dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  assert.equal(editor.value, priorText);
+  await fileListRows(list).find((row) => rowTitle(row) === 'malformed.md').children[0].dispatch('click');
+
+  assert.equal(malformed.state.canceled, true, 'the malformed stream is canceled when UTF-8 decoding fails');
+  assert.equal(malformed.state.released, true);
+  assert.equal(editor.value, priorText, 'no partial text replaces the existing note');
+  assert.ok(priorRow().children[0].classList.contains('active'), 'the selected current note remains unchanged');
+  assert.match(harness.elements.get('#status').textContent, /flux|stream|utf-?8|lecture|impossible/i);
+  assert.equal(harness.requests.some((request) => request.method === 'PUT' || request.method === 'POST'), false);
+});
+
 test('Wiki Content-Length over the cap refuses before reading the response body', async () => {
   const { window } = rendererHarness();
   const cap = window.WikiNoteResourceBudget.select(undefined).maxBytes;
