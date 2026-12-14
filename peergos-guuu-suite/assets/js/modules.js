@@ -81,7 +81,13 @@
     base.search = '';
     base.hash = '';
     const url = new URL(`modules/${id}/assets/index.html`, base);
-    const params = asParams(query);
+    // Callers may pass the launch decision directly. Refilter path associations
+    // here as well as in the shell so an unrelated module never receives a
+    // file path, including consumers that use this helper without the UI.
+    const safeQuery = query && typeof query === 'object' && Array.isArray(query.modules)
+      ? contextForModule(id, query)
+      : query;
+    const params = asParams(safeQuery);
     for (const key of ['path', 'theme', 'lang']) {
       const value = params.get(key);
       if (value !== null && value !== '') url.searchParams.set(key, value);
