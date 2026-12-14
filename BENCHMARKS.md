@@ -2367,3 +2367,33 @@ réponse d’un dossier.
 | [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [MDN — `ReadableStream.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Un body fetch est un flux largement disponible qui peut être annulé. | Compter les octets reçus, annuler si le budget est dépassé et traiter Content-Length comme précontrôle seulement. |
 
 Priorité retenue **I=9, A=10, E=3, S=30**. Budgets grants 256/256/512/768/1024 Kio et hard cap 1 Mio; listes 4/4/8/12/16 Mio et hard cap 16 Mio, du profil `unknown` à `>8 Gio`. Les grants sont limités à 4 096 entrées, chaque réponse de dossier à 10 000 fichiers et 5 000 sous-dossiers, avec profondeur JSON 8 et 8 192 chunks au plus. `listFolder()` et `listUploadFolder()` refusent les réponses excessives en lecture stricte progressive. L’échec garde le catalogue précédent et ne sauvegarde aucun scan partiel. Aucun code externe n’est repris. Les limites `deviceMemory` restent advisory; aucun cap serveur Peergos n’est démontré. Voir [`QA_CYCLE92.md`](QA_CYCLE92.md).
+
+## Cycle 93 — sidecars metadata du Media Center
+
+### Audit et bornes
+
+Le scanner normalisait `metadata.json` seulement après avoir lu le texte complet
+et appelé `JSON.parse()`. Les fichiers autorisés par le schéma incluent des
+albums à 1 000 pistes; le producteur avait également laissé `source.id` non
+borné. Une limite uniquement côté navigateur ne pouvait donc pas annoncer un
+maximum schema-valid tant que ce champ restait illimité.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [Documentation Peergos — Custom Apps](https://book.peergos.org/features/apps.html) | Les fichiers des grants prennent en charge le streaming; la documentation ne promet pas Content-Length, taille maximale ni validation du sidecar. | Borner la lecture dans le client, compter les octets réels et ne pas supposer que le store impose ces limites. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [MDN — `ReadableStream.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Le corps Fetch est un flux lisible qui peut être annulé. | Lire strictement en UTF‑8, annuler dès le dépassement; Content-Length reste un précontrôle. |
+
+Priorité retenue **I=9, A=10, E=4, S=22,5**. Les sidecars sont lus au fil
+de l'eau, avec 4 Mio par fichier, profondeur 16, 8 192 chunks et budget
+cumulatif de scan 8/8/16/24/32 Mio selon le hint `deviceMemory` (hard cap
+32 Mio). Ce hint reste approximatif et n'indique pas la mémoire libre. Un
+sidecar invalide ou trop gros seul conserve le média et son titre dérivé du nom;
+si la limite cumulée est atteinte, le scan complet échoue et n'écrase pas le
+catalogue précédent. Le producteur et le schéma limitent maintenant les IDs
+source textuels à 255 caractères tout en conservant les IDs entiers. La
+construction schema-valid avec 1 000 pistes aux limites textuelles mesurées
+fait 2 501 996 octets (~2,386 Mio); une version compacte fait 101 907 octets.
+Le cap de 4 Mio conserve donc le maximum d'album construit avec marge. Les
+tests Phase 3 passent 193/193; Phase 5 ingestion ciblée 77/77;
+`tools/run_validation.py` 6/6 PASS. Aucun code externe n'est repris. Voir
+[`QA_CYCLE93.md`](QA_CYCLE93.md).
