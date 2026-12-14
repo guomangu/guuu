@@ -1286,6 +1286,7 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
             memory_high_bytes=soft_limit,
             memory_swap_max_bytes=0,
             cpu_limit_cpus=0.3,
+            scope_memory_high_bytes=soft_limit,
         )
 
         def no_controller_command(*_args, **_kwargs):
@@ -1875,6 +1876,11 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         memory_current=512 * 1024**2,
         swap_max=0,
         memory_max=None,
+        scope_memory_high=None,
+        scope_memory_current=None,
+        scope_swap_max=None,
+        scope_memory_max=None,
+        scope_cpu_quota=None,
         process_relative="peergos",
     ):
         """Create a synthetic leaf below this container's systemd scope."""
@@ -1896,22 +1902,43 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         (leaf / "memory.high").write_text(f"{memory_high}\n", encoding="ascii")
         (leaf / "memory.swap.max").write_text(f"{swap_max}\n", encoding="ascii")
         (leaf / "cpu.max").write_text(f"{int(cpu_quota * 100000)} 100000\n", encoding="ascii")
-        return proc_root, cgroup_root, leaf, pid
+        parent_high = memory_high if scope_memory_high is None else scope_memory_high
+        parent_current = memory_current if scope_memory_current is None else scope_memory_current
+        parent_swap = swap_max if scope_swap_max is None else scope_swap_max
+        parent_memory = hard_memory if scope_memory_max is None else scope_memory_max
+        parent_cpu = cpu_quota if scope_cpu_quota is None else scope_cpu_quota
+        (scope / "memory.max").write_text(f"{parent_memory}\n", encoding="ascii")
+        (scope / "memory.current").write_text(f"{parent_current}\n", encoding="ascii")
+        (scope / "memory.high").write_text(f"{parent_high}\n", encoding="ascii")
+        (scope / "memory.swap.max").write_text(f"{parent_swap}\n", encoding="ascii")
+        (scope / "cpu.max").write_text(f"{int(parent_cpu * 100000)} 100000\n", encoding="ascii")
+        return proc_root, cgroup_root, scope, leaf, pid
 
-    def runtime_controller_command(self, args, *, pid, running=True):
+    def runtime_controller_command(
+        self,
+        args,
+        *,
+        pid,
+        running=True,
+        canonical_id=None,
+        controlgroup_path=None,
+    ):
         """Return the mocked inspect/scope response for controller tests."""
+        canonical_id = self.CONTAINER_ID if canonical_id is None else canonical_id
+        controlgroup_path = (
+            f"/user.slice/libpod-{canonical_id}.scope"
+            if controlgroup_path is None else controlgroup_path
+        )
         if args[:3] == ["podman", "inspect", "--format"]:
             if args[3] == "{{.State.Running}}":
                 return self.completed(stdout=f"{str(running).lower()}\n")
             if args[3] == "{{.Id}}|{{.State.Running}}|{{.State.Pid}}":
                 pid_value = pid if running else 0
                 return self.completed(
-                    stdout=f"{self.CONTAINER_ID}|{str(running).lower()}|{pid_value}\n",
+                    stdout=f"{canonical_id}|{str(running).lower()}|{pid_value}\n",
                 )
         if args[:3] == ["systemctl", "--user", "show"]:
-            return self.completed(
-                stdout=f"/user.slice/libpod-{self.CONTAINER_ID}.scope\n",
-            )
+            return self.completed(stdout=f"{controlgroup_path}\n")
         return None
 
     def update_runtime_cpu_file(self, leaf: Path, cpu_quota: float):
@@ -1978,7 +2005,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         calls = []
 
         with tempfile.TemporaryDirectory() as temporary:
-            proc_root, cgroup_root, _leaf, pid = self.write_runtime_cgroup_fixture(
+            proc_root, cgroup_root, _scope, _leaf, pid = self.write_runtime_cgroup_fixture(
                 Path(temporary), memory_high=1024 * self.MIB, cpu_quota=0.5,
             )
 
@@ -2000,6 +2027,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         self.assertEqual(self.HARD_MEMORY, sample.memory_max_bytes)
         self.assertEqual(0, sample.memory_swap_max_bytes)
         self.assertEqual(0.5, sample.cpu_limit_cpus)
+        self.assertEqual(1024 * self.MIB, sample.scope_memory_high_bytes)
         self.assertTrue(all("S3_SECRET_KEY" not in call[1]["env"] for call in calls))
         self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", repr(calls))
 
@@ -2012,7 +2040,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         )
         for case in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
-                proc_root, cgroup_root, _leaf, pid = self.write_runtime_cgroup_fixture(
+                proc_root, cgroup_root, _scope, _leaf, pid = self.write_runtime_cgroup_fixture(
                     Path(temporary), **case,
                 )
 
@@ -2030,6 +2058,67 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                         cgroup_root=cgroup_root,
                     )
 
+    def test_controller_resolves_only_the_canonical_container_scope_and_leaf(self):
+        controller = load_resource_controller()
+        cases = (
+            {
+                "name": "inspect canonical ID mismatch",
+                "canonical_id": "f" * 64,
+                "controlgroup_path": None,
+                "alternate_scope": None,
+            },
+            {
+                "name": "scope unit mismatch",
+                "canonical_id": None,
+                "controlgroup_path": "/user.slice/not-the-container.scope",
+                "alternate_scope": None,
+            },
+            {
+                "name": "PID leaf outside reported scope",
+                "canonical_id": None,
+                "controlgroup_path": None,
+                "alternate_scope": f"/user.slice/other/libpod-{self.CONTAINER_ID}.scope",
+            },
+        )
+        for case in cases:
+            with self.subTest(case=case["name"]), tempfile.TemporaryDirectory() as temporary:
+                proc_root, cgroup_root, scope, leaf, pid = self.write_runtime_cgroup_fixture(
+                    Path(temporary), memory_high=512 * self.MIB, cpu_quota=0.5,
+                )
+                alternate_scope = case["alternate_scope"]
+                if alternate_scope is not None:
+                    (cgroup_root / alternate_scope.lstrip("/")).mkdir(parents=True)
+                calls = []
+
+                def fake_command(args, **kwargs):
+                    calls.append(list(args))
+                    response = self.runtime_controller_command(
+                        args,
+                        pid=pid,
+                        canonical_id=case["canonical_id"],
+                        controlgroup_path=(
+                            case["controlgroup_path"]
+                            if case["controlgroup_path"] is not None
+                            else alternate_scope
+                        ),
+                    )
+                    if response is not None:
+                        return response
+                    self.fail(f"unexpected mocked command: {args!r}")
+
+                with mock.patch.object(controller, "_write_memory_high") as write_high:
+                    with self.assertRaises(controller.ResourceBudgetError):
+                        controller._container_cgroup_paths(
+                            self.CONTAINER_ID,
+                            fake_command,
+                            proc_root=proc_root,
+                            cgroup_root=cgroup_root,
+                        )
+                    write_high.assert_not_called()
+                self.assertFalse(any(args[:2] == ["podman", "update"] for args in calls))
+                self.assertEqual(f"{512 * self.MIB}\n", (leaf / "memory.high").read_text(encoding="ascii"))
+                self.assertTrue(scope.is_dir())
+
     def test_controller_applies_and_verifies_only_requested_container_limits(self):
         controller = load_resource_controller()
         budget = load_resource_budget()
@@ -2043,16 +2132,21 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             share_percent=30,
         )
         calls = []
+        events = []
 
         with tempfile.TemporaryDirectory() as temporary:
-            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+            proc_root, cgroup_root, scope, leaf, pid = self.write_runtime_cgroup_fixture(
                 Path(temporary),
                 memory_high=512 * self.MIB,
                 cpu_quota=0.5,
+                # The scope can retain broader hard controls than the leaf.
+                scope_swap_max=1,
+                scope_cpu_quota=0.75,
             )
 
             def fake_command(args, **kwargs):
                 calls.append((list(args), kwargs))
+                events.append(("command", list(args)))
                 result = self.runtime_controller_command(args, pid=pid)
                 if result is not None:
                     return result
@@ -2063,30 +2157,314 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                     )
                     # Mimic Podman's stale reservation re-applying the previous high value.
                     (leaf / "memory.high").write_text(f"{512 * self.MIB}\n", encoding="ascii")
+                    (scope / "memory.high").write_text(f"{512 * self.MIB}\n", encoding="ascii")
                     (leaf / "cpu.max").write_text(
                         f"{int(targets.cpu_limit_cpus * 100000)} 100000\n", encoding="ascii",
                     )
                     return self.completed()
                 self.fail(f"unexpected mocked command: {args!r}")
 
-            sample = controller.apply_runtime_targets(
-                self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
-                command_runner=fake_command,
-                page_size_bytes=4096,
-                proc_root=proc_root,
-                cgroup_root=cgroup_root,
-            )
+            write_memory_high = controller._write_memory_high
+
+            def tracked_write(path, target):
+                events.append(("write", Path(path)))
+                return write_memory_high(path, target)
+
+            with mock.patch.object(controller, "_write_memory_high", side_effect=tracked_write):
+                sample = controller.apply_runtime_targets(
+                    self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                    command_runner=fake_command,
+                    page_size_bytes=4096,
+                    proc_root=proc_root,
+                    cgroup_root=cgroup_root,
+                )
             final_high = int((leaf / "memory.high").read_text(encoding="ascii"))
+            final_scope_high = int((scope / "memory.high").read_text(encoding="ascii"))
+            final_leaf_controls = tuple(
+                (leaf / name).read_text(encoding="ascii").strip()
+                for name in ("memory.max", "memory.swap.max")
+            )
+            final_scope_controls = tuple(
+                (scope / name).read_text(encoding="ascii").strip()
+                for name in ("memory.max", "memory.swap.max")
+            )
+            final_scope_cpu = float((scope / "cpu.max").read_text(encoding="ascii").split()[0]) / 100000
 
         expected_high = targets.memory_high_bytes // 4096 * 4096
         update_calls = [call[0] for call in calls if call[0][:2] == ["podman", "update"]]
         self.assertEqual([["podman", "update", "--cpus", f"{targets.cpu_limit_cpus:.3f}", self.CONTAINER_ID]], update_calls)
         self.assertEqual(expected_high, final_high)
+        self.assertEqual(expected_high, final_scope_high)
         self.assertEqual(expected_high, sample.memory_high_bytes)
+        self.assertEqual(expected_high, sample.scope_memory_high_bytes)
         self.assertLessEqual(sample.memory_max_bytes, self.HARD_MEMORY)
         self.assertEqual(0, sample.memory_swap_max_bytes)
+        self.assertAlmostEqual(targets.cpu_limit_cpus, sample.cpu_limit_cpus, places=3)
+        self.assertEqual((str(self.HARD_MEMORY), "0"), final_leaf_controls)
+        self.assertEqual((str(self.HARD_MEMORY), "1"), final_scope_controls)
+        self.assertLessEqual(final_scope_cpu, self.HARD_CPU)
+        update_index = next(i for i, (kind, args) in enumerate(events) if kind == "command" and args[:2] == ["podman", "update"])
+        scope_write_index = next(i for i, (kind, path) in enumerate(events) if kind == "write" and path == scope)
+        leaf_write_index = next(i for i, (kind, path) in enumerate(events) if kind == "write" and path == leaf)
+        self.assertLess(update_index, scope_write_index)
+        self.assertLess(scope_write_index, leaf_write_index)
         self.assertNotIn("--memory-reservation", repr(calls))
         self.assertNotIn("guuu-peergos-test", repr(calls), "legacy container must never be touched")
+
+    def test_control_iteration_repairs_stale_scope_parent_even_when_leaf_is_current(self):
+        controller = load_resource_controller()
+        budget = load_resource_budget()
+        targets = budget.compute_runtime_targets(
+            mem_available_bytes=4 * self.GIB,
+            memory_current_bytes=512 * self.MIB,
+            idle_fraction=0.5,
+            effective_cpus=2,
+            memory_hard_limit_bytes=self.HARD_MEMORY,
+            cpu_hard_limit_cpus=self.HARD_CPU,
+            share_percent=30,
+        )
+        target_high = targets.memory_high_bytes // 4096 * 4096
+        calls = []
+
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root, cgroup_root, scope, leaf, pid = self.write_runtime_cgroup_fixture(
+                Path(temporary),
+                memory_high=target_high,
+                cpu_quota=targets.cpu_limit_cpus,
+                scope_memory_high=target_high - 4096,
+            )
+            sample = controller.CgroupSample(
+                memory_max_bytes=self.HARD_MEMORY,
+                memory_current_bytes=512 * self.MIB,
+                memory_high_bytes=target_high,
+                memory_swap_max_bytes=0,
+                cpu_limit_cpus=targets.cpu_limit_cpus,
+                scope_memory_high_bytes=target_high - 4096,
+            )
+
+            def fake_command(args, **kwargs):
+                calls.append(list(args))
+                response = self.runtime_controller_command(args, pid=pid)
+                if response is not None:
+                    return response
+                self.fail(f"unexpected mocked command: {args!r}")
+
+            result = controller.control_iteration(
+                self.CONTAINER_ID,
+                mem_available_bytes=4 * self.GIB,
+                idle_fraction=0.5,
+                effective_cpus=2,
+                sample=sample,
+                memory_hard_limit_bytes=self.HARD_MEMORY,
+                cpu_hard_limit_cpus=self.HARD_CPU,
+                share_percent=30,
+                command_runner=fake_command,
+                page_size_bytes=4096,
+                proc_root=proc_root,
+                cgroup_root=cgroup_root,
+            )
+            final_scope_high = (scope / "memory.high").read_text(encoding="ascii").strip()
+            final_leaf_high = (leaf / "memory.high").read_text(encoding="ascii").strip()
+
+        self.assertEqual(targets.memory_high_bytes, result.memory_high_bytes)
+        self.assertEqual(targets.cpu_limit_cpus, result.cpu_limit_cpus)
+        self.assertEqual(str(target_high), final_scope_high)
+        self.assertEqual(str(target_high), final_leaf_high)
+        self.assertFalse(any(args[:2] == ["podman", "update"] for args in calls))
+
+    def test_scope_and_leaf_memory_high_write_failures_fail_closed_independently(self):
+        controller = load_resource_controller()
+        budget = load_resource_budget()
+        targets = budget.ResourceTargets(
+            memory_high_bytes=1024 * self.MIB,
+            cpu_limit_cpus=0.5,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+
+        for failed_path in ("scope", "leaf"):
+            with self.subTest(path=failed_path), tempfile.TemporaryDirectory() as temporary:
+                proc_root, cgroup_root, scope, leaf, pid = self.write_runtime_cgroup_fixture(
+                    Path(temporary), memory_high=512 * self.MIB, cpu_quota=0.5,
+                )
+                blocked_path = scope if failed_path == "scope" else leaf
+                calls = []
+                real_open = controller.os.open
+
+                def fake_open(path, flags, *args, **kwargs):
+                    if Path(path) == blocked_path / "memory.high":
+                        raise PermissionError("synthetic write denial")
+                    return real_open(path, flags, *args, **kwargs)
+
+                def fake_command(args, **kwargs):
+                    calls.append(list(args))
+                    response = self.runtime_controller_command(args, pid=pid)
+                    if response is not None:
+                        return response
+                    self.fail(f"unexpected mocked command: {args!r}")
+
+                with mock.patch.object(controller.os, "open", side_effect=fake_open):
+                    with self.assertRaises(controller.ResourceBudgetError):
+                        controller.apply_runtime_targets(
+                            self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                            command_runner=fake_command,
+                            page_size_bytes=4096,
+                            proc_root=proc_root,
+                            cgroup_root=cgroup_root,
+                        )
+                self.assertEqual(512 * self.MIB, int((leaf / "memory.high").read_text(encoding="ascii")))
+                if failed_path == "scope":
+                    self.assertEqual(512 * self.MIB, int((scope / "memory.high").read_text(encoding="ascii")))
+                else:
+                    self.assertEqual(1024 * self.MIB, int((scope / "memory.high").read_text(encoding="ascii")))
+                self.assertFalse(any(args[:2] == ["podman", "update"] for args in calls))
+
+    def test_scope_and_leaf_memory_high_readback_mismatches_fail_closed_independently(self):
+        controller = load_resource_controller()
+        targets = load_resource_budget().ResourceTargets(
+            memory_high_bytes=1024 * self.MIB,
+            cpu_limit_cpus=0.5,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+
+        for failed_path in ("scope", "leaf"):
+            with self.subTest(path=failed_path), tempfile.TemporaryDirectory() as temporary:
+                proc_root, cgroup_root, scope, leaf, pid = self.write_runtime_cgroup_fixture(
+                    Path(temporary), memory_high=512 * self.MIB, cpu_quota=0.5,
+                )
+                skipped_path = scope if failed_path == "scope" else leaf
+                calls = []
+                write_memory_high = controller._write_memory_high
+
+                def mismatched_write(path, target):
+                    if Path(path) == skipped_path:
+                        # Simulate a successful write call followed by stale kernel readback.
+                        return target
+                    return write_memory_high(path, target)
+
+                def fake_command(args, **kwargs):
+                    calls.append(list(args))
+                    response = self.runtime_controller_command(args, pid=pid)
+                    if response is not None:
+                        return response
+                    self.fail(f"unexpected mocked command: {args!r}")
+
+                with mock.patch.object(controller, "_write_memory_high", side_effect=mismatched_write):
+                    with self.assertRaises(controller.ResourceBudgetError) as caught:
+                        controller.apply_runtime_targets(
+                            self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                            command_runner=fake_command,
+                            page_size_bytes=4096,
+                            proc_root=proc_root,
+                            cgroup_root=cgroup_root,
+                        )
+                label = "scope memory.high" if failed_path == "scope" else "leaf memory.high"
+                self.assertIn(label, str(caught.exception))
+                self.assertFalse(any(args[:2] == ["podman", "update"] for args in calls))
+
+    def test_memory_hard_cap_and_swap_violations_fail_closed_at_leaf(self):
+        controller = load_resource_controller()
+        targets = load_resource_budget().ResourceTargets(
+            memory_high_bytes=1024 * self.MIB,
+            cpu_limit_cpus=0.5,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+        cases = (
+            {"memory_high": 512 * self.MIB, "cpu_quota": 0.5, "memory_max": self.HARD_MEMORY + 4096},
+            {"memory_high": 512 * self.MIB, "cpu_quota": 0.5, "swap_max": 1},
+            {"memory_high": 512 * self.MIB, "cpu_quota": self.HARD_CPU + 0.1},
+            {
+                "memory_high": 512 * self.MIB,
+                "cpu_quota": 0.5,
+                "scope_memory_max": targets.memory_high_bytes - 4096,
+            },
+        )
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                proc_root, cgroup_root, scope, leaf, pid = self.write_runtime_cgroup_fixture(
+                    Path(temporary), **case,
+                )
+                calls = []
+
+                def fake_command(args, **kwargs):
+                    calls.append(list(args))
+                    response = self.runtime_controller_command(args, pid=pid)
+                    if response is not None:
+                        return response
+                    self.fail(f"unexpected mocked command: {args!r}")
+
+                with mock.patch.object(controller, "_write_memory_high") as write_high:
+                    with self.assertRaises(controller.ResourceBudgetError):
+                        controller.apply_runtime_targets(
+                            self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                            command_runner=fake_command,
+                            page_size_bytes=4096,
+                            proc_root=proc_root,
+                            cgroup_root=cgroup_root,
+                        )
+                    write_high.assert_not_called()
+                self.assertEqual(512 * self.MIB, int((scope / "memory.high").read_text(encoding="ascii")))
+                self.assertEqual(512 * self.MIB, int((leaf / "memory.high").read_text(encoding="ascii")))
+                self.assertFalse(any(args[:2] == ["podman", "update"] for args in calls))
+
+    def test_cpu_update_cannot_change_memory_or_swap_hard_controls_or_exceed_cpu_caps(self):
+        controller = load_resource_controller()
+        targets = load_resource_budget().ResourceTargets(
+            memory_high_bytes=1024 * self.MIB,
+            cpu_limit_cpus=0.75,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+        cases = (
+            ("scope", "memory.max", str(self.HARD_MEMORY + 4096)),
+            ("scope", "memory.swap.max", "2"),
+            ("scope", "cpu.max", f"{int((self.HARD_CPU + 0.1) * 100000)} 100000"),
+            ("leaf", "memory.max", str(self.HARD_MEMORY + 4096)),
+            ("leaf", "memory.swap.max", "1"),
+            ("leaf", "cpu.max", f"{int((self.HARD_CPU + 0.1) * 100000)} 100000"),
+        )
+        for level, filename, changed_value in cases:
+            with self.subTest(level=level, filename=filename), tempfile.TemporaryDirectory() as temporary:
+                proc_root, cgroup_root, scope, leaf, pid = self.write_runtime_cgroup_fixture(
+                    Path(temporary),
+                    memory_high=512 * self.MIB,
+                    cpu_quota=0.5,
+                    scope_swap_max=1,
+                    scope_cpu_quota=0.75,
+                )
+                calls = []
+
+                def fake_command(args, **kwargs):
+                    calls.append(list(args))
+                    response = self.runtime_controller_command(args, pid=pid)
+                    if response is not None:
+                        return response
+                    if args[:2] == ["podman", "update"]:
+                        self.update_runtime_cpu_file(leaf, targets.cpu_limit_cpus)
+                        target = scope if level == "scope" else leaf
+                        (target / filename).write_text(f"{changed_value}\n", encoding="ascii")
+                        return self.completed()
+                    self.fail(f"unexpected mocked command: {args!r}")
+
+                with mock.patch.object(controller, "_write_memory_high") as write_high:
+                    with self.assertRaises(controller.ResourceBudgetError):
+                        controller.apply_runtime_targets(
+                            self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                            command_runner=fake_command,
+                            page_size_bytes=4096,
+                            proc_root=proc_root,
+                            cgroup_root=cgroup_root,
+                        )
+                    write_high.assert_not_called()
+                self.assertEqual(512 * self.MIB, int((scope / "memory.high").read_text(encoding="ascii")))
+                self.assertEqual(512 * self.MIB, int((leaf / "memory.high").read_text(encoding="ascii")))
+                self.assertTrue(any(args[:2] == ["podman", "update"] for args in calls))
 
     def test_page_alignment_floors_byte_targets_and_never_exceeds_the_request(self):
         controller = load_resource_controller()
@@ -2158,7 +2536,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         calls = []
 
         with tempfile.TemporaryDirectory() as temporary:
-            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+            proc_root, cgroup_root, scope, leaf, pid = self.write_runtime_cgroup_fixture(
                 Path(temporary),
                 memory_high=observed_high,
                 cpu_quota=observed_cpu,
@@ -2172,6 +2550,12 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                 if identity is not None:
                     return identity
                 if args[:2] == ["podman", "update"]:
+                    # A successful CPU update changes both the leaf and its
+                    # scope quota; preserve a deliberate mismatch only in the
+                    # CPU-only readback failure case.
+                    if observed_high != aligned_target or observed_cpu == cpu_target:
+                        self.update_runtime_cpu_file(leaf, cpu_target)
+                        self.update_runtime_cpu_file(scope, cpu_target)
                     return self.completed(
                         stderr="RAW_CGROUP_OUTPUT_SENTINEL",
                     )
@@ -2227,10 +2611,9 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         self.assertIsNone(sample)
         self.assertTrue(any(args[:2] == ["podman", "update"] for args, _kwargs in calls))
         message = str(error)
+        self.assertIn("hard controls changed or exceeded their caps", message)
         self.assertNotIn("memory.high", message)
-        self.assertIn("cpu.max", message)
-        self.assertIn("requested=0.333 CPUs", message)
-        self.assertIn("observed=0.343000 CPUs", message)
+        self.assertNotIn("cpu.max", message, "CPU mismatch is rejected before memory.high writes")
         self.assertNotIn(self.CONTAINER_ID, message)
         self.assertNotIn("RAW_CGROUP_OUTPUT_SENTINEL", message)
         self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
@@ -2263,7 +2646,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         calls = []
 
         with tempfile.TemporaryDirectory() as temporary:
-            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+            proc_root, cgroup_root, _scope, leaf, pid = self.write_runtime_cgroup_fixture(
                 Path(temporary), memory_high=512 * self.MIB, cpu_quota=0.5,
             )
 
@@ -2322,6 +2705,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             memory_high_bytes=effective_high,
             memory_swap_max_bytes=0,
             cpu_limit_cpus=requested_targets.cpu_limit_cpus,
+            scope_memory_high_bytes=effective_high,
         )
 
         def no_controller_command(*_args, **_kwargs):
@@ -2370,7 +2754,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         container_running = True
 
         with tempfile.TemporaryDirectory() as temporary:
-            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+            proc_root, cgroup_root, _scope, leaf, pid = self.write_runtime_cgroup_fixture(
                 Path(temporary), memory_high=self.HARD_MEMORY // 2, cpu_quota=self.HARD_CPU,
             )
             (leaf / "memory.current").write_text("malformed\n", encoding="ascii")
@@ -2462,7 +2846,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             initial_high = memory_target + 4096
-            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+            proc_root, cgroup_root, _scope, leaf, pid = self.write_runtime_cgroup_fixture(
                 Path(temporary),
                 memory_high=initial_high,
                 cpu_quota=self.HARD_CPU,
@@ -2576,7 +2960,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as temporary:
-            proc_root, cgroup_root, _leaf, pid = self.write_runtime_cgroup_fixture(
+            proc_root, cgroup_root, _scope, _leaf, pid = self.write_runtime_cgroup_fixture(
                 Path(temporary),
                 memory_high=self.HARD_MEMORY,
                 cpu_quota=self.HARD_CPU,
