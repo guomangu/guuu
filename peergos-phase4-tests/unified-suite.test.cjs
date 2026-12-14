@@ -89,14 +89,20 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   assert.equal(unrelatedContext.path, null);
   const unrelatedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, unrelatedContext, 'https://suite.example.test/'));
   assert.equal(unrelatedModuleUrl.searchParams.has('path'), false, 'a context path is sent only to its matching tools');
+  const protectedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, mediaContext, 'https://suite.example.test/'));
+  assert.equal(protectedModuleUrl.searchParams.has('path'), false, 'moduleUrl independently filters an unrelated route object');
   const folderContext = moduleMap.contextForModule(KANBAN, folder);
   assert.equal(folderContext.path, null);
   const folderModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, folderContext, 'https://suite.example.test/'));
   assert.equal(folderModuleUrl.searchParams.has('path'), false, 'non-folder actions never receive a folder context');
+  const protectedFolderUrl = new URL(moduleMap.moduleUrl(KANBAN, folder, 'https://suite.example.test/'));
+  assert.equal(protectedFolderUrl.searchParams.has('path'), false);
   const fallbackContext = moduleMap.contextForModule(MEDIA_CENTER, unknown);
   assert.equal(fallbackContext.path, null);
   const fallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, fallbackContext, 'https://suite.example.test/'));
   assert.equal(fallbackUrl.searchParams.has('path'), false, 'unknown files cannot be opened through a guessed path');
+  const protectedFallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, unknown, 'https://suite.example.test/'));
+  assert.equal(protectedFallbackUrl.searchParams.has('path'), false);
 });
 
 test('shell asks the Media Center guard before changing its active module', async () => {
@@ -295,6 +301,7 @@ function makeWikiLifecycleHarness({ confirm = true } = {}) {
   };
   const source = fs.readFileSync(path.join(repoRoot, 'peergos-wiki/assets/js/app.js'), 'utf8');
   vm.runInNewContext(source, sandbox);
+  assert.equal(typeof window.GUUUModuleLifecycleFactory, 'function', 'the real Wiki app exposes its lifecycle factory');
   const ready = listeners.get('document:DOMContentLoaded');
   assert.equal(typeof ready, 'function');
   ready(); // the synthetic grants request stays pending; no real API/network is used
