@@ -2397,3 +2397,27 @@ Le cap de 4 Mio conserve donc le maximum d'album construit avec marge. Les
 tests Phase 3 passent 193/193; Phase 5 ingestion ciblée 77/77;
 `tools/run_validation.py` 6/6 PASS. Aucun code externe n'est repris. Voir
 [`QA_CYCLE93.md`](QA_CYCLE93.md).
+
+## Cycle 95 — tableaux Kanban privés et fichiers `.kanban`
+
+Le tableau privé et les fichiers choisis étaient lus par `Response.json()`
+sans borne avant parsing. La validation tronquait ensuite les cartes et champs
+hors limite, de sorte qu’une sauvegarde ultérieure pouvait perdre silencieusement
+des données. La Preview API plafonne le store `boards.json` à 1 Mio; cette
+limite ne s’applique pas au service Peergos réel.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [Documentation Peergos — Custom Apps](https://book.peergos.org/features/apps.html) | Le store privé est exposé par GET/PUT, sans plafond d’octets ou garantie de streaming documentée. | Borne côté client; ne pas prendre le mock Preview comme preuve d’un plafond serveur. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [`ReadableStreamDefaultReader.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStreamDefaultReader/cancel) | Le corps Fetch est un flux lisible et son reader peut être annulé. | Lire UTF‑8 strictement, compter les octets reçus, et annuler au dépassement; Content-Length n’est qu’un précontrôle. |
+| [MDN — `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) | Valeur mémoire totale approximative, coarsie et limitée en prise en charge; elle ne mesure pas la mémoire libre. | Choisir un budget advisory avec profil `unknown` prudent et hard cap absolu; ne pas présenter cette valeur comme un quota RAM. |
+
+Priorité retenue **I=8, A=10, E=3, S=26,7**. Les réponses sont bornées à
+4/4/8/12/16 Mio selon `deviceMemory`, avec plafond absolu de 16 Mio, profondeur
+JSON 16 et 8 192 fragments. Les tableaux acceptent au plus 30 colonnes et 500
+cartes par colonne; les champs trop longs sont refusés sans troncature. Le
+préflight de PUT/export mesure le JSON UTF‑8 avant la sérialisation finale et
+empêche toute requête réseau au-delà du budget. Les erreurs de chargement
+gardent la sauvegarde bloquée plutôt que d’écraser la source avec un tableau
+vide. Les chaînes de parsing et le graphe `JSON.parse()` restent hors de toute
+garantie de mémoire disponible. Voir [`QA_CYCLE95.md`](QA_CYCLE95.md).

@@ -18,6 +18,18 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 95 — Kanban, lecture et sauvegarde de tableaux bornées :** fichiers
+  `.kanban` et `boards.json` sont lus via flux UTF‑8 strict, plafonds
+  `deviceMemory` advisory de 4/4/8/12/16 Mio (hard cap 16 Mio), compte réel,
+  annulation, profondeur 16 et 8 192 chunks. Les limites de 30 colonnes,
+  500 cartes/colonne et de champs sont désormais rejetées sans troncature.
+  Erreur de chargement = aucune autosauvegarde; PUT/export trop gros = aucun
+  réseau et tableau toujours modifiable. Phase4 **96/96**, `tools/run_validation.py`
+  **6/6 suites PASS**, `node --check` et `git diff --check` PASS. Audits
+  backend/DB sans changements; Preview 1 Mio ne prouve pas un cap Peergos.
+  BrowserOS **BLOQUÉE/NON EXÉCUTÉE** après HTTP 521, sans nouvelle navigation.
+  Aucun runtime, grant, S3, secret ou média utilisateur touché. Voir
+  [`QA_CYCLE95.md`](QA_CYCLE95.md).
 - **Cycle 92 — Media Center, réponses API des grants et dossiers bornées :** `listGrants()`, les deux pickers, `listFolder()` et `listUploadFolder()` lisent maintenant les réponses en flux UTF‑8 strict, comptent les octets réels et annulent au dépassement; `Content-Length` ne sert qu’au précontrôle. Budgets grants 256/256/512/768/1024 Kio, hard cap 1 Mio, maximum 4 096 enregistrements; listes 4/4/8/12/16 Mio, hard cap 16 Mio, maximum 10 000 fichiers et 5 000 sous-dossiers par dossier, 8 192 chunks et profondeur JSON 8. `deviceMemory` reste advisory. Une erreur de listing conserve le catalogue précédent et ne produit aucun PUT partiel; l’import refuse une destination trop grosse. Phase 3 **176/176**; scénarios nouveaux **25/25**; preview static stream mock **1/1**; `tools/run_validation.py` **6/6 suites PASS**; `node --check` et `git diff --check` PASS. BrowserOS **BLOQUÉE/NON EXÉCUTÉE** après HTTP 521, sans nouvelle visite. Aucun runtime Peergos, grant, S3, secret ou média utilisateur touché. Voir [`QA_CYCLE92.md`](QA_CYCLE92.md).
 - **Cycle 93 — Media Center, lecture bornée des sidecars metadata.json :** les réponses sont lues en flux UTF‑8 strict, 4 Mio par sidecar, JSON profondeur ≤16 et ≤8 192 chunks; un budget cumulé adaptatif par scan vaut 8/8/16/24/32 Mio avec hard cap 32 Mio. Un sidecar isolé invalide/trop gros retombe sur le nom de fichier; un dépassement cumulatif interrompt le scan, garde le catalogue affiché et n'émet aucun PUT partiel. Le schéma d'ingestion et le producteur plafonnent maintenant la chaîne source.id à 255 caractères, sans changer l'acceptation des identifiants entiers. Sidecar schema-valid de 1 000 pistes aux champs maximaux : 2 501 996 octets (~2,386 Mio); version compacte : 101 907 octets. Phase 3 **193/193**; run_validation.py **6/6 PASS**; ingestion Phase 5 ciblée **77/77**; node-check/diff-check PASS. BrowserOS **BLOQUÉE/NON EXÉCUTÉE** après HTTP 521; aucun nouvel accès. Aucun runtime Peergos, grant, S3, secret ou média utilisateur. Voir [`QA_CYCLE93.md`](QA_CYCLE93.md).
 - **Cycle 94 — Podcaster, scan et progression bornés :** le scan est séquentiel
