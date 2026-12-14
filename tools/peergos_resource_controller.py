@@ -258,24 +258,151 @@ def _parse_cgroup_sample(stdout: str) -> CgroupSample:
     return CgroupSample(memory_max, memory_current, memory_high, swap_max, cpu_limit)
 
 
+def _container_cgroup_directory(
+    container_id: str,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]],
+    *,
+    proc_root: Path = Path("/proc"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> Path:
+    """Resolve the running container process to its delegated cgroup-v2 leaf.
+
+    Podman has no runtime ``--cgroup-conf`` update operation, and its
+    ``--memory-reservation`` update did not change the live cgroup-v2 leaf in
+    the isolated Podman 5.8.11 probe. Resolve the immutable container ID and
+    init PID through Podman, then use the kernel's unified
+    ``/proc/<pid>/cgroup`` entry to find the exact leaf whose controller files
+    are visible inside the container. The matching systemd scope is checked as
+    an ownership boundary before any cgroup write.
+    """
+    if not CONTAINER_ID_RE.fullmatch(container_id):
+        raise ResourceBudgetError("The resource controller received an invalid container ID.")
+    inspected = _run(
+        ["podman", "inspect", "--format", "{{.Id}}|{{.State.Running}}|{{.State.Pid}}", container_id],
+        command_runner,
+    )
+    fields = inspected.stdout.strip().split("|")
+    if (
+        len(fields) != 3
+        or not re.fullmatch(r"[A-Fa-f0-9]{64}", fields[0])
+        or not fields[0].lower().startswith(container_id.lower())
+        or fields[1] != "true"
+        or not fields[2].isdecimal()
+        or int(fields[2]) <= 0
+    ):
+        raise ResourceBudgetError("Podman did not identify a live Peergos process safely.")
+    canonical_id = fields[0].lower()
+    process_pid = int(fields[2])
+
+    try:
+        rows = (proc_root / str(process_pid) / "cgroup").read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeDecodeError):
+        raise ResourceBudgetError("The Peergos process cgroup-v2 path is unavailable.") from None
+    unified = [row[3:] for row in rows if row.startswith("0::")]
+    if len(unified) != 1:
+        raise ResourceBudgetError("The Peergos process is not in one readable cgroup-v2 hierarchy.")
+    process_path = unified[0]
+    relative = Path(process_path.lstrip("/"))
+    if (
+        not process_path.startswith("/")
+        or not relative.parts
+        or any(part in {"", ".", ".."} for part in relative.parts)
+        or f"libpod-{canonical_id}.scope" not in relative.parts
+    ):
+        raise ResourceBudgetError("The Peergos process cgroup is outside its expected Podman scope.")
+
+    try:
+        root = cgroup_root.resolve(strict=True)
+        process_group = (root / relative).resolve(strict=True)
+        process_group.relative_to(root)
+    except (OSError, ValueError):
+        raise ResourceBudgetError("The Peergos cgroup-v2 path is outside the delegated controller root.") from None
+    if not process_group.is_dir():
+        raise ResourceBudgetError("The Peergos cgroup-v2 leaf is unavailable.")
+
+    scope_unit = f"libpod-{canonical_id}.scope"
+    scope_result = _run(
+        ["systemctl", "--user", "show", "--property=ControlGroup", "--value", scope_unit],
+        command_runner,
+    )
+    scope_path = scope_result.stdout.strip()
+    scope_relative = Path(scope_path.lstrip("/"))
+    if (
+        not scope_path.startswith("/")
+        or not scope_relative.parts
+        or any(part in {"", ".", ".."} for part in scope_relative.parts)
+        or scope_relative.name != scope_unit
+    ):
+        raise ResourceBudgetError("The Podman systemd scope path is unavailable or malformed.")
+    try:
+        scope_group = (root / scope_relative).resolve(strict=True)
+        scope_group.relative_to(root)
+        process_group.relative_to(scope_group)
+    except (OSError, ValueError):
+        raise ResourceBudgetError("The Peergos cgroup is not contained by its Podman systemd scope.") from None
+    return process_group
+
+
+def _read_cgroup_sample_from_directory(cgroup_group: Path) -> CgroupSample:
+    """Read the actual cgroup-v2 controls from the resolved process leaf."""
+    try:
+        memory_max_text = (cgroup_group / "memory.max").read_text(encoding="ascii").strip()
+        memory_current_text = (cgroup_group / "memory.current").read_text(encoding="ascii").strip()
+        memory_high_text = (cgroup_group / "memory.high").read_text(encoding="ascii").strip()
+        swap_max_text = (cgroup_group / "memory.swap.max").read_text(encoding="ascii").strip()
+        cpu_text = (cgroup_group / "cpu.max").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        raise ResourceBudgetError("Peergos cgroup-v2 metrics are unavailable; adaptive control failed closed.") from None
+    if memory_max_text == "max" or memory_high_text == "max" or swap_max_text == "max":
+        raise ResourceBudgetError("Peergos cgroup-v2 hard and soft limits must be finite; adaptive control failed closed.")
+    return _parse_cgroup_sample(
+        "\n".join((memory_max_text, memory_current_text, memory_high_text, swap_max_text, cpu_text))
+    )
+
+
+def _write_memory_high(cgroup_group: Path, value: int) -> int:
+    """Write only ``memory.high`` and require the kernel's exact readback."""
+    target = cgroup_group / "memory.high"
+    payload = f"{value}\n".encode("ascii")
+    flags = os.O_WRONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(target, flags)
+        try:
+            written = os.write(descriptor, payload)
+            if written != len(payload):
+                raise OSError("partial cgroup write")
+        finally:
+            os.close(descriptor)
+    except OSError:
+        raise ResourceBudgetError("Could not update only Peergos memory.high; adaptive control failed closed.") from None
+    try:
+        actual_text = target.read_text(encoding="ascii").strip()
+        if not actual_text.isdecimal():
+            raise ValueError
+        actual = int(actual_text)
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise ResourceBudgetError("Peergos memory.high readback is unavailable; adaptive control failed closed.") from None
+    if actual != value:
+        raise ResourceBudgetError(
+            f"Effective Peergos memory.high did not match; controller failed closed: "
+            f"requested={value} bytes, observed={actual} bytes."
+        )
+    return actual
+
+
 def read_cgroup_sample(
     container_id: str,
     memory_hard_limit_bytes: int,
     cpu_hard_limit_cpus: float,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    *,
+    proc_root: Path = Path("/proc"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> CgroupSample:
-    if not CONTAINER_ID_RE.fullmatch(container_id):
-        raise ResourceBudgetError("The resource controller received an invalid container ID.")
-    result = _run(
-        [
-            "podman", "exec", container_id, "cat",
-            "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current",
-            "/sys/fs/cgroup/memory.high", "/sys/fs/cgroup/memory.swap.max",
-            "/sys/fs/cgroup/cpu.max",
-        ],
-        command_runner,
+    cgroup_group = _container_cgroup_directory(
+        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
     )
-    sample = _parse_cgroup_sample(result.stdout)
+    sample = _read_cgroup_sample_from_directory(cgroup_group)
     if sample.memory_max_bytes != memory_hard_limit_bytes:
         raise ResourceBudgetError("Peergos memory.max changed unexpectedly; adaptive control failed closed.")
     if sample.memory_high_bytes <= 0 or sample.memory_high_bytes > memory_hard_limit_bytes:
@@ -295,6 +422,8 @@ def apply_runtime_targets(
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     *,
     page_size_bytes: int | None = None,
+    proc_root: Path = Path("/proc"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> CgroupSample:
     if not CONTAINER_ID_RE.fullmatch(container_id):
         raise ResourceBudgetError("The resource controller received an invalid container ID.")
@@ -308,14 +437,35 @@ def apply_runtime_targets(
         raise ResourceBudgetError("No safe positive page-aligned memory.high target is available; controller failed closed.")
     if effective_memory_high_bytes > memory_hard_limit_bytes:
         raise ResourceBudgetError("Page-aligned memory.high exceeds the fixed Peergos hard cap; controller failed closed.")
-    _run([
-        "podman", "update",
-        "--memory-reservation", f"{effective_memory_high_bytes}b",
-        "--cpus", f"{targets.cpu_limit_cpus:.3f}",
-        container_id,
-    ], command_runner)
+    cgroup_group = _container_cgroup_directory(
+        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+    )
+    before = _read_cgroup_sample_from_directory(cgroup_group)
+    if before.memory_max_bytes != memory_hard_limit_bytes:
+        raise ResourceBudgetError("Peergos memory.max changed unexpectedly; adaptive control failed closed.")
+    if before.memory_high_bytes <= 0 or before.memory_high_bytes > memory_hard_limit_bytes:
+        raise ResourceBudgetError("Peergos memory.high is outside its fixed memory.max; adaptive control failed closed.")
+    if before.memory_swap_max_bytes != 0:
+        raise ResourceBudgetError("Peergos memory.swap.max is not zero; adaptive control failed closed.")
+    if before.cpu_limit_cpus > cpu_hard_limit_cpus + 0.001:
+        raise ResourceBudgetError("Peergos CPU quota exceeds its hard cap; adaptive control failed closed.")
+    if abs(before.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001:
+        # Podman re-applies its stored memory reservation during update, even
+        # when only --cpus is requested. Apply the kernel memory.high target
+        # after this command so its stale reservation cannot overwrite it.
+        _run([
+            "podman", "update", "--cpus", f"{targets.cpu_limit_cpus:.3f}", container_id,
+        ], command_runner)
+        after_cpu = _read_cgroup_sample_from_directory(cgroup_group)
+        if (
+            after_cpu.memory_max_bytes != before.memory_max_bytes
+            or after_cpu.memory_swap_max_bytes != before.memory_swap_max_bytes
+        ):
+            raise ResourceBudgetError("Peergos hard memory or swap controls changed during CPU update.")
+    _write_memory_high(cgroup_group, effective_memory_high_bytes)
     actual = read_cgroup_sample(
         container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus, command_runner,
+        proc_root=proc_root, cgroup_root=cgroup_root,
     )
     mismatches = []
     if actual.memory_high_bytes != effective_memory_high_bytes:
@@ -349,6 +499,8 @@ def control_iteration(
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     *,
     page_size_bytes: int | None = None,
+    proc_root: Path = Path("/proc"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> ResourceTargets:
     targets = compute_runtime_targets(
         mem_available_bytes=mem_available_bytes,
@@ -373,6 +525,8 @@ def control_iteration(
             container_id, targets, memory_hard_limit_bytes, cpu_hard_limit_cpus,
             command_runner=command_runner,
             page_size_bytes=page_size,
+            proc_root=proc_root,
+            cgroup_root=cgroup_root,
         )
     return targets
 
@@ -452,6 +606,7 @@ def run_controller(
     sleeper: Callable[[float], None] = time.sleep,
     proc_root: Path = Path("/proc"),
     max_iterations: int | None = None,
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> int:
     """Run the foreground control loop; systemd supervises this process."""
     if not CONTAINER_ID_RE.fullmatch(container_id):
@@ -480,7 +635,7 @@ def run_controller(
             return 0
         initial = read_cgroup_sample(
             container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus,
-            command_runner=command_runner,
+            command_runner=command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
         )
         if (
             initial.memory_high_bytes <= 0
@@ -510,7 +665,7 @@ def run_controller(
                 raise ResourceBudgetError("Parent cgroup CPU capacity is below the 0.01 CPU survival floor.")
             sample = read_cgroup_sample(
                 container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus,
-                command_runner=command_runner,
+                command_runner=command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
             )
             targets = control_iteration(
                 container_id=container_id,
@@ -522,6 +677,8 @@ def run_controller(
                 cpu_hard_limit_cpus=cpu_hard_limit_cpus,
                 share_percent=share_percent,
                 command_runner=command_runner,
+                proc_root=proc_root,
+                cgroup_root=cgroup_root,
             )
         except ResourceBudgetError:
             _safe_stop_own_container(container_id, command_runner)
