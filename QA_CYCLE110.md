@@ -137,3 +137,37 @@ aucune écriture S3 n’ont été effectués pendant ce diagnostic.
 Le jalon reste **IN_PROGRESS** : il faut rétablir l’acceptation HTTP, obtenir
 des réponses 200 fraîches sur les domaines et ressources, puis refaire le
 parcours S3 via Peergos et les validations de stockage/lecture synthétiques.
+
+## Complément — relance contrôlée et nouvelles sondes
+
+Le montage persistant `peergos-data` reste lié à `/opt/peergos/data`. La
+commande `podman restart --time 20` n’a pas arrêté l’ancien processus sous
+SIGTERM dans le délai et Podman a forcé l’arrêt. Le démarrage initié par
+`restart` s’est terminé en exit 143 après 13 s; un `podman start` explicite a
+ensuite laissé le conteneur actif. La cause de l’exit 143 du premier démarrage
+n’est pas identifiée. Aucun OOM n’a été signalé.
+
+Après le démarrage manuel, le listener `:8000` a réapparu avec une file
+d’acceptation basse (`Recv-Q 0–3 / Send-Q 500`), mais un GET `/` en HTTP depuis
+le namespace du conteneur se connectait puis expirait après 10 s avec zéro
+octet HTTP, même avec `Host: guuu.fr`. Les valeurs `Host: 127.0.0.1:8000` et
+`Host: 10.8.0.4:3333` ont également expiré après 5 s. Une mesure dans ce
+namespace a montré 12 connexions établies dont chacune gardait 1509 octets de
+requête non lus (`Send-Q 0`). Le listener ne répond donc toujours pas lorsque
+la file d’acceptation n’est plus saturée; le blocage est dans le traitement
+interne des requêtes ou dans l’exécution JVM, et non dans la seule accumulation
+de la file.
+
+Depuis le runner, les handshakes TLS vers `guuu.fr` et `api.guuu.fr` réussissent
+avec certificats valides, mais les GET HTTPS n’obtiennent aucun statut HTTP
+après 12 s. Après ce redémarrage, un log Peergos a encore rejeté une requête
+avec `Host: 10.8.0.4:3333`. Cela prouve qu’au moins un flux reçu par Peergos
+transmet toujours l’hôte cible; l’override `guuu.fr` rapporté par l’utilisateur
+n’a pas été observé pour ce flux. Cette anomalie Host reste secondaire au GET
+local `Host: guuu.fr`, qui expire lui aussi.
+
+La pause de 5 s du `ThumbnailerWorker` n’a pas modifié la file; elle n’établit
+pas qu’il soit la cause du blocage. Le conteneur est actif, environ 258 Mio / 521
+Mio et 160 % CPU au dernier relevé, sans OOM. Aucun dump JVM exploitable n’est
+disponible dans cette image. Aucun objet S3 ou fichier utilisateur n’a été
+touché. Production reste bloquée tant que `:8000` ne rend pas un statut HTTP.
