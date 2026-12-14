@@ -172,6 +172,30 @@ function makeJsonResponse(value, status = 200) {
   };
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasksUntil(predicate, message) {
+  for (let turn = 0; turn < 32; turn += 1) {
+    if (predicate()) return;
+    await Promise.resolve();
+  }
+  assert.ok(predicate(), message);
+}
+
+function assertWikiScanActionsDisabled(harness, expected, message = '') {
+  for (const selector of ['#choose-folder', '#write-folder', '#refresh']) {
+    assert.equal(harness.elements.get(selector).disabled, expected, `${selector} disabled=${expected}${message ? `: ${message}` : ''}`);
+  }
+}
+
 function byteChunks(bytes, splitOffsets = []) {
   const boundaries = [0, ...splitOffsets.filter((offset) => offset > 0 && offset < bytes.length), bytes.length]
     .sort((left, right) => left - right);
@@ -1321,4 +1345,133 @@ test('Wiki preserves the active note across page changes and filters it back int
   assert.equal(fileListRows(list).length, 1);
   assert.equal(rowTitle(fileListRows(list)[0]), 'note-0052.md');
   assert.ok(fileListRows(list)[0].children[0].classList.contains('active'), 'filtering the current note preserves its active state');
+});
+
+test('Wiki serializes a direct-folder startup scan against refresh and folder selection', async () => {
+  const listingGate = deferred();
+  const harness = editorHarness({
+    search: '?path=%2Fold-folder',
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/old-folder') return listingGate.promise;
+      return makeBoundedJsonResponse({ files: [], subFolders: [] }).response;
+    },
+  });
+
+  const initializing = harness.documentListeners.get('DOMContentLoaded')();
+  assert.equal(harness.requests.length, 1, 'direct-folder initialization starts one listing request');
+  assertWikiScanActionsDisabled(harness, true, 'the direct-folder scan is pending');
+  assert.match(harness.elements.get('#status').textContent, /scan|indexation|en cours/i,
+    'the pending scan state is announced in the existing live status');
+
+  const requestCount = harness.requests.length;
+  await harness.elements.get('#refresh').dispatch('click');
+  await harness.elements.get('#choose-folder').dispatch('click');
+  await harness.elements.get('#write-folder').dispatch('click');
+  assert.equal(harness.requests.length, requestCount, 'disabled actions cannot start concurrent grants or listings');
+
+  listingGate.resolve(makeBoundedJsonResponse({ files: ['old.md'], subFolders: [] }).response);
+  await initializing;
+  assertWikiScanActionsDisabled(harness, false, 'the direct-folder scan completed');
+  assert.deepEqual(visibleWikiTitles(harness), ['old.md']);
+});
+
+test('Wiki refresh owns the scan lock through all grant listings and releases it after success', async () => {
+  const grantsGate = deferred();
+  const listingGate = deferred();
+  const grants = [{ grantId: 'selected', stale: false, write: true }];
+  const harness = editorHarness({
+    search: '',
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/grants/') return grantsGate.promise;
+      if (request.url === '/peergos-api/v0/folder/selected/') return listingGate.promise;
+      return makeBoundedJsonResponse({}).response;
+    },
+  });
+
+  const initializing = harness.documentListeners.get('DOMContentLoaded')();
+  assert.equal(harness.requests.length, 1, 'startup refresh asks for grants once');
+  assertWikiScanActionsDisabled(harness, true, 'the grants response is pending');
+  const requestsBeforeBlockedClicks = harness.requests.length;
+  await harness.elements.get('#refresh').dispatch('click');
+  await harness.elements.get('#choose-folder').dispatch('click');
+  await harness.elements.get('#write-folder').dispatch('click');
+  assert.equal(harness.requests.length, requestsBeforeBlockedClicks, 'repeat clicks do not create another scan');
+
+  grantsGate.resolve(makeBoundedJsonResponse(grants).response);
+  await flushMicrotasksUntil(
+    () => harness.requests.some((request) => request.url === '/peergos-api/v0/folder/selected/'),
+    'the refresh continues to its folder listing after grants resolve',
+  );
+  assertWikiScanActionsDisabled(harness, true, 'a grant folder listing is pending');
+  listingGate.resolve(makeBoundedJsonResponse({ files: ['selected.md'], subFolders: [] }).response);
+  await initializing;
+
+  assertWikiScanActionsDisabled(harness, false, 'the complete refresh succeeded');
+  assert.deepEqual(visibleWikiTitles(harness), ['selected.md']);
+  assert.deepEqual(harness.requests.map((request) => request.url), [
+    '/peergos-api/v0/grants/', '/peergos-api/v0/folder/selected/',
+  ]);
+});
+
+test('Wiki releases the scan lock when the folder picker is canceled', async () => {
+  const pickerGate = deferred();
+  const harness = editorHarness({
+    search: '?path=%2Fold-folder',
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/old-folder') {
+        return makeBoundedJsonResponse({ files: ['old.md'], subFolders: [] }).response;
+      }
+      if (request.url === '/peergos-api/v0/folders?persist=true') return pickerGate.promise;
+      return makeBoundedJsonResponse({}).response;
+    },
+  });
+  await harness.documentListeners.get('DOMContentLoaded')();
+  assertWikiScanActionsDisabled(harness, false);
+
+  const choosing = harness.elements.get('#choose-folder').dispatch('click');
+  assertWikiScanActionsDisabled(harness, true, 'the native folder picker is pending');
+  const requestCount = harness.requests.length;
+  await harness.elements.get('#refresh').dispatch('click');
+  await harness.elements.get('#write-folder').dispatch('click');
+  assert.equal(harness.requests.length, requestCount, 'other scan actions stay blocked while consent is pending');
+
+  pickerGate.resolve(makeBoundedJsonResponse([]).response);
+  await choosing;
+  assertWikiScanActionsDisabled(harness, false, 'the picker was canceled');
+  assert.deepEqual(visibleWikiTitles(harness), ['old.md'], 'canceling selection keeps the previous catalogue');
+  assert.match(harness.elements.get('#status').textContent, /sélection annulée/i);
+});
+
+test('Wiki releases the scan lock after a selected grant listing fails without changing the prior catalogue', async () => {
+  const listingGate = deferred();
+  const harness = editorHarness({
+    search: '?path=%2Fold-folder',
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/old-folder') {
+        return makeBoundedJsonResponse({ files: ['old.md'], subFolders: [] }).response;
+      }
+      if (request.url === '/peergos-api/v0/folders?persist=true&write=true') {
+        return makeBoundedJsonResponse([{ grantId: 'new', stale: false, write: true }]).response;
+      }
+      if (request.url === '/peergos-api/v0/folder/new/') return listingGate.promise;
+      return makeBoundedJsonResponse({}).response;
+    },
+  });
+  await harness.documentListeners.get('DOMContentLoaded')();
+  const choosing = harness.elements.get('#write-folder').dispatch('click');
+  await flushMicrotasksUntil(
+    () => harness.requests.some((request) => request.url === '/peergos-api/v0/folder/new/'),
+    'the selected grant proceeds to its directory scan',
+  );
+  assertWikiScanActionsDisabled(harness, true, 'the selected grant directory is pending');
+  const requestCount = harness.requests.length;
+  await harness.elements.get('#refresh').dispatch('click');
+  await harness.elements.get('#choose-folder').dispatch('click');
+  assert.equal(harness.requests.length, requestCount, 'a pending selected-grant scan cannot be multiplied');
+
+  listingGate.reject(new Error('synthetic listing failure'));
+  await choosing;
+  assertWikiScanActionsDisabled(harness, false, 'the selected grant listing failed');
+  assert.deepEqual(visibleWikiTitles(harness), ['old.md'], 'a failed grant scan preserves the previous catalogue');
+  assert.match(harness.elements.get('#status').textContent, /synthetic listing failure/i);
 });
