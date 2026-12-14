@@ -262,7 +262,7 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
             api_base=API_BASE,
             suite_root=self.app_dir,
         )
-        self.assertEqual(server.suite_root, self.app_dir.resolve())
+        self.assertEqual(server.suite_root, (self.app_dir / "assets").resolve())
         self.assertTrue((self.app_dir / "assets/modules/peergos-mediacenter/assets/index.html").is_file())
 
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)

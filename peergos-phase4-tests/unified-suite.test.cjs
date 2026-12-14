@@ -83,6 +83,14 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   const previewUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, context, 'http://127.0.0.1:18889/suite/'));
   assert.equal(previewUrl.origin, 'http://127.0.0.1:18889');
   assert.equal(previewUrl.pathname, `/suite/modules/${MEDIA_CENTER}/assets/index.html`);
+
+  const mediaContext = moduleMap.routeContext(`?path=${encodeURIComponent('/alice/Media/clip.mp4')}`);
+  const unrelatedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, mediaContext, 'https://suite.example.test/'));
+  assert.equal(unrelatedModuleUrl.searchParams.has('path'), false, 'a context path is sent only to its matching tools');
+  const folderModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, folder, 'https://suite.example.test/'));
+  assert.equal(folderModuleUrl.searchParams.has('path'), false, 'non-folder actions never receive a folder context');
+  const fallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, unknown, 'https://suite.example.test/'));
+  assert.equal(fallbackUrl.searchParams.has('path'), false, 'unknown files cannot be opened through a guessed path');
 });
 
 test('shell asks the Media Center guard before changing its active module', async () => {
@@ -224,5 +232,113 @@ test('canceling a Media Center shell change leaves the upload and active module 
   assert.equal(harness.actions.stops, 0);
   assert.equal(harness.actions.switched, 0);
   assert.equal(harness.actions.confirms, 1);
+});
+
+function makeWikiLifecycleHarness({ confirm = true } = {}) {
+  const listeners = new Map();
+  const timers = new Map();
+  const elements = new Map();
+  const actions = { confirms: 0 };
+  let nextTimer = 1;
+
+  class FakeNode {
+    constructor(name = 'node') {
+      this.name = name;
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.dataset = {};
+      this.children = [];
+      this.disabled = false;
+      this.value = '';
+      this.textContent = '';
+      this.className = '';
+    }
+    addEventListener(type, callback) { this.listeners.set(type, callback); }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
+    append(node) { this.children.push(node); }
+    replaceChildren(...nodes) { this.children = [...nodes]; }
+  }
+
+  const document = {
+    documentElement: { lang: '' },
+    querySelector(selector) {
+      if (!elements.has(selector)) elements.set(selector, new FakeNode(selector));
+      return elements.get(selector);
+    },
+    createElement(tag) { return new FakeNode(tag); },
+    createTextNode(value) { const node = new FakeNode('#text'); node.textContent = String(value); return node; },
+    addEventListener(type, callback) { listeners.set(`document:${type}`, callback); },
+  };
+  const window = {
+    confirm() { actions.confirms += 1; return confirm; },
+    addEventListener(type, callback) { listeners.set(type, callback); },
+    setTimeout(callback) { const id = nextTimer++; timers.set(id, callback); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  const sandbox = {
+    window,
+    document,
+    navigator: { language: 'fr', deviceMemory: 8 },
+    location: { search: '' },
+    URLSearchParams,
+    AbortController,
+    fetch: () => new Promise(() => {}),
+    setTimeout: window.setTimeout,
+    clearTimeout: window.clearTimeout,
+  };
+  const source = fs.readFileSync(path.join(repoRoot, 'peergos-wiki/assets/js/app.js'), 'utf8');
+  vm.runInNewContext(source, sandbox);
+  const ready = listeners.get('document:DOMContentLoaded');
+  assert.equal(typeof ready, 'function');
+  ready(); // the synthetic grants request stays pending; no real API/network is used
+  const markdown = document.querySelector('#markdown');
+  markdown.value = '# Unsaved draft';
+  const onInput = markdown.listeners.get('input');
+  assert.equal(typeof onInput, 'function');
+  onInput({});
+  return { actions, document, listeners, timers, window };
+}
+
+test('Wiki shell lifecycle protects dirty edits and consumes exactly one approved beforeunload', async () => {
+  const canceledHarness = makeWikiLifecycleHarness({ confirm: false });
+  assert.equal(canceledHarness.window.GUUUModuleLifecycle.dirty, true);
+  const canceledActions = [];
+  const canceled = await moduleMap.requestModuleChange(
+    WIKI,
+    canceledHarness.window,
+    () => canceledActions.push('change'),
+  );
+  assert.equal(canceled, false);
+  assert.deepEqual(canceledActions, []);
+  assert.equal(canceledHarness.actions.confirms, 1);
+
+  const canceledUnload = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };
+  canceledHarness.listeners.get('beforeunload')(canceledUnload);
+  assert.equal(canceledUnload.prevented, true, 'canceling module navigation keeps the dirty-document warning armed');
+
+  const allowedHarness = makeWikiLifecycleHarness({ confirm: true });
+  const allowedActions = [];
+  const allowed = await moduleMap.requestModuleChange(
+    WIKI,
+    allowedHarness.window,
+    () => allowedActions.push('change'),
+  );
+  assert.equal(allowed, true);
+  assert.deepEqual(allowedActions, ['change']);
+  assert.equal(allowedHarness.actions.confirms, 1, 'dirty edits require one confirmation');
+
+  const beforeunload = allowedHarness.listeners.get('beforeunload');
+  const approvedUnload = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };
+  beforeunload(approvedUnload);
+  assert.equal(approvedUnload.prevented, false, 'the approved shell switch suppresses the immediate unload prompt');
+  assert.equal(allowedHarness.actions.confirms, 1, 'the one-shot bypass prevents a second prompt');
+
+  const expireApproval = [...allowedHarness.timers.values()].at(-1);
+  assert.equal(typeof expireApproval, 'function');
+  expireApproval();
+  const laterUnload = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };
+  beforeunload(laterUnload);
+  assert.equal(laterUnload.prevented, true, 'the bypass expires and cannot hide later dirty state');
 });
 
