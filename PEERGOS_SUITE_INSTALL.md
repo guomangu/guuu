@@ -69,6 +69,12 @@ Pour un dossier, la suite présente les modules compatibles. Les autorisations
 de dossier restent demandées par l'API native Peergos au moment où le module en
 a besoin. Choisissez uniquement les dossiers nécessaires.
 
+Le manifeste Peergos référence aussi les types génériques audio, text et video.
+Un fichier de l'un de ces types dont l'extension n'est pas prise en charge par
+un module ouvre la suite et son choix d'outils, mais son chemin n'est transmis
+à aucun module. Ouvrez ensuite le module voulu et choisissez un fichier pris en
+charge avec son sélecteur natif Peergos.
+
 ## Permissions et portée de l'installation
 
 Le manifeste demande exactement :

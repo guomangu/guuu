@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Statically audit Peergos app permissions against first-party API usage.
 
-This tool reads only the eight ``peergos-app.json`` manifests and first-party
-JavaScript under each app's ``assets/js`` directory. It never loads runtime
-configuration, starts a server, or contacts Peergos.
+This tool reads the eight module manifests and first-party JavaScript under
+each module's ``assets/js`` directory. If the unified GUUU suite is present,
+it also reads its manifest and audits the combined first-party module sources.
+It never loads runtime configuration, starts a server, or contacts Peergos.
 
 The permission map is intentionally explicit. In particular, a ``PUT`` alone
 does not imply ``EDIT_CHOSEN_FILE``: writes to ``/data/`` use
@@ -32,6 +33,9 @@ EXPECTED_PERMISSIONS: dict[str, frozenset[str]] = {
     "peergos-podcaster": frozenset({"READ_CHOSEN_FOLDER", "STORE_APP_DATA"}),
     "peergos-wiki": frozenset({"EDIT_CHOSEN_FILE", "READ_CHOSEN_FOLDER"}),
 }
+SUITE_APP = "peergos-guuu-suite"
+SUITE_PERMISSIONS = frozenset().union(*EXPECTED_PERMISSIONS.values())
+AUDITED_APPS = frozenset(EXPECTED_PERMISSIONS) | {SUITE_APP}
 
 KNOWN_PERMISSIONS = frozenset(
     {
@@ -160,8 +164,87 @@ def _read_app(project_root: Path, app_name: str) -> tuple[dict[str, object], str
     return manifest_value, "\n".join(sources)
 
 
+def _read_manifest(project_root: Path, app_name: str) -> dict[str, object]:
+    manifest_path = project_root / app_name / "peergos-app.json"
+    if not manifest_path.is_file():
+        raise AuditInputError(f"{app_name}: missing peergos-app.json")
+    try:
+        manifest_value = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise AuditInputError(f"{app_name}: cannot parse peergos-app.json") from error
+    if not isinstance(manifest_value, dict):
+        raise AuditInputError(f"{app_name}: peergos-app.json must contain an object")
+    return manifest_value
+
+
 def _has_method(source: str, method: str) -> bool:
     return re.search(rf"\bmethod\s*:\s*['\"]{re.escape(method)}['\"]", source) is not None
+
+
+def _audit_suite(manifest: dict[str, object], module_sources: dict[str, str]) -> list[str]:
+    """Audit the suite permission union against its eight source modules."""
+    diagnostics: list[str] = []
+    raw_permissions = manifest.get("permissions", [])
+    if not isinstance(raw_permissions, list) or any(not isinstance(item, str) for item in raw_permissions):
+        return [f"{SUITE_APP}: permissions: expected an array of strings"]
+    actual = set(raw_permissions)
+    if len(raw_permissions) != len(actual):
+        diagnostics.append(f"{SUITE_APP}: permissions: duplicate entries are not allowed")
+    for unknown in sorted(actual - KNOWN_PERMISSIONS):
+        diagnostics.append(f"{SUITE_APP}: {unknown}: unknown Peergos permission")
+    for missing in sorted(SUITE_PERMISSIONS - actual):
+        diagnostics.append(f"{SUITE_APP}: {missing}: required by the union of the eight modules")
+    for extra in sorted(actual - SUITE_PERMISSIONS):
+        if extra in KNOWN_PERMISSIONS:
+            diagnostics.append(f"{SUITE_APP}: {extra}: not justified by the union of the eight modules")
+
+    if manifest.get("folderAction") is not True:
+        diagnostics.append(f"{SUITE_APP}: READ_CHOSEN_FOLDER: folderAction must be enabled")
+    if manifest.get("libraryFolders") is not True:
+        diagnostics.append(f"{SUITE_APP}: READ_CHOSEN_FOLDER: libraryFolders must be enabled")
+
+    route_uses = {
+        "/data/": any("/data/" in source for source in module_sources.values()),
+        "/save/": any(
+            "/save/" in source and (_has_method(source, "PUT") or _has_method(source, "POST"))
+            for source in module_sources.values()
+        ),
+        "/file-picker": any("/file-picker" in source for source in module_sources.values()),
+        "/folders": any("/folders" in source for source in module_sources.values()),
+        "/grants/": any("/grants/" in source for source in module_sources.values()),
+        "/folder/": any("/folder/" in source for source in module_sources.values()),
+    }
+    route_purpose = {
+        "/data/": "STORE_APP_DATA requires private app-data routes in the module sources",
+        "/save/": "save-dialog routes must remain present in a bundled module",
+        "/file-picker": "READ_CHOSEN_FOLDER requires file-picker routes in the module sources",
+        "/folders": "READ_CHOSEN_FOLDER requires folder-picker routes in the module sources",
+        "/grants/": "folder-grant handling must remain present in a bundled module",
+        "/folder/": "granted-folder file access must remain present in a bundled module",
+    }
+    for route, present in route_uses.items():
+        if not present:
+            diagnostics.append(f"{SUITE_APP}: {route}: {route_purpose[route]}")
+
+    for app_name in ("peergos-kanban", "peergos-wiki"):
+        if not all(marker in module_sources.get(app_name, "")
+                   for marker in DIRECT_CHOSEN_FILE_EDIT_MARKERS[app_name]):
+            diagnostics.append(f"{SUITE_APP}: EDIT_CHOSEN_FILE: direct chosen-file markers missing from {app_name}")
+
+    if ("STORE_APP_DATA" in actual) != route_uses["/data/"]:
+        diagnostics.append(f"{SUITE_APP}: STORE_APP_DATA: permission and module /data/ routes disagree")
+    uses_read_paths = manifest.get("folderAction") is True and (
+        route_uses["/folders"] or route_uses["/file-picker"]
+    )
+    if ("READ_CHOSEN_FOLDER" in actual) != uses_read_paths:
+        diagnostics.append(f"{SUITE_APP}: READ_CHOSEN_FOLDER: permission and module access paths disagree")
+    uses_direct_edits = all(
+        all(marker in module_sources.get(app_name, "") for marker in DIRECT_CHOSEN_FILE_EDIT_MARKERS[app_name])
+        for app_name in ("peergos-kanban", "peergos-wiki")
+    )
+    if ("EDIT_CHOSEN_FILE" in actual) != uses_direct_edits:
+        diagnostics.append(f"{SUITE_APP}: EDIT_CHOSEN_FILE: permission and direct chosen-file edits disagree")
+    return diagnostics
 
 
 def audit_permissions(project_root: Path) -> list[str]:
@@ -177,10 +260,12 @@ def audit_permissions(project_root: Path) -> list[str]:
 
     diagnostics: list[str] = []
     manifest_paths = {path.parent.name for path in root.glob("peergos-*/peergos-app.json")}
-    for unexpected in sorted(manifest_paths - EXPECTED_PERMISSIONS.keys()):
+    for unexpected in sorted(manifest_paths - AUDITED_APPS):
         diagnostics.append(f"{unexpected}: app is missing from the audited permission matrix")
     for missing in sorted(EXPECTED_PERMISSIONS.keys() - manifest_paths):
         diagnostics.append(f"{missing}: peergos-app.json is missing")
+    if (root / SUITE_APP).exists() and SUITE_APP not in manifest_paths:
+        diagnostics.append(f"{SUITE_APP}: peergos-app.json is missing")
 
     loaded: dict[str, tuple[dict[str, object], str]] = {}
     for app_name in EXPECTED_PERMISSIONS:
@@ -269,6 +354,17 @@ def audit_permissions(project_root: Path) -> list[str]:
         if ("EDIT_CHOSEN_FILE" in actual) != expects_direct_edit:
             diagnostics.append(f"{app_name}: EDIT_CHOSEN_FILE: permission must match direct chosen-file writes")
 
+    if SUITE_APP in manifest_paths:
+        try:
+            suite_manifest = _read_manifest(root, SUITE_APP)
+        except AuditInputError as error:
+            diagnostics.append(f"audit input: {error}")
+        else:
+            diagnostics.extend(_audit_suite(
+                suite_manifest,
+                {app_name: source for app_name, (_manifest, source) in loaded.items()},
+            ))
+
     # Runtime write grants are user consent at the folder picker, not manifest
     # permissions. Check their request and returned-capability guards explicitly.
     media_sources = loaded.get("peergos-mediacenter", ({}, ""))[1]
@@ -308,7 +404,7 @@ def _default_project_root() -> Path:
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=_default_project_root(), help="project root containing the eight app directories")
+    parser.add_argument("--root", type=Path, default=_default_project_root(), help="source project root containing the eight modules and optional unified suite")
     args = parser.parse_args(argv)
 
     diagnostics = audit_permissions(args.root)
@@ -320,7 +416,12 @@ def main(argv: Iterable[str] | None = None) -> int:
     for app_name in EXPECTED_PERMISSIONS:
         permissions = ",".join(sorted(EXPECTED_PERMISSIONS[app_name])) or "none"
         print(f"OK {app_name}: permissions={permissions}")
-    print("Peergos permission/route audit: PASS (8 manifests; runtime grants checked separately)")
+    if (args.root / SUITE_APP / "peergos-app.json").is_file():
+        suite_permissions = ",".join(sorted(SUITE_PERMISSIONS))
+        print(f"OK {SUITE_APP}: permissions={suite_permissions}")
+        print("Peergos permission/route audit: PASS (8 module manifests + unified suite manifest; runtime grants checked separately)")
+    else:
+        print("Peergos permission/route audit: PASS (8 manifests; runtime grants checked separately)")
     return 0
 
 

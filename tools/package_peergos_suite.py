@@ -38,6 +38,7 @@ SUITE_EXTENSIONS = frozenset({
     "avi", "cbz", "flac", "ics", "kanban", "markdown", "md", "m4a", "m4b",
     "mkv", "mov", "mp3", "mp4", "ogg", "opus", "pdf", "webm", "zip",
 })
+SUITE_FILE_TYPES = frozenset({"audio", "text", "video"})
 SUITE_MIME_TYPES = frozenset({"application/pdf", "text/calendar"})
 MODULES = app_bundle.EXPECTED_APPS
 MAX_SUITE_BYTES = 1024 * 1024 * 1024
@@ -118,8 +119,11 @@ def _load_suite_manifest(path: Path) -> dict[str, Any]:
             or len(mime_types) != len(set(mime_types))
             or frozenset(mime_types) != SUITE_MIME_TYPES):
         raise BundleError("The unified app MIME types do not match the reviewed module union.")
-    if data.get("fileTypes", []) not in ([], None):
-        raise BundleError("Generic fileTypes are disallowed because they can route unrelated files to the suite.")
+    file_types = data.get("fileTypes")
+    if (not isinstance(file_types, list) or not all(
+            isinstance(item, str) and item in {"audio", "image", "text", "video"} for item in file_types)
+            or len(file_types) != len(set(file_types)) or frozenset(file_types) != SUITE_FILE_TYPES):
+        raise BundleError("The unified app fileTypes do not match the reviewed union of module types.")
     new_extensions = data.get("newFileExtensions", [])
     if new_extensions != [{"extension": "kanban", "name": "Tableau Kanban"}]:
         raise BundleError("The unified app must preserve the Kanban new-file action.")
