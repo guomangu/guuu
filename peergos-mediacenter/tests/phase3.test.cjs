@@ -441,6 +441,28 @@ function exactLengthPrivateData(name, byteLength) {
   return new TextEncoder().encode(json);
 }
 
+function exactLengthDirectoryListing(byteLength) {
+  const prefix = '{"files":[],"subFolders":[],"padding":"';
+  const suffix = '"}';
+  const paddingBytes = byteLength - new TextEncoder().encode(prefix + suffix).byteLength;
+  assert.ok(paddingBytes >= 0, 'requested directory-listing fixture must fit its JSON wrapper');
+  const json = prefix + 'x'.repeat(paddingBytes) + suffix;
+  const bytes = new TextEncoder().encode(json);
+  assert.equal(bytes.byteLength, byteLength);
+  return bytes;
+}
+
+function exactLengthGrantList(byteLength) {
+  const prefix = '[{"grantId":"stale-grant","path":"","write":false,"persist":false,"granted":1,"stale":true,"padding":"';
+  const suffix = '"}]';
+  const paddingBytes = byteLength - new TextEncoder().encode(prefix + suffix).byteLength;
+  assert.ok(paddingBytes >= 0, 'requested grants fixture must fit its JSON wrapper');
+  const json = prefix + 'x'.repeat(paddingBytes) + suffix;
+  const bytes = new TextEncoder().encode(json);
+  assert.equal(bytes.byteLength, byteLength);
+  return bytes;
+}
+
 function syntheticMediaCatalog(count) {
   return {
     items: Array.from({ length: count }, (_, index) => {
@@ -1224,6 +1246,259 @@ test('Media Center private JSON data reads and writes stay within adaptive byte 
     assert.equal(calls.length, 1);
     assert.equal(calls[0].options.method, 'PUT');
     assert.deepEqual(JSON.parse(calls[0].options.body), { items: {} });
+  });
+});
+
+test('Media Center grants and folder listings stay within adaptive streamed JSON budgets', async (t) => {
+  const mebibyte = 1024 * 1024;
+  const window = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse({}));
+  window.navigator = {};
+  assert.equal(window.PeergosClient.getApiResponseBudget('listing'), 4 * mebibyte, 'unknown devices use the conservative listing budget');
+  assert.equal(window.PeergosClient.getApiResponseBudget('grants'), 256 * 1024, 'unknown devices use the conservative grants budget');
+  for (const [deviceMemory, listingMiB] of [[2, 4], [3, 8], [6, 12], [16, 16]]) {
+    assert.equal(window.PeergosClient.getApiResponseBudget('listing', deviceMemory), listingMiB * mebibyte);
+  }
+  assert.equal(window.PeergosClient.getApiResponseBudget('listing', 128), 16 * mebibyte, 'the hard listing cap cannot grow with large reported memory');
+  assert.throws(() => window.PeergosClient.getApiResponseBudget('other'), /unsupported|budget|response/i);
+
+  await t.test('directory response exactly at its byte cap and grant response exactly at its cap are accepted', async () => {
+    const calls = [];
+    let response;
+    const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+      calls.push(String(url));
+      return response;
+    });
+    clientWindow.navigator = {};
+    const listingCap = clientWindow.PeergosClient.getApiResponseBudget('listing');
+    response = streamedJsonResponse(exactLengthDirectoryListing(listingCap), {
+      contentLength: null,
+      chunkBytes: 128 * 1024,
+    });
+    const listing = await clientWindow.PeergosClient.listFolder('synthetic-grant', '');
+    assert.equal(listing.files.length, 0);
+    assert.equal(listing.subFolders.length, 0);
+
+    const grantCap = clientWindow.PeergosClient.getApiResponseBudget('grants');
+    response = streamedJsonResponse(exactLengthGrantList(grantCap), {
+      contentLength: grantCap,
+      chunkBytes: 64 * 1024,
+    });
+    const grants = await clientWindow.PeergosClient.listGrants();
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0].grantId, 'stale-grant');
+    assert.deepEqual(calls, ['/peergos-api/v0/folder/synthetic-grant/', '/peergos-api/v0/grants/']);
+  });
+
+  await t.test('directory response cap plus one is rejected even with absent or underreported Content-Length', async (t) => {
+    for (const [label, contentLength] of [['absent', null], ['underreported', 1]]) {
+      await t.test(label, async () => {
+        let response;
+        let reads = 0;
+        let cancels = 0;
+        const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+        clientWindow.navigator = {};
+        const cap = clientWindow.PeergosClient.getApiResponseBudget('listing');
+        response = streamedJsonResponse(exactLengthDirectoryListing(cap + 1), {
+          contentLength,
+          chunkBytes: 256 * 1024,
+          onRead() { reads += 1; },
+          onCancel() { cancels += 1; },
+        });
+
+        await assert.rejects(clientWindow.PeergosClient.listFolder('synthetic-grant', ''), (error) => {
+          assert.ok(['API_RESPONSE_TOO_LARGE', 'MEDIA_DIRECTORY_TOO_LARGE'].includes(error.code));
+          return true;
+        });
+        assert.ok(reads > 0);
+        assert.ok(cancels > 0, 'the listing body is cancelled as soon as the real count exceeds the cap');
+      });
+    }
+  });
+
+  await t.test('oversized declared response is rejected before the first read', async () => {
+    let reads = 0;
+    let cancels = 0;
+    const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => streamedJsonResponse(
+      new TextEncoder().encode('{"files":[],"subFolders":[]}'),
+      {
+        contentLength: 4 * mebibyte + 1,
+        onRead() { reads += 1; },
+        onCancel() { cancels += 1; },
+      },
+    ));
+    clientWindow.navigator = {};
+    await assert.rejects(clientWindow.PeergosClient.listFolder('synthetic-grant', ''), (error) =>
+      ['API_RESPONSE_TOO_LARGE', 'MEDIA_DIRECTORY_TOO_LARGE'].includes(error.code));
+    assert.equal(reads, 0);
+    assert.ok(cancels > 0);
+  });
+
+  await t.test('all grant-picker endpoints reject oversized responses without falling back to Response.json()', async (t) => {
+    const methods = [
+      ['listGrants', (client) => client.listGrants()],
+      ['requestGrant', (client) => client.requestGrant({ persist: true })],
+      ['requestUploadGrant', (client) => client.requestUploadGrant()],
+    ];
+    for (const [name, invoke] of methods) {
+      await t.test(name, async () => {
+        let jsonCalls = 0;
+        let response;
+        const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+        clientWindow.navigator = {};
+        const cap = clientWindow.PeergosClient.getApiResponseBudget('grants');
+        const oversized = exactLengthGrantList(cap + 1);
+        const stream = streamedJsonResponse(oversized, { contentLength: null, chunkBytes: 64 * 1024 });
+        response = Object.assign({}, stream, {
+          async json() { jsonCalls += 1; throw new Error('an unbounded JSON fallback is forbidden'); },
+        });
+
+        await assert.rejects(invoke(clientWindow.PeergosClient), (error) =>
+          ['API_RESPONSE_TOO_LARGE', 'API_RESPONSE_INVALID'].includes(error.code));
+        assert.equal(jsonCalls, 0);
+      });
+    }
+  });
+
+  await t.test('the grants record-count ceiling accepts the boundary and rejects one additional record', async (t) => {
+    const makeGrants = (count) => Array.from({ length: count }, (_unused, index) => ({
+      grantId: `stale-${index}`,
+      path: '',
+      write: false,
+      persist: false,
+      granted: index + 1,
+      stale: true,
+    }));
+    for (const [label, count, shouldAccept] of [
+      ['exact count cap', 4096, true],
+      ['one beyond count cap', 4097, false],
+    ]) {
+      await t.test(label, async () => {
+        let response;
+        const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+        clientWindow.navigator = { deviceMemory: 16 };
+        const bytes = new TextEncoder().encode(JSON.stringify(makeGrants(count)));
+        assert.ok(bytes.byteLength < clientWindow.PeergosClient.getApiResponseBudget('grants'), 'record-count fixture remains below byte cap');
+        response = streamedJsonResponse(bytes, { contentLength: bytes.byteLength, chunkBytes: 64 * 1024 });
+
+        if (shouldAccept) {
+          assert.equal((await clientWindow.PeergosClient.listGrants()).length, count);
+        } else {
+          await assert.rejects(clientWindow.PeergosClient.listGrants(), (error) =>
+            ['API_RESPONSE_INVALID', 'API_RESPONSE_TOO_LARGE'].includes(error.code));
+        }
+      });
+    }
+  });
+
+  await t.test('folder listing rejects missing stream, malformed UTF-8/JSON, excessive depth, and tiny-chunk floods', async (t) => {
+    const invalidUtf8 = Uint8Array.from([
+      0x7b, 0x22, 0x66, 0x69, 0x6c, 0x65, 0x73, 0x22, 0x3a, 0x5b, 0x5d,
+      0x2c, 0x22, 0x73, 0x75, 0x62, 0x46, 0x6f, 0x6c, 0x64, 0x65, 0x72, 0x73,
+      0x22, 0x3a, 0x5b, 0x5d, 0x2c, 0x22, 0x78, 0x22, 0x3a, 0x22, 0xc3, 0x22, 0x7d,
+    ]);
+    let tooDeep = { files: [], subFolders: [] };
+    for (let depth = 0; depth < 10; depth += 1) tooDeep = { child: tooDeep };
+    const cases = [
+      ['missing body', () => ({ ok: true, status: 200, headers: { get: () => null }, body: null, async json() { throw new Error('must not fallback'); } })],
+      ['invalid UTF-8', () => streamedJsonResponse(invalidUtf8)],
+      ['invalid JSON', () => streamedJsonResponse(new TextEncoder().encode('{"files":'))],
+      ['excessive JSON depth', () => streamedJsonResponse(new TextEncoder().encode(JSON.stringify(tooDeep)))],
+      ['tiny chunk flood', () => streamedJsonResponse(new TextEncoder().encode('{"files":[],"subFolders":[],"padding":"' + 'x'.repeat(9000) + '"}'), { chunkBytes: 1 })],
+    ];
+    for (const [label, createResponse] of cases) {
+      await t.test(label, async () => {
+        const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => createResponse());
+        clientWindow.navigator = {};
+        await assert.rejects(clientWindow.PeergosClient.listFolder('synthetic-grant', ''));
+      });
+    }
+  });
+
+  await t.test('directory listing file and subfolder cardinality is rejected above its contract', async (t) => {
+    const maximumFiles = 10000;
+    const maximumFolders = 5000;
+    const acceptedWindow = loadBrowserScript('assets/js/peergos-client.js', async () => streamedJsonResponse(
+      new TextEncoder().encode(JSON.stringify({
+        files: Array.from({ length: maximumFiles }, (_unused, index) => `f${index}.txt`),
+        subFolders: Array.from({ length: maximumFolders }, (_unused, index) => `d${index}`),
+      })),
+    ));
+    acceptedWindow.navigator = {};
+    const accepted = await acceptedWindow.PeergosClient.listFolder('synthetic-grant', '');
+    assert.equal(accepted.files.length, maximumFiles);
+    assert.equal(accepted.subFolders.length, maximumFolders);
+
+    for (const [label, files, subFolders] of [
+      ['too many files', maximumFiles + 1, 0],
+      ['too many folders', 0, maximumFolders + 1],
+    ]) {
+      await t.test(label, async () => {
+        const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => streamedJsonResponse(
+          new TextEncoder().encode(JSON.stringify({
+            files: Array.from({ length: files }, (_unused, index) => `f${index}.txt`),
+            subFolders: Array.from({ length: subFolders }, (_unused, index) => `d${index}`),
+          })),
+        ));
+        clientWindow.navigator = {};
+        await assert.rejects(clientWindow.PeergosClient.listFolder('synthetic-grant', ''), (error) =>
+          ['API_RESPONSE_INVALID', 'MEDIA_DIRECTORY_TOO_LARGE'].includes(error.code));
+      });
+    }
+  });
+
+  await t.test('the scan rejects an oversized listing without replacing the displayed catalog or sending a PUT', async () => {
+    let cancels = 0;
+    const { window: clientWindow, scanner } = loadMediaScanner(async (url) => {
+      if (String(url) === '/peergos-api/v0/folder/synthetic-grant/') {
+        return streamedJsonResponse(new TextEncoder().encode('{"files":[],"subFolders":["Media"]}'));
+      }
+      const cap = 4 * mebibyte;
+      return streamedJsonResponse(exactLengthDirectoryListing(cap + 1), {
+        contentLength: null,
+        chunkBytes: 256 * 1024,
+        onCancel() { cancels += 1; },
+      });
+    });
+    clientWindow.navigator = {};
+    const harness = loadCatalogSaveHarness({ scanner });
+    const oldCatalog = [{
+      id: 'existing-movie', type: 'movie', title: 'Catalogue existant',
+      grantId: 'synthetic-grant', relativePath: 'Existing/film.mp4', mediaPath: 'Existing/film.mp4', addedAt: 123,
+    }];
+    const writes = [];
+    harness.hooks.state.items = oldCatalog;
+    harness.hooks.renderHome();
+    harness.hooks.renderLibrary();
+    const previousHome = harness.getElement('#recent-row').textContent;
+    const previousLibrary = harness.getElement('#library-grid').textContent;
+    harness.hooks.state.client = Object.assign({}, clientWindow.PeergosClient, {
+      async writeData(name, value) { writes.push({ name, value: catalogSnapshot(value) }); },
+    });
+
+    await harness.hooks.scanLibrary();
+
+    assert.strictEqual(harness.hooks.state.items, oldCatalog);
+    assert.equal(harness.getElement('#recent-row').textContent, previousHome);
+    assert.equal(harness.getElement('#library-grid').textContent, previousLibrary);
+    assert.equal(writes.length, 0, 'an oversized root listing never persists a partial scan');
+    assert.ok(cancels > 0);
+    assert.match(harness.getElement('#status-banner').textContent, /partiel|volumineux|découp/i);
+  });
+
+  await t.test('failed grant refresh leaves the previous active grant array intact', async () => {
+    const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => {
+      const cap = 256 * 1024;
+      return streamedJsonResponse(exactLengthGrantList(cap + 1), { contentLength: null, chunkBytes: 64 * 1024 });
+    });
+    clientWindow.navigator = {};
+    const harness = loadCatalogSaveHarness();
+    const previousGrants = [{ grantId: 'active-grant', stale: false, write: false }];
+    harness.hooks.state.grants = previousGrants;
+    harness.hooks.state.client = clientWindow.PeergosClient;
+
+    await assert.rejects(harness.hooks.refreshGrants());
+
+    assert.strictEqual(harness.hooks.state.grants, previousGrants);
   });
 });
 
@@ -4064,7 +4339,7 @@ function loadCatalogSaveHarness(options = {}) {
   ] : [];
   const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
     ...renderHomeInstrumentation,
-    '  window.__catalogSaveTestHooks = { state, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress };',
+    '  window.__catalogSaveTestHooks = { state, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, refreshGrants, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress };',
     bootstrap,
   ].join('\n'));
   const context = {
