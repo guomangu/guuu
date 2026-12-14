@@ -23,7 +23,9 @@
 
     function consumeShellUnloadApproval() {
       if (!shellUnloadApproved) return false;
-      clearShellUnloadApproval();
+      // The timer is retained to expire harmlessly; the bypass itself is
+      // consumed synchronously and cannot suppress a later unload event.
+      shellUnloadApproved = false;
       return true;
     }
 

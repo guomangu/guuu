@@ -121,7 +121,7 @@
       const confirm = typeof confirmAction === 'function' ? confirmAction : (root && typeof root.confirm === 'function' ? root.confirm.bind(root) : () => false);
       const module = modules.find((item) => item.id === currentId);
       const message = `${module ? module.title : 'Ce module'} contient des résultats ou des sélections locaux. Exportez ou enregistrez tout ce que vous souhaitez garder avant de le quitter. Continuer ?`;
-      if (!confirm(message)) return false;
+      if (!await confirm(message)) return false;
     }
     action();
     return true;

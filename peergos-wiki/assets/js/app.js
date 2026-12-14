@@ -28,7 +28,9 @@
 
     function consumeApprovedUnload() {
       if (!approvedUnload) return false;
-      clearApproval();
+      // Consuming the bypass clears only its boolean. The short expiry timer
+      // remains harmless and prevents a stale token if no unload follows.
+      approvedUnload = false;
       return true;
     }
 
@@ -51,7 +53,11 @@
       }
     }
 
-    return Object.freeze({ navigateFromShell, consumeApprovedUnload });
+    return Object.freeze({
+      navigateFromShell,
+      consumeApprovedUnload,
+      get dirty() { return isDirty(); },
+    });
   }
 
   window.GUUUModuleLifecycleFactory = createWikiModuleLifecycle;
