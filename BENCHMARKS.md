@@ -2257,3 +2257,41 @@ service Peergos, grant, S3, secret ou média n’a été touché. Le garde agit 
 une instance de page; plusieurs onglets indépendants ne partagent pas son état
 et aucune limite CPU globale de l’OS n’est garantie. Voir
 [`QA_CYCLE86.md`](QA_CYCLE86.md).
+
+## Cycle 87 — réponses réseau tardives dans le Wiki
+
+L’ouverture d’une note pouvait être lancée plusieurs fois sans attendre les
+lectures précédentes. Une réponse lente pouvait ensuite remplacer la note
+choisie plus récemment. Les sauvegardes prenaient bien le corps initial pour
+leur requête, mais marquaient toujours l’éditeur courant comme propre après le
+retour réseau, même si son contenu ou la note courante avait changé. Les clics
+répétés pouvaient aussi lancer plusieurs PUT/POST identiques.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [MDN — Using the Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch) | `AbortController`/`AbortSignal` peuvent annuler un fetch ainsi que la consommation ultérieure de son corps; une lecture avortée rejette en `AbortError`. | Annuler au mieux une lecture devenue obsolète, et toujours vérifier un identifiant/version de requête avant d’appliquer sa réponse. Le signal ne prouve pas l’arrêt du Service Worker ou du serveur Peergos. |
+| [MDN — AbortController.abort()](https://developer.mozilla.org/en-US/docs/Web/API/AbortController/abort) | L’appel peut arrêter un fetch, la consommation d’un corps de réponse ou un flux. | Garder l’annulation aux lectures; ne jamais annuler un PUT/POST une fois envoyé, car son issue distante peut être ambiguë. Un compteur de version reste nécessaire quand le signal est indisponible ou ignoré. |
+
+Priorité retenue **I=9, A=10, E=4, S=(I×A)/E=22,5**. Les lectures utilisent
+un identifiant monotone et un `AbortController` best-effort; seules la
+sélection la plus récente et la version du document/éditeur peuvent mettre à
+jour l’interface. Une édition pendant une lecture invalide cette ouverture.
+`saveCurrent` et `saveAs` capturent le texte et les versions avant l’envoi,
+refusent les doublons en vol et ne marquent propre que le même document si le
+texte est toujours identique au snapshot. L’éditeur reste modifiable pendant
+un PUT/POST; les nouvelles modifications restent donc marquées non
+enregistrées. Aucun paquet n’est ajouté.
+
+Les régressions synthétiques couvrent : résolution inverse des lectures A/B,
+annulation et erreur tardive de A sans changement du statut de B, édition
+pendant PUT/POST, ouverture de B pendant le PUT de A, et clics répétés sans
+requête supplémentaire. Wiki **41/41**; Phase 4 **217/217 sur 12 fichiers**;
+`tools/run_validation.py` **6/6 suites PASS** (P3 135, calendrier 23, Phase 4
+217, Preview 61, Phase 5 sûre 27, audit de permissions 8; comptes de suites
+distincts). `node --check` de l’application et des tests, ainsi que
+`git diff --check`, passent.
+
+BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : aucun nouvel accès à `guuu.fr` après
+HTTP 521 antérieur. Les tests réseau sont synthétiques; aucune session
+Peergos ni conséquence d’annulation dans son Service Worker réel n’a été
+vérifiée. Voir [`QA_CYCLE87.md`](QA_CYCLE87.md).
