@@ -1579,3 +1579,69 @@ test('Wiki does not duplicate Save and preserves dirty edits made while the PUT 
   assert.match(harness.elements.get('#save-mode').textContent, /modifications non enregistrées/i,
     'success for an older snapshot does not mark a newer edit clean');
 });
+
+test('Wiki does not let a completed PUT for note A alter note B opened meanwhile', async () => {
+  const putGate = deferred();
+  const harness = writableWikiHarness({
+    handleRequest(request) {
+      if (request.method === 'PUT' && request.url.endsWith('/a.md')) return putGate.promise;
+    },
+  });
+  await initializeWritableWiki(harness);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# A changed';
+  await editor.dispatch('input');
+  const savingA = harness.elements.get('#save-note').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === 'PUT'), 'A’s PUT has started');
+
+  await wikiNoteButton(harness, 'b.md').dispatch('click');
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(editor.value, '# b.md');
+  const statusForB = harness.elements.get('#status').textContent;
+  const saveModeForB = harness.elements.get('#save-mode').textContent;
+
+  putGate.resolve(makeJsonResponse({}));
+  await savingA;
+
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(editor.value, '# b.md');
+  assert.equal(harness.elements.get('#status').textContent, statusForB, 'A’s delayed PUT cannot overwrite B’s status');
+  assert.equal(harness.elements.get('#save-mode').textContent, saveModeForB, 'A’s delayed PUT cannot alter B’s save state');
+  assert.equal(harness.elements.get('#save-note').disabled, false, 'Save is available again for the current writable note');
+});
+
+test('Wiki prevents duplicate Save As POSTs and keeps edits made during the POST dirty', async () => {
+  const postGate = deferred();
+  const harness = writableWikiHarness({
+    files: ['a.md'],
+    noteBodies: { 'a.md': '# Initial' },
+    handleRequest(request) {
+      if (request.method === 'POST') return postGate.promise;
+    },
+  });
+  await initializeWritableWiki(harness, ['a.md']);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# Snapshot Export';
+  await editor.dispatch('input');
+
+  const exporting = harness.elements.get('#save-as').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === 'POST'), 'the Save As POST has started');
+  assert.equal(harness.requests.filter((request) => request.method === 'POST').length, 1);
+  assert.equal(harness.requests.find((request) => request.method === 'POST').body, '# Snapshot Export');
+  assert.equal(harness.elements.get('#save-as').disabled, true, 'Save As is disabled while its POST is in flight');
+  await harness.elements.get('#save-as').dispatch('click');
+  assert.equal(harness.requests.filter((request) => request.method === 'POST').length, 1, 'a repeated click cannot duplicate the export');
+  assert.equal(harness.prompts.length, 1, 'a repeated click does not reopen the filename prompt');
+
+  editor.value = '# Editée pendant export';
+  await editor.dispatch('input');
+  postGate.resolve(makeJsonResponse({}));
+  await exporting;
+
+  assert.equal(editor.value, '# Editée pendant export');
+  assert.equal(harness.elements.get('#save-note').disabled, false, 'the newer edit can still be saved');
+  assert.match(harness.elements.get('#save-mode').textContent, /modifications non enregistrées/i,
+    'Save As success for an older snapshot does not clear a newer edit');
+});
