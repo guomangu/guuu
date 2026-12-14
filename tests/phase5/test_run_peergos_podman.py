@@ -200,6 +200,77 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
     def completed(returncode=0, stdout="", stderr=""):
         return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
 
+    def run_runner_stop(self, stop_result, inspect_result):
+        runner = load_runner()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append((list(args), kwargs))
+            if args[:2] == ["podman", "stop"]:
+                if isinstance(stop_result, BaseException):
+                    raise stop_result
+                return stop_result
+            if args[:2] == ["podman", "inspect"]:
+                if isinstance(inspect_result, BaseException):
+                    raise inspect_result
+                return inspect_result
+            raise AssertionError(f"unexpected mocked command: {args!r}")
+
+        return runner, calls, lambda: runner._stop_safely(fake_command, SYNTHETIC_CONTAINER_ID)
+
+    def test_runner_stop_safely_verifies_successful_stop_with_inspect(self):
+        runner, calls, stop = self.run_runner_stop(
+            self.completed(), self.completed(stdout="false\n"),
+        )
+
+        stop()
+
+        self.assertEqual(
+            [
+                ["podman", "stop", "--time", "10", SYNTHETIC_CONTAINER_ID],
+                ["podman", "inspect", "--format", "{{.State.Running}}", SYNTHETIC_CONTAINER_ID],
+            ],
+            [args for args, _kwargs in calls],
+        )
+        self.assertEqual(20, calls[0][1]["timeout"])
+        self.assertEqual(10, calls[1][1]["timeout"])
+        self.assertTrue(all(kwargs["check"] is False for _args, kwargs in calls))
+        self.assertTrue(all(set(kwargs["env"]).issubset(runner.SAFE_PROCESS_ENV) for _args, kwargs in calls))
+
+    def test_runner_stop_failure_is_accepted_only_when_inspect_confirms_stopped_or_absent(self):
+        runner = load_runner()
+        cases = (
+            (self.completed(returncode=1, stderr="synthetic stop failure"), self.completed(stdout="false\n")),
+            (OSError("synthetic stop error"), self.completed(stdout="false\n")),
+            (self.completed(returncode=1), self.completed(returncode=1, stderr="no such container")),
+        )
+        for stop_result, inspect_result in cases:
+            with self.subTest(stop_result=type(stop_result).__name__, inspect=inspect_result.stdout or inspect_result.stderr):
+                runner, calls, stop = self.run_runner_stop(stop_result, inspect_result)
+                stop()
+                self.assertEqual(2, len(calls))
+
+    def test_runner_stop_safely_fails_closed_when_inspection_cannot_confirm_stopped(self):
+        cases = (
+            self.completed(stdout="true\n"),
+            self.completed(stdout="unknown\n"),
+            self.completed(returncode=1, stderr="synthetic permission denied"),
+            OSError("synthetic inspect error"),
+        )
+        for inspect_result in cases:
+            with self.subTest(inspect=type(inspect_result).__name__ if isinstance(inspect_result, BaseException) else inspect_result.stdout or inspect_result.stderr):
+                runner, calls, stop = self.run_runner_stop(self.completed(), inspect_result)
+                with self.assertRaises(runner.RunnerError):
+                    stop()
+                self.assertEqual(2, len(calls))
+
+    def test_runner_stop_safely_rejects_invalid_container_id_without_podman(self):
+        runner = load_runner()
+        calls = []
+        with self.assertRaises(runner.RunnerError):
+            runner._stop_safely(lambda args, **_kwargs: calls.append(args), "not-a-container-id")
+        self.assertEqual([], calls)
+
     def port_values(self, replacements=None):
         values = {
             "PEERGOS_WEB_PUBLISHED_HOST": "192.0.2.10",
@@ -1579,6 +1650,9 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
                 return self.completed(stdout="1073741824\n1073741824\n0\n30000 100000\n")
             if args[:3] == ["podman", "stop", "--time"]:
                 return self.completed()
+            if args[:3] == ["podman", "inspect", "--format"]:
+                self.assertEqual(container_id, args[-1])
+                return self.completed(stdout="false\n")
             self.fail("unexpected mocked command")
 
         stdout = io.StringIO()
@@ -1759,6 +1833,24 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
     @staticmethod
     def completed(returncode=0, stdout="", stderr=""):
         return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+
+    def run_controller_stop(self, stop_result, inspect_result):
+        controller = load_resource_controller()
+        calls = []
+
+        def fake_command(args, **kwargs):
+            calls.append((list(args), kwargs))
+            if args[:2] == ["podman", "stop"]:
+                if isinstance(stop_result, BaseException):
+                    raise stop_result
+                return stop_result
+            if args[:2] == ["podman", "inspect"]:
+                if isinstance(inspect_result, BaseException):
+                    raise inspect_result
+                return inspect_result
+            raise AssertionError(f"unexpected mocked command: {args!r}")
+
+        return controller, calls, lambda: controller._safe_stop_own_container(self.CONTAINER_ID, fake_command)
 
     def cgroup_output(
         self,
@@ -2141,14 +2233,17 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
     def test_controller_metric_failure_stops_only_its_immutable_container_id(self):
         controller = load_resource_controller()
         calls = []
+        container_running = True
 
         def fake_command(args, **kwargs):
+            nonlocal container_running
             calls.append((list(args), kwargs))
             if args[:3] == ["podman", "inspect", "--format"]:
-                return self.completed(stdout="true\n")
+                return self.completed(stdout=f"{str(container_running).lower()}\n")
             if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
                 return self.completed(returncode=1, stderr="synthetic cgroup read failure")
             if args[:3] == ["podman", "stop", "--time"]:
+                container_running = False
                 return self.completed()
             self.fail(f"unexpected mocked command: {args!r}")
 
@@ -2177,19 +2272,64 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         self.assertNotIn("guuu-peergos-test", repr(calls), "legacy runtime name must never be stopped or removed")
         self.assertFalse(any(args[:3] == ["podman", "rm"] for args, _kwargs in calls))
 
+    def test_controller_stop_safely_verifies_successful_stop_with_inspect(self):
+        controller, calls, stop = self.run_controller_stop(
+            self.completed(), self.completed(stdout="false\n"),
+        )
+
+        stop()
+
+        self.assertEqual(
+            [
+                ["podman", "stop", "--time", "10", self.CONTAINER_ID],
+                ["podman", "inspect", "--format", "{{.State.Running}}", self.CONTAINER_ID],
+            ],
+            [args for args, _kwargs in calls],
+        )
+        self.assertEqual(20, calls[0][1]["timeout"])
+        self.assertEqual(10, calls[1][1]["timeout"])
+
+    def test_controller_stop_failure_is_accepted_only_when_inspect_confirms_stopped_or_absent(self):
+        cases = (
+            (self.completed(returncode=1, stderr="synthetic stop failure"), self.completed(stdout="false\n")),
+            (OSError("synthetic stop error"), self.completed(stdout="false\n")),
+            (self.completed(returncode=1), self.completed(returncode=1, stderr="no such object")),
+        )
+        for stop_result, inspect_result in cases:
+            with self.subTest(stop_result=type(stop_result).__name__, inspect=inspect_result.stdout or inspect_result.stderr):
+                _controller, calls, stop = self.run_controller_stop(stop_result, inspect_result)
+                stop()
+                self.assertEqual(2, len(calls))
+
+    def test_controller_stop_safely_fails_closed_when_inspection_cannot_confirm_stopped(self):
+        cases = (
+            self.completed(stdout="true\n"),
+            self.completed(stdout="unknown\n"),
+            self.completed(returncode=1, stderr="synthetic permission denied"),
+            OSError("synthetic inspect error"),
+        )
+        for inspect_result in cases:
+            with self.subTest(inspect=type(inspect_result).__name__ if isinstance(inspect_result, BaseException) else inspect_result.stdout or inspect_result.stderr):
+                controller, calls, stop = self.run_controller_stop(self.completed(), inspect_result)
+                with self.assertRaises(controller.ResourceBudgetError):
+                    stop()
+                self.assertEqual(2, len(calls))
+
     def test_effective_limit_mismatch_in_control_loop_fails_closed_on_only_its_container(self):
         controller = load_resource_controller()
         calls = []
         cgroup_reads = 0
+        container_running = True
         initial_high = self.GIB
         initial_cgroup = self.cgroup_output(initial_high, 1.0)
         memory_target = (4 * self.GIB * 30 // 100) // 4096 * 4096
 
         def fake_command(args, **kwargs):
             nonlocal cgroup_reads
+            nonlocal container_running
             calls.append((list(args), kwargs))
             if args[:3] == ["podman", "inspect", "--format"]:
-                return self.completed(stdout="true\n")
+                return self.completed(stdout=f"{str(container_running).lower()}\n")
             if args[:2] == ["podman", "update"]:
                 return self.completed(stderr="RAW_UPDATE_OUTPUT_SENTINEL")
             if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
@@ -2201,6 +2341,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                     stderr="SYNTHETIC_SECRET_SENTINEL",
                 )
             if args[:3] == ["podman", "stop", "--time"]:
+                container_running = False
                 return self.completed()
             self.fail(f"unexpected mocked command: {args!r}")
 
