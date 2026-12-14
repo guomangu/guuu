@@ -8,6 +8,7 @@ import http.client
 import json
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -37,6 +38,9 @@ def load_module(name: str, path: Path) -> ModuleType:
 
 suite_bundle = load_module("guuu_peergos_suite_bundle", PACKAGER_PATH)
 preview_static = load_module("guuu_peergos_suite_preview_static", TOOLS_DIR / "preview_server.py")
+permission_audit = load_module(
+    "guuu_peergos_permission_audit", TOOLS_DIR / "audit_peergos_permissions.py"
+)
 
 MODULES = (
     "peergos-mediacenter",
@@ -201,6 +205,19 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
         result = suite_bundle.build_bundle(PROJECT_ROOT, self.second)
         self.assertEqual(result["file_count"], self.first_result["file_count"])
         self.assertEqual(tree_digest(self.first), tree_digest(self.second))
+
+        cli_output = self.temp_root / "release-cli"
+        cli = subprocess.run(
+            [sys.executable, str(PACKAGER_PATH), "--output-dir", str(cli_output)],
+            cwd=PROJECT_ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(cli.returncode, 0, msg=cli.stderr)
+        self.assertIn("Prepared one app with 8 modules", cli.stdout)
+        self.assertEqual(tree_digest(self.first), tree_digest(cli_output))
         self.assertEqual(self.generated_source_before, {
             f"{module}/{relative}": (
                 (PROJECT_ROOT / module / relative).read_bytes()
@@ -331,6 +348,44 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
         )
         self.assertEqual(cli.returncode, 0, msg=cli.stderr)
         self.assertIn("--suite-root", cli.stdout)
+
+
+class PeergosUnifiedSuitePermissionAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="guuu-peergos-audit-test-")
+        self.root = Path(self.temporary.name) / "source"
+        copy_synthetic_source(PROJECT_ROOT, self.root)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_audit_accepts_suite_permission_union_and_all_eight_sources(self):
+        diagnostics = permission_audit.audit_permissions(self.root)
+        self.assertEqual(diagnostics, [])
+
+    def test_audit_rejects_suite_permission_union_mismatch(self):
+        manifest_path = self.root / "peergos-guuu-suite" / "peergos-app.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["permissions"].remove("EDIT_CHOSEN_FILE")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        diagnostics = permission_audit.audit_permissions(self.root)
+        self.assertTrue(
+            any("peergos-guuu-suite" in item and "EDIT_CHOSEN_FILE" in item for item in diagnostics),
+            diagnostics,
+        )
+
+    def test_audit_rejects_missing_direct_file_source_marker(self):
+        kanban_source = self.root / "peergos-kanban" / "assets/js/app.js"
+        source = kanban_source.read_text(encoding="utf-8")
+        self.assertIn("state.boardPath", source)
+        kanban_source.write_text(source.replace("state.boardPath", "state.missingBoardPath"), encoding="utf-8")
+
+        diagnostics = permission_audit.audit_permissions(self.root)
+        self.assertTrue(
+            any("peergos-kanban" in item and "direct chosen-file" in item for item in diagnostics),
+            diagnostics,
+        )
 
 
 if __name__ == "__main__":
