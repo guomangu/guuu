@@ -46,6 +46,11 @@
           <label class="filter-label" for="filter">Filtrer la bibliothèque</label>
           <input id="filter" class="field" type="search" placeholder="Titre ou fichier…">
           <ul id="track-list" class="track-list"></ul>
+          <nav id="track-pagination" class="track-pagination" aria-label="Pages de la bibliothèque">
+            <button id="track-page-prev" class="button secondary" type="button" disabled>Précédent</button>
+            <span id="track-page-status" role="status" aria-live="polite">Aucun résultat</span>
+            <button id="track-page-next" class="button secondary" type="button" disabled>Suivant</button>
+          </nav>
         </section>
         <section class="player card" aria-labelledby="current-title">
           <p class="eyebrow">EN ÉCOUTE</p>

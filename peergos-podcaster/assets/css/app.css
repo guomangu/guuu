@@ -79,6 +79,28 @@
   outline: 3px solid #ffdc72;
   outline-offset: 3px;
 }
+.track-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  margin-top: .9rem;
+}
+.track-pagination [role="status"] {
+  min-width: 0;
+  color: #b7c8ce;
+  font-size: .9rem;
+  text-align: center;
+}
+.track-pagination button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+@media (max-width: 440px) {
+  .track-pagination { gap: .4rem; }
+  .track-pagination .button { min-height: 2.4rem; padding-inline: .55rem; }
+  .track-pagination [role="status"] { font-size: .8rem; }
+}
 .global-skip-link {
   position: absolute;
   top: -5rem;
