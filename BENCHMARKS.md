@@ -2507,3 +2507,32 @@ n’est repris. Le body borné ne garantit pas le heap total après assemblage,
 décodage et `JSON.parse()`. BrowserOS est **BLOQUÉE / NON EXÉCUTÉE** après
 l’échec HTTP 521 antérieur; aucun runtime, grant réel, S3, secret ou média
 utilisateur n’a été touché. Voir [`QA_CYCLE98.md`](QA_CYCLE98.md).
+
+
+## Cycle 99 — lectures texte Media Center bornées
+
+`PeergosClient.readFile()` utilisait `Response.text()` pour chaque chemin qui
+ne se terminait pas par `metadata.json`. Le scanner actuel ne demande que les
+sidecars, mais le client exposé acceptait tout chemin relatif; un appel futur
+pouvait donc matérialiser un texte sans aucune borne.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [MDN — `Response.text()`](https://developer.mozilla.org/en-US/docs/Web/API/Response/text) | La méthode consomme la réponse jusqu’à la fin avant de renvoyer le texte. | Remplacer la voie de lecture entière par le flux `Response.body` et compter les octets avant de les conserver. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [ReadableStream `cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Le body peut être consommé progressivement et son reader annulé. | Précontrôle `Content-Length`, compteur runtime, annulation au dépassement; le header seul ne constitue pas une garantie. |
+| Cycle 93 — sidecars Media Center | `metadata.json` dispose déjà d’un hard cap de 4 Mio, d’UTF‑8 strict et d’une profondeur JSON limitée à 16. | Réutiliser le lecteur borné pour les autres textes sans changer le contrat des métadonnées ni `fileUrl()` binaire. |
+
+Priorité retenue **I=6, A=10, E=2, S=30**. Toute lecture texte de
+`readFile()` passe par `boundedResponseText()`, avec un hard cap de **4 Mio**,
+validation de `maxBytes`, UTF‑8 strict, `Content-Length` en précontrôle seulement,
+compte réel et annulation. Le flux accepte au plus **8 192 chunks**. Le chemin
+`metadata.json` conserve son budget, son parse-depth de 16 et ses erreurs
+dédiées; les autres textes ont des erreurs dédiées et ne sont pas interprétés
+comme JSON. Les réponses exactes et les dépassements sont couverts par la Phase
+3 (**202/202**); `tools/run_validation.py` passe **6/6**, node-check et
+diff-check passent. Aucun changement backend/DB n’est requis : la Preview ne
+consomme pas cette méthode. Les chaînes temporaires et le résultat décodé
+peuvent augmenter le pic heap au-delà du nombre d’octets reçu; ce n’est pas un
+quota mémoire système. BrowserOS reste BLOQUÉE/NON EXÉCUTÉE après HTTP 521; aucun
+runtime Peergos, S3, grant réel, secret ou média utilisateur n’a été utilisé.
+Voir [`QA_CYCLE99.md`](QA_CYCLE99.md).
