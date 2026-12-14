@@ -2221,3 +2221,39 @@ retourné HTTP 521 et aucune requête supplémentaire n’a été faite. Aucun
 serveur Peergos, grant réel, stockage S3, secret ou média utilisateur n’a été
 touché. Les sources guident l’enveloppe locale; elles ne valident pas la
 disponibilité ou les limites du service Peergos. Voir [`QA_CYCLE85.md`](QA_CYCLE85.md).
+
+## Cycle 86 — sérialiser les actions de scan Wiki
+
+Le Cycle 85 partageait les plafonds de dossiers et de notes au sein d’un
+rafraîchissement, mais chaque clic créait un budget indépendant. Les actions
+Actualiser, Ouvrir un dossier et Autoriser l’écriture pouvaient donc lancer
+plusieurs scans concurrents depuis la même interface. Le scan d’un dossier
+passé dans `?path=` pouvait également se chevaucher avec les actions après le
+chargement de la page.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [OWASP API Security Top 10 — API4:2023, Unrestricted Resource Consumption](https://api-security.owasp.org/editions/2023/en/0xa4-unrestricted-resource-consumption/) | Le risque inclut les opérations répétées ou groupées qui multiplient le coût; OWASP recommande de limiter la fréquence d’interaction et le nombre d’opérations. | Sérialiser ces actions dans une instance Wiki afin qu’un scan en attente ne puisse pas être doublé par un autre clic. OWASP ne fixe pas de seuil universel et ne fournit pas de verrou inter-onglets. |
+
+Le garde d’une instance couvre le picker et tout le scan associé, le
+rafraîchissement multi-grants et l’indexation d’un dossier direct. Les trois
+boutons sont désactivés pendant l’opération; le message `role=status` annonce
+l’état et la liste expose `aria-busy`. Les valeurs disabled précédentes sont
+restaurées dans `finally`, y compris quand le picker est annulé ou une requête
+échoue. L’ouverture directe d’une note Markdown ne lance pas un scan de dossier
+et reste hors de ce garde.
+
+Priorité retenue **I=8, A=10, E=3, S=26,7**. Quatre régressions synthétiques
+avec promises différées vérifient l’entrée directe concurrente, les clics
+répétés, l’annulation du picker et l’échec d’un listing; aucune requête doublée
+ne part et le garde est libéré aux sorties attendues. La suite Wiki passe
+**36/36**; `tools/run_validation.py` passe **6/6 suites**. `node --check` et
+`git diff --check` passent.
+
+BrowserOS MCP était prêt (ensure-running : 25 outils annoncés), mais la revue
+de page est **BLOQUÉE/NON EXÉCUTÉE** : une visite antérieure de `guuu.fr` a
+retourné HTTP 521 et aucune nouvelle navigation/requête n’a été faite. Aucun
+service Peergos, grant, S3, secret ou média n’a été touché. Le garde agit dans
+une instance de page; plusieurs onglets indépendants ne partagent pas son état
+et aucune limite CPU globale de l’OS n’est garantie. Voir
+[`QA_CYCLE86.md`](QA_CYCLE86.md).
