@@ -18,6 +18,17 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 99 — lectures texte Media Center bornées :** toutes les lectures
+  via `PeergosClient.readFile()` utilisent maintenant un flux UTF‑8 strict à
+  **4 Mio max**, avec compteur runtime, `Content-Length` en précontrôle seulement,
+  annulation au dépassement et **8 192 chunks max**. Le plafond `metadata.json`
+  et la profondeur 16 restent inchangés; les textes non JSON n’utilisent plus
+  `Response.text()`/`arrayBuffer()` sans borne. Phase 3 **202/202**;
+  `tools/run_validation.py` **6/6 suites PASS**; node-check et diff-check PASS.
+  Preview/backend/DB audités sans changement requis. BrowserOS
+  **BLOQUÉE / NON EXÉCUTÉE** après HTTP 521; aucun runtime Peergos, grant réel,
+  S3, secret ou média utilisateur touché. Les octets bornés ne garantissent pas
+  le heap système. Voir [`QA_CYCLE99.md`](QA_CYCLE99.md).
 - **Cycle 98 — PDF, Clip et picker média Agenda bornés :** réponses des trois
   sélecteurs lues en flux UTF‑8 strict, limite **64 Kio**, **1 024 chunks**,
   profondeur JSON 8, limite de tokens et chemins à **2 048 unités UTF‑16**;
