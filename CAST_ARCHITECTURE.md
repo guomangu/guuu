@@ -1,5 +1,13 @@
 # Cast multiplateforme — revue d’architecture et de sécurité
 
+La décision d’architecture formelle du Cycle 102 est documentée dans
+[`CAST_ARCHITECTURE_DECISION.md`](CAST_ARCHITECTURE_DECISION.md) : le cast
+natif direct reste interdit pour les médias Peergos; un receiver applicatif
+E2EE par plateforme est la cible proposée, mais son implémentation est
+**BLOQUÉE** par l’absence de capability receiver Peergos, de protocole de clés
+approuvé et de validation transport/plateformes. Les garde-fous ci-dessous
+restent en vigueur jusqu’à la levée de ces blocages.
+
 ## Décision
 
 Le cast complet vers Google Cast, Apple TV/AirPlay et Samsung TV est **bloqué** par la frontière d’accès de la Custom App Peergos.
@@ -9,6 +17,11 @@ La seule tranche sûre dans l’application actuelle est une explication d’int
 WebKit documente qu’AirPlay exige une URL de lecture unique et peut continuer après l’arrêt du téléphone; pour les sources MediaSource/MSE, son exemple exige une source alternative lisible par l’AirPlay receiver. L’URL actuelle du lecteur est une route Peergos qui dépend du Service Worker de la Custom App et du contexte parent Peergos. Le téléviseur ne possède pas ce contexte. Le picker natif ne transforme donc pas ce route en accès Peergos et ne rend pas sa transmission sûre. Une URL alternative accessible par le receiver serait une nouvelle capacité de lecture et doit être soumise à une décision d’architecture et un consentement explicites avant toute implémentation.
 
 Aucun adaptateur Google Cast ou Samsung Smart View, proxy média, lien public, changement CSP, compte de service, partage de grant/clé/URL privée, ou détection d’appareil n’est autorisé par cette décision.
+
+La sonde mDNS ponctuelle et passive des deux téléviseurs repères est documentée
+dans [`QA_CAST_DISCOVERY.md`](QA_CAST_DISCOVERY.md). Elle n’autorise ni une
+découverte périodique dans l’application, ni l’ouverture d’une session, ni le
+contrôle ou la lecture d’un média.
 
 ## Éléments de preuve
 
@@ -44,7 +57,9 @@ Aucun appareil réel n’a été testé. La matrice ne prétend pas à une compa
 
 ## Pré-requis d’une architecture E2EE de cast
 
-Avant d’activer un receiver, une décision séparée doit définir et valider :
+L’ADR Cycle 102 définit la cible et précise les preuves encore manquantes.
+Avant d’activer un receiver, les critères suivants doivent être définis et
+validés :
 
 1. **Appairage vérifiable** : l’utilisateur identifie et approuve le téléviseur; une session éphémère lie les appareils.
 2. **Autorisation étroite et révocable** : le receiver obtient un accès propre, limité au média choisi et à durée minimale, par un chemin approuvé par Peergos. Il ne reçoit pas le grant de la Custom App ni un jeton de service partagé.
