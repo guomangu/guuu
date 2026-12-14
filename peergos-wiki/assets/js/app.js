@@ -4,7 +4,11 @@
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const $ = (selector) => document.querySelector(selector);
-  const state = { grants: [], files: [], current: null, dirty: false, directFolder: null, filePage: 1, scanBusy: false };
+  const state = {
+    grants: [], files: [], current: null, dirty: false, directFolder: null, filePage: 1, scanBusy: false,
+    openRequestId: 0, pendingOpenId: 0, openController: null,
+    documentVersion: 0, editVersion: 0, saveCurrentBusy: false, saveAsBusy: false,
+  };
   const SCAN_CONTROL_SELECTORS = Object.freeze(['#choose-folder', '#write-folder', '#refresh']);
   let scanControlDisabledStates = [];
   const FILES_PER_PAGE = 50;
@@ -380,8 +384,8 @@
     }
   }
 
-  async function readText(url) {
-    const result = await response(url);
+  async function readText(url, signal) {
+    const result = await response(url, signal ? { signal } : {});
     return readResponseTextLimited(result);
   }
 
@@ -716,9 +720,41 @@
     maxNodes: MAX_PREVIEW_NODES
   });
 
+  function invalidatePendingOpen(message) {
+    if (!state.pendingOpenId) return;
+    state.openRequestId += 1;
+    state.pendingOpenId = 0;
+    const controller = state.openController;
+    state.openController = null;
+    try { controller?.abort(); } catch { /* The request token still prevents stale UI updates. */ }
+    if (message) setStatus(message);
+  }
+
+  function createReadController() {
+    try { return typeof AbortController === 'function' ? new AbortController() : null; }
+    catch { return null; }
+  }
+
+  function captureEditorSnapshot(body = $('#markdown').value) {
+    return { documentVersion: state.documentVersion, editVersion: state.editVersion, body };
+  }
+
+  function snapshotMatchesEditor(snapshot) {
+    return state.documentVersion === snapshot.documentVersion
+      && state.editVersion === snapshot.editVersion
+      && $('#markdown').value === snapshot.body;
+  }
+
+  function saveButtonShouldBeDisabled() {
+    if (state.saveCurrentBusy) return true;
+    return !state.current || !canSave(state.current);
+  }
+
   function updateDirty() {
+    state.editVersion += 1;
+    invalidatePendingOpen('Ouverture annulée : vos nouvelles modifications restent dans l’éditeur.');
     state.dirty = true;
-    $('#save-note').disabled = false;
+    $('#save-note').disabled = saveButtonShouldBeDisabled();
     $('#save-mode').textContent = state.current && canSave(state.current) ? 'Modifications non enregistrées' : 'Brouillon local';
   }
 
@@ -731,50 +767,126 @@
 
   async function openFile(file) {
     if (state.dirty && !window.confirm('Les modifications non enregistrées seront perdues. Continuer ?')) return;
+    invalidatePendingOpen();
+    const requestId = ++state.openRequestId;
+    const documentVersion = state.documentVersion;
+    const editVersion = state.editVersion;
+    const controller = createReadController();
+    state.pendingOpenId = requestId;
+    state.openController = controller;
+    setStatus(`Chargement de la note : ${file.title}`);
     try {
       const url = file.mode === 'grant' ? grantUrl(file.grantId, file.relativePath) : directUrl(file.directPath);
-      const text = await readText(url);
+      const text = await readText(url, controller ? controller.signal : undefined);
+      // Cancellation is best-effort; tokens and editor versions remain authoritative.
+      if (state.openRequestId !== requestId || state.pendingOpenId !== requestId
+        || state.documentVersion !== documentVersion || state.editVersion !== editVersion) return;
+      state.pendingOpenId = 0;
+      state.openController = null;
       state.current = { ...file };
+      state.documentVersion += 1;
+      state.editVersion += 1;
       state.dirty = false;
       $('#doc-title').textContent = file.title;
       $('#markdown').disabled = false;
       $('#markdown').value = text;
-      $('#save-note').disabled = !canSave(file);
+      $('#save-note').disabled = saveButtonShouldBeDisabled();
       $('#save-mode').textContent = canSave(file) ? 'Écriture autorisée' : file.mode === 'direct-file' ? 'Fichier choisi dans Peergos' : 'Lecture seule';
       renderPreview(text); renderFileList();
       setStatus(`Note ouverte : ${file.title}`);
-    } catch (error) { setStatus(error.message || 'Impossible de lire la note.', 'error'); }
+    } catch (error) {
+      if (state.openRequestId !== requestId || state.pendingOpenId !== requestId || controller?.signal?.aborted) return;
+      setStatus(error.message || 'Impossible de lire la note.', 'error');
+    } finally {
+      if (state.pendingOpenId === requestId) {
+        state.pendingOpenId = 0;
+        state.openController = null;
+      }
+    }
   }
 
   async function saveCurrent() {
+    if (state.saveCurrentBusy) return;
     const file = state.current;
     if (!file || !canSave(file)) { setStatus('Cette note est en lecture seule. Autorisez explicitement l’écriture du dossier ou ouvrez le fichier depuis Peergos.', 'error'); return; }
+    const body = $('#markdown').value;
     try {
-      const body = $('#markdown').value;
       assertNoteWithinBudget(body);
-      const url = file.mode === 'grant' ? grantUrl(file.grantId, file.relativePath) : directUrl(file.directPath);
+    } catch (error) { setStatus(error.message || 'La note dépasse la limite de taille.', 'error'); return; }
+    const snapshot = captureEditorSnapshot(body);
+    const url = file.mode === 'grant' ? grantUrl(file.grantId, file.relativePath) : directUrl(file.directPath);
+    const saveButton = $('#save-note');
+    let savedSnapshot = false;
+    state.saveCurrentBusy = true;
+    saveButton.disabled = true;
+    saveButton.setAttribute('aria-busy', 'true');
+    $('#save-mode').textContent = 'Enregistrement…';
+    setStatus('Enregistrement de la note en cours.');
+    try {
       await response(url, { method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body });
-      state.dirty = false; $('#save-note').disabled = true; $('#save-mode').textContent = 'Enregistré';
-      renderPreview($('#markdown').value); setStatus('Note enregistrée dans Peergos.', 'success');
-    } catch (error) { setStatus(error.message || 'L’enregistrement a échoué.', 'error'); }
+      if (state.documentVersion !== snapshot.documentVersion) return;
+      if (snapshotMatchesEditor(snapshot)) {
+        state.dirty = false;
+        savedSnapshot = true;
+        $('#save-mode').textContent = 'Enregistré';
+        setStatus('Note enregistrée dans Peergos.', 'success');
+      } else {
+        state.dirty = true;
+        saveButton.disabled = saveButtonShouldBeDisabled();
+        $('#save-mode').textContent = state.current && canSave(state.current) ? 'Modifications non enregistrées' : 'Brouillon local';
+        setStatus('La version envoyée est enregistrée, mais des modifications plus récentes restent à enregistrer.');
+      }
+    } catch (error) {
+      if (state.documentVersion === snapshot.documentVersion) setStatus(error.message || 'L’enregistrement a échoué.', 'error');
+    } finally {
+      state.saveCurrentBusy = false;
+      saveButton.removeAttribute('aria-busy');
+      if (state.documentVersion === snapshot.documentVersion) saveButton.disabled = savedSnapshot || saveButtonShouldBeDisabled();
+      else saveButton.disabled = state.current ? !canSave(state.current) : true;
+    }
   }
 
   async function saveAs() {
+    if (state.saveAsBusy) return;
     const body = $('#markdown').value;
     try { assertNoteWithinBudget(body); }
     catch (error) { setStatus(error.message || 'La note dépasse la limite de taille.', 'error'); return; }
-    const name = cleanFileName(window.prompt('Nom du fichier Markdown à enregistrer :', state.current ? state.current.title : 'note.md') || '');
-    if (!name) return;
-    const filename = /\.(?:md|markdown)$/i.test(name) ? name : `${name}.md`;
+    const snapshot = captureEditorSnapshot(body);
+    const saveAsButton = $('#save-as');
+    state.saveAsBusy = true;
+    saveAsButton.disabled = true;
+    saveAsButton.setAttribute('aria-busy', 'true');
     try {
+      const name = cleanFileName(window.prompt('Nom du fichier Markdown à enregistrer :', state.current ? state.current.title : 'note.md') || '');
+      if (!name) return;
+      const filename = /\.(?:md|markdown)$/i.test(name) ? name : `${name}.md`;
       await response(`${API}/save/${encodeURIComponent(filename)}`, { method: 'POST', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body });
-      state.dirty = false; $('#save-note').disabled = true; $('#save-mode').textContent = 'Exporté';
-      setStatus('Le dialogue Peergos a reçu la note. Choisissez son emplacement dans Drive.', 'success');
-    } catch (error) { setStatus(error.message || 'La sauvegarde Peergos a échoué.', 'error'); }
+      if (state.documentVersion !== snapshot.documentVersion) return;
+      if (snapshotMatchesEditor(snapshot)) {
+        state.dirty = false;
+        $('#save-note').disabled = true;
+        $('#save-mode').textContent = 'Exporté';
+        setStatus('Le dialogue Peergos a reçu la note. Choisissez son emplacement dans Drive.', 'success');
+      } else {
+        state.dirty = true;
+        $('#save-note').disabled = saveButtonShouldBeDisabled();
+        $('#save-mode').textContent = state.current && canSave(state.current) ? 'Modifications non enregistrées' : 'Brouillon local';
+        setStatus('La version exportée a été envoyée, mais des modifications plus récentes restent à enregistrer.');
+      }
+    } catch (error) {
+      if (state.documentVersion === snapshot.documentVersion) setStatus(error.message || 'La sauvegarde Peergos a échoué.', 'error');
+    } finally {
+      state.saveAsBusy = false;
+      saveAsButton.removeAttribute('aria-busy');
+      saveAsButton.disabled = false;
+    }
   }
 
   function newNote() {
     if (state.dirty && !window.confirm('Les modifications non enregistrées seront perdues. Continuer ?')) return;
+    invalidatePendingOpen();
+    state.documentVersion += 1;
+    state.editVersion += 1;
     state.current = null; state.dirty = true;
     $('#doc-title').textContent = 'Nouvelle note'; $('#markdown').disabled = false; $('#markdown').value = '# Nouvelle note\n\n';
     $('#save-note').disabled = true; $('#save-mode').textContent = 'Brouillon'; renderPreview($('#markdown').value); renderFileList();
