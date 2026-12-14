@@ -296,3 +296,34 @@ CPU/RAM du projet.
 - [IETF — RFC 8827, WebRTC Security Architecture](https://www.rfc-editor.org/rfc/rfc8827.html)
 
 Les audits détaillés sont conservés dans [`AUDIT_CYCLE106_FRONTEND.md`](AUDIT_CYCLE106_FRONTEND.md), [`AUDIT_CYCLE106_BACKEND.md`](AUDIT_CYCLE106_BACKEND.md), [`AUDIT_CYCLE106_DB.md`](AUDIT_CYCLE106_DB.md) et [`AUDIT_CYCLE106_TESTS.md`](AUDIT_CYCLE106_TESTS.md). Aucun test produit, test runtime ou parcours BrowserOS n’a été exécuté dans ce cycle documentaire.
+
+## Cycle 107 — Spike local de pompe synthétique (14 décembre 2026)
+
+Le helper isolé [`tools/cast_stream_spike.mjs`](tools/cast_stream_spike.mjs)
+montre qu’un générateur synthétique `ReadableStream` peut fournir
+16/64/256 Mio à la demande sans préallouer la taille totale, et que la pompe
+peut réserver une place dans la file déclarée avant la lecture suivante. Les
+chunks sont plafonnés à 256 Kio, la file applicative configurée à 1 Mio par
+défaut et la source est annulée sur les interruptions/erreurs simulées.
+Le test prouve l’ordre byte-exact des chunks. Comme le format transport n’a
+pas de framing ni de numéro de séquence, la détection d’un paquet réordonné
+reste une exigence distincte d’un futur protocole.
+
+Résultats : [`QA_CYCLE107.md`](QA_CYCLE107.md) rapporte 24/24 tests réussis et
+une mesure Node de flux synthétiques 16/64/256 Mio. Les RSS/heaps échantillonnés
+incluent le runtime et le harnais, varient avec la machine et ne constituent
+pas des seuils. Le plafond couvre uniquement la file applicative rapportée et
+un chunk, pas les files source, moteur, OS, matériel ou réseau.
+
+**Cette preuve ne lève pas le NO-GO Cast.** Elle n’établit aucun contrat
+Peergos `Response.body` déployé, `RTCPeerConnection`, appairage/authentification,
+E2EE de bout en bout, intégrité contre un pair, seek/Range, codecs, CPU/RAM
+système ou compatibilité Android TV/tvOS/Tizen. Le code est hors du lecteur et
+de l’interface; aucune API, DB, migration ou persistance n’a été ajoutée.
+La disponibilité d’un receiver ou de son transport demeure à prouver séparément
+par plateforme. Aucun site, service, grant, secret, S3, média utilisateur ou
+téléviseur réel n’a été utilisé.
+
+Validation exacte : `node --test tests/test_cast_stream_spike.cjs`
+**24/24 PASS**; `node --check` sur le module et le test; CLI
+`node tools/cast_stream_spike.mjs --measure`; `git diff --check` PASS.

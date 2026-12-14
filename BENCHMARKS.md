@@ -2717,3 +2717,37 @@ décision consolidée sont dans
 [`QA_CYCLE106.md`](QA_CYCLE106.md).
 
 Sources primaires : [Google Cast Web Receiver](https://developers.google.com/cast/docs/web_receiver), [Google Cast media messages](https://developers.google.com/cast/docs/media/messages), [Google Android TV Receiver](https://developers.google.com/cast/docs/android_tv_receiver/), [W3C WebRTC](https://www.w3.org/TR/webrtc/), [RFC 8831](https://www.rfc-editor.org/rfc/rfc8831.html), [RFC 8827](https://www.rfc-editor.org/rfc/rfc8827.html), [Samsung WebRTC cloud gaming](https://developer.samsung.com/smarttv/develop/guides/cloud_gaming/cg_implement_webapp.html), [Apple AirPlay sender](https://developer.apple.com/documentation/avfoundation/supporting-airplay-in-your-app).
+
+## Cycle 107 — Spike synthétique de contre-pression Cast
+
+`tools/cast_stream_spike.mjs` pompe un `ReadableStream<Uint8Array>` paresseux
+vers un transport factice. La configuration par défaut plafonne le chunk à
+256 Kio et la file applicative déclarée à 1 Mio; le helper attend une place
+avant de lire le chunk suivant. Le test slow-receiver démontre qu’une file de
+512 Kio pleine bloque la troisième lecture jusqu’au drain. Abort, close et
+error pendant une lecture ou un `send()` suspendu annulent la source et font
+rejeter la pompe.
+
+`node --test tests/test_cast_stream_spike.cjs` passe **24/24**; les deux
+`node --check` et `git diff --check` passent. La CLI
+`node tools/cast_stream_spike.mjs --measure` transmet à la demande 16/64/256
+Mio en 64/256/1024 chunks; durée observée 19,58/60,20/209,60 ms avec Node
+v22.23.4. Les tests rapportent un RSS peak échantillonné de 68,8/101,0/102,9
+Mio et un heap peak de 6,7/7,8/8,9 Mio. Les valeurs sont indicatives, incluent
+le processus Node/harnais et n’ont aucun seuil; elles ne prouvent pas un
+plafond système ni le comportement d’un RTCDataChannel.
+
+Deux exécutions CLI indépendantes ont échantillonné des pics RSS de
+70,1–70,4 / 93,1–94,7 / 95,2–95,8 Mio et heap de 5,0 / 5,1–5,9 / 5,1–5,6
+Mio pour 16/64/256 Mio. La variation entre le CLI et le harnais confirme que
+ces chiffres servent uniquement de diagnostic, pas de plafond ou de mesure
+exhaustive du pic.
+
+Ce helper n’est ni dans le chemin produit ni branché à Peergos. Aucune API,
+DB, stockage Cast, UI, navigateur, TV, service ou média utilisateur n’a été
+touché. L’ordre byte-exact du flux est testé; aucun framing/numéro de séquence
+externe n’est défini. La lecture `Response.body` déployée, l’identité et le
+transport E2EE, le seek, les codecs et la mémoire hors du processus restent
+non validés. Décision **NO-GO** pour l’activation Cast. Voir
+[`QA_CYCLE107.md`](QA_CYCLE107.md) et
+[`CAST_ARCHITECTURE_DECISION.md`](CAST_ARCHITECTURE_DECISION.md).

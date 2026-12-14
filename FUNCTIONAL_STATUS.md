@@ -18,6 +18,18 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 107 — prototype de flux Cast synthétique :** helper local hors
+  produit qui lit un `ReadableStream` à la demande, avec chunks ≤256 Kio,
+  file applicative déclarée ≤1 Mio, attente de contre-pression avant la lecture
+  suivante et annulation sur abort/close/error. Tests dédiés **24/24 PASS**;
+  Node check, mesure `--measure` 16/64/256 Mio et diff-check passent. Mesures
+  RSS/heap incluent Node et le harnais, restent échantillonnées sans seuil et
+  ne qualifient ni WebRTC ni les téléviseurs. Cast demeure **NO-GO**; pas de
+  changement UI, Peergos, API, DB ou stockage. Aucun grant/runtime/S3/secret,
+  média utilisateur, site ou téléviseur touché. Voir
+  [`QA_CYCLE107.md`](QA_CYCLE107.md) et
+  [`CAST_ARCHITECTURE_DECISION.md`](CAST_ARCHITECTURE_DECISION.md).
+
 - **Cycle 106 — évaluation Cast multiplateforme :** décision documentaire
   **NO-GO** pour implémenter ou activer le cast. WebRTC DataChannel reste un
   candidat à un spike synthétique, sans preuve de pairing, lecture Peergos
