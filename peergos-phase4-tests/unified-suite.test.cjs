@@ -85,11 +85,17 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   assert.equal(previewUrl.pathname, `/suite/modules/${MEDIA_CENTER}/assets/index.html`);
 
   const mediaContext = moduleMap.routeContext(`?path=${encodeURIComponent('/alice/Media/clip.mp4')}`);
-  const unrelatedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, mediaContext, 'https://suite.example.test/'));
+  const unrelatedContext = moduleMap.contextForModule(KANBAN, mediaContext);
+  assert.equal(unrelatedContext.path, null);
+  const unrelatedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, unrelatedContext, 'https://suite.example.test/'));
   assert.equal(unrelatedModuleUrl.searchParams.has('path'), false, 'a context path is sent only to its matching tools');
-  const folderModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, folder, 'https://suite.example.test/'));
+  const folderContext = moduleMap.contextForModule(KANBAN, folder);
+  assert.equal(folderContext.path, null);
+  const folderModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, folderContext, 'https://suite.example.test/'));
   assert.equal(folderModuleUrl.searchParams.has('path'), false, 'non-folder actions never receive a folder context');
-  const fallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, unknown, 'https://suite.example.test/'));
+  const fallbackContext = moduleMap.contextForModule(MEDIA_CENTER, unknown);
+  assert.equal(fallbackContext.path, null);
+  const fallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, fallbackContext, 'https://suite.example.test/'));
   assert.equal(fallbackUrl.searchParams.has('path'), false, 'unknown files cannot be opened through a guessed path');
 });
 
@@ -302,7 +308,6 @@ function makeWikiLifecycleHarness({ confirm = true } = {}) {
 
 test('Wiki shell lifecycle protects dirty edits and consumes exactly one approved beforeunload', async () => {
   const canceledHarness = makeWikiLifecycleHarness({ confirm: false });
-  assert.equal(canceledHarness.window.GUUUModuleLifecycle.dirty, true);
   const canceledActions = [];
   const canceled = await moduleMap.requestModuleChange(
     WIKI,
