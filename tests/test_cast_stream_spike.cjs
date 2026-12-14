@@ -158,7 +158,7 @@ test('streams 16/64/256 MiB lazily with bounded chunks and no full-file retentio
       assert.ok(transport.maxBufferedAmount <= MAX_QUEUED_BYTES);
       assert.equal(transport.firstBytePerChunk.length, metrics.chunksProduced);
       for (let index = 0; index < transport.firstBytePerChunk.length; index += 1) {
-        assert.equal(transport.firstBytePerChunk[index], 0x5a, `chunk ${index} contains the synthetic marker`);
+        assert.equal(transport.firstBytePerChunk[index], (index % 251) + 1, `chunk ${index} preserves the synthetic marker`);
       }
 
       t.diagnostic(JSON.stringify({
