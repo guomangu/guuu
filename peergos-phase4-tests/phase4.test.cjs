@@ -6,6 +6,9 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const repoRoot = path.resolve(__dirname, '..');
+const comicResourceBudgetPath = process.env.GUUU_COMIC_RESOURCE_BUDGET_MODULE
+  || path.join(repoRoot, 'peergos-comic-reader/assets/js/resource-budget.js');
+const ComicReaderResourceBudget = require(comicResourceBudgetPath);
 const apps = [
   'peergos-pdf-studio', 'peergos-kanban', 'peergos-podcaster',
   'peergos-wiki', 'peergos-comic-reader', 'peergos-calendar-view',
@@ -14,6 +17,11 @@ const apps = [
 
 function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
+}
+
+function comicReaderAppSource() {
+  const sourcePath = process.env.GUUU_COMIC_APP_SOURCE || path.join(repoRoot, 'peergos-comic-reader/assets/js/app.js');
+  return fs.readFileSync(sourcePath, 'utf8');
 }
 
 function kanbanAppSource() {
@@ -1818,7 +1826,7 @@ test('Comic Reader local JSZip is pinned, licensed and passes an archive roundtr
 });
 
 test('Comic Reader supports safe picker/context paths, persistence, natural sorting and view modes', () => {
-  const source = read('peergos-comic-reader/assets/js/app.js');
+  const source = comicReaderAppSource();
   assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\/, ''\) \|\| '\/peergos-api\/v0'/);
   assert.match(source, /\$\{API\}\/file-picker\?extension=cbz%2Czip/);
   assert.match(source, /\$\{API\}\/data\/comics-progress\.json/);
@@ -1828,8 +1836,18 @@ test('Comic Reader supports safe picker/context paths, persistence, natural sort
   assert.match(source, /state\.direction === 'rtl'/);
   const html = read('peergos-comic-reader/assets/index.html');
   for (const mode of ['single', 'double', 'vertical']) assert.match(html, new RegExp(`value=["']${mode}["']`));
-  assert.match(source, /MAX_COMPRESSED = 150 \* 1024 \* 1024/);
-  assert.match(source, /MAX_UNCOMPRESSED = 500 \* 1024 \* 1024/);
+  assert.equal(ComicReaderResourceBudget.HARD_CAPS.maxArchiveBytes, 150 * 1024 * 1024,
+    'the resource helper retains the absolute 150 MiB compressed archive ceiling');
+  assert.equal(ComicReaderResourceBudget.HARD_CAPS.maxUncompressedBytes, 500 * 1024 * 1024,
+    'the resource helper retains the absolute decompressed ceiling');
+  assert.match(source, /RESOURCE_PROFILE\.maxArchiveBytes/,
+    'archive admission uses the selected profile limit');
+  assert.match(source, /RESOURCE_BUDGET\.readResponseLimited/,
+    'archive loading uses the bounded streaming reader');
+  assert.doesNotMatch(source, /result\.arrayBuffer\(/,
+    'archive loading has no unbounded arrayBuffer fallback');
+  assert.match(source, /RESOURCE_PROFILE\.maxUncompressedBytes/,
+    'estimated and actual extraction remain bounded by the selected profile');
 });
 
 test('integrated apps use no unverified calendar, WebDAV, FUSE, or external service endpoint', () => {
