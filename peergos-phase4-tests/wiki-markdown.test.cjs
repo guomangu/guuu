@@ -6,9 +6,11 @@ const vm = require('node:vm');
 
 const repoRoot = path.resolve(__dirname, '..');
 const appPath = process.env.GUUU_WIKI_APP_SOURCE || path.join(repoRoot, 'peergos-wiki/assets/js/app.js');
+const htmlPath = process.env.GUUU_WIKI_HTML_SOURCE || path.join(repoRoot, 'peergos-wiki/assets/index.html');
 
 function node(tagName, nodeType = 1, initialText = '') {
   const attributes = new Map();
+  const listeners = new Map();
   const element = {
     nodeType,
     tagName: nodeType === 1 ? String(tagName).toUpperCase() : undefined,
@@ -41,6 +43,17 @@ function node(tagName, nodeType = 1, initialText = '') {
     setAttribute(name, value) { attributes.set(String(name).toLowerCase(), String(value)); },
     getAttribute(name) { return attributes.get(String(name).toLowerCase()) ?? null; },
     removeAttribute(name) { attributes.delete(String(name).toLowerCase()); },
+    addEventListener(type, callback) {
+      const callbacks = listeners.get(type) || [];
+      callbacks.push(callback);
+      listeners.set(type, callbacks);
+    },
+    async dispatch(type, event = {}) {
+      if (type === 'click' && element.disabled) return;
+      let result;
+      for (const callback of listeners.get(type) || []) result = await callback({ target: element, ...event });
+      return result;
+    },
   };
   let text = String(initialText ?? '');
   Object.defineProperty(element, 'textContent', {
@@ -50,6 +63,12 @@ function node(tagName, nodeType = 1, initialText = '') {
       for (const child of element.childNodes) child.parentNode = null;
       element.childNodes = [];
       element.children = [];
+      if (nodeType === 1 && text) {
+        const textNode = node('#text', 3, text);
+        text = '';
+        textNode.parentNode = element;
+        element.childNodes.push(textNode);
+      }
     },
   });
   Object.defineProperty(element, 'innerHTML', {
@@ -108,7 +127,7 @@ function rendererHarness() {
   return { renderer: window.WikiMarkdownPreview, window };
 }
 
-function editorHarness() {
+function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [] } = {}) {
   const elements = new Map();
   const documentListeners = new Map();
   const requests = [];
@@ -116,6 +135,7 @@ function editorHarness() {
     '#markdown': 'textarea', '#preview': 'div', '#save-note': 'button', '#save-as': 'button',
     '#new-note': 'button', '#choose-folder': 'button', '#write-folder': 'button', '#refresh': 'button',
     '#search': 'input', '#file-list': 'ul', '#file-count': 'p', '#status': 'p', '#save-mode': 'p',
+    '#file-pagination': 'nav', '#previous-page': 'button', '#next-page': 'button', '#page-indicator': 'p',
     '#doc-title': 'h1',
   };
   const appDocument = {
@@ -130,6 +150,7 @@ function editorHarness() {
         element.id = selector.replace(/^#/, '');
         element.value = '';
         element.disabled = false;
+        element.hidden = false;
         element.dataset = {};
         element.listeners = new Map();
         element.addEventListener = (type, callback) => {
@@ -138,6 +159,7 @@ function editorHarness() {
           element.listeners.set(type, callbacks);
         };
         element.dispatch = async (type, event = {}) => {
+          if (type === 'click' && element.disabled) return;
           let result;
           for (const callback of element.listeners.get(type) || []) result = await callback({ target: element, ...event });
           return result;
@@ -159,13 +181,18 @@ function editorHarness() {
       ok: true,
       status: 200,
       async text() { return '# Initial'; },
-      async json() { return {}; },
+      async json() {
+        if (String(url).split('?')[0] === '/peergos-api/v0/notes') {
+          return { files: folderFiles, subFolders: [] };
+        }
+        return {};
+      },
     };
   };
   vm.runInNewContext(fs.readFileSync(appPath, 'utf8'), {
     window,
     document: appDocument,
-    location: { search: '?path=%2Fnotes%2Fexample.md' },
+    location: { search },
     navigator: { language: 'fr' },
     URL,
     URLSearchParams,
@@ -354,4 +381,148 @@ test('Wiki caps inline token nodes and preserves the complete source on save', a
   assert.ok(save, 'the note continues through the existing save route');
   assert.equal(save.body, completeSource, 'the complete note, including text outside the rendered preview, is saved');
   assert.equal(editor.value, completeSource);
+});
+
+function makeWikiFiles(count) {
+  return Array.from({ length: count }, (_unused, index) => `note-${String(index + 1).padStart(4, '0')}.md`);
+}
+
+function fileListRows(list) {
+  return list.children.filter((item) => item.className === 'file-entry');
+}
+
+function rowTitle(row) {
+  return row.children.find((item) => item.tagName === 'BUTTON')?.textContent;
+}
+
+async function openDirectWikiFolder(folderFiles) {
+  const harness = editorHarness({ search: '?path=%2Fnotes', folderFiles });
+  const initialize = harness.documentListeners.get('DOMContentLoaded');
+  assert.equal(typeof initialize, 'function');
+  await initialize();
+  return harness;
+}
+
+test('Wiki paginates 4,000 notes and keeps the rendered list DOM strictly bounded', async () => {
+  const { elements } = await openDirectWikiFolder(makeWikiFiles(4000));
+  const list = elements.get('#file-list');
+  const previous = elements.get('#previous-page');
+  const next = elements.get('#next-page');
+  const pagination = elements.get('#file-pagination');
+  const indicator = elements.get('#page-indicator');
+  const rows = fileListRows(list);
+
+  assert.equal(rows.length, 50, 'only one page of 50 notes is rendered');
+  assert.deepEqual(rows.slice(0, 3).map(rowTitle), ['note-0001.md', 'note-0002.md', 'note-0003.md']);
+  assert.deepEqual(rows.slice(-2).map(rowTitle), ['note-0049.md', 'note-0050.md']);
+  assert.ok(tree(list).length - 1 <= 151, 'ul + 50 li + 50 buttons + 50 text nodes stay within 151 nodes');
+  assert.equal(pagination.hidden, false);
+  assert.equal(previous.tagName, 'BUTTON');
+  assert.equal(next.tagName, 'BUTTON');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(html, /<nav\b(?=[^>]*\bid="file-pagination")(?=[^>]*\baria-label="[^"]+")[^>]*>/i,
+    'pagination is a labelled navigation landmark');
+  assert.match(html, /<button\b(?=[^>]*\bid="previous-page")(?=[^>]*\btype="button")(?=[^>]*\baria-label="[^"]+")(?=[^>]*\baria-controls="file-list")[^>]*>/i);
+  assert.match(html, /<button\b(?=[^>]*\bid="next-page")(?=[^>]*\btype="button")(?=[^>]*\baria-label="[^"]+")(?=[^>]*\baria-controls="file-list")[^>]*>/i);
+  assert.match(html, /<(?:span|p)\b(?=[^>]*\bid="page-indicator")(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")[^>]*>/i,
+    'page changes have a polite live announcement');
+  assert.match(html, /<(?:span|p)\b(?=[^>]*\bid="file-count")(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>/i,
+    'filtered result counts are announced accessibly');
+  assert.equal(previous.disabled, true, 'the first page disables previous');
+  assert.equal(next.disabled, false);
+  assert.match(indicator.textContent, /Page\s+1\s+sur\s+80/i);
+  assert.match(indicator.textContent, /notes\s+1\s+à\s+50\s+sur\s+4000/i);
+  assert.match(elements.get('#file-count').textContent, /^4\s000 notes$/, 'the sidebar reports the indexed-note total');
+});
+
+test('Wiki previous and next controls reach the final page and disable at both ends', async () => {
+  const { elements } = await openDirectWikiFolder(makeWikiFiles(4000));
+  const previous = elements.get('#previous-page');
+  const next = elements.get('#next-page');
+  const indicator = elements.get('#page-indicator');
+  const list = elements.get('#file-list');
+
+  for (let page = 1; page < 80; page += 1) await next.dispatch('click');
+
+  assert.match(indicator.textContent, /Page\s+80\s+sur\s+80/i);
+  assert.match(indicator.textContent, /notes\s+3951\s+à\s+4000\s+sur\s+4000/i);
+  assert.equal(fileListRows(list).length, 50);
+  assert.equal(rowTitle(fileListRows(list)[0]), 'note-3951.md');
+  assert.equal(rowTitle(fileListRows(list).at(-1)), 'note-4000.md');
+  assert.equal(previous.disabled, false);
+  assert.equal(next.disabled, true, 'the last page disables next');
+
+  const lastPageLabel = indicator.textContent;
+  await next.dispatch('click');
+  assert.equal(indicator.textContent, lastPageLabel, 'a disabled native button cannot advance past the last page');
+  await previous.dispatch('click');
+  assert.match(indicator.textContent, /Page\s+79\s+sur\s+80/i);
+  assert.equal(next.disabled, false);
+});
+
+test('Wiki filters across all pages, resets pagination, and handles empty and one-page results', async () => {
+  const { elements } = await openDirectWikiFolder(makeWikiFiles(4000));
+  const search = elements.get('#search');
+  const previous = elements.get('#previous-page');
+  const next = elements.get('#next-page');
+  const pagination = elements.get('#file-pagination');
+  const indicator = elements.get('#page-indicator');
+  const list = elements.get('#file-list');
+
+  for (let page = 1; page < 80; page += 1) await next.dispatch('click');
+  search.value = 'note-0001';
+  await search.dispatch('input');
+
+  const filteredRows = fileListRows(list);
+  assert.equal(filteredRows.length, 1, 'a search finds a note on the first page while the user is on the last page');
+  assert.deepEqual(filteredRows.map(rowTitle), ['note-0001.md']);
+  assert.match(elements.get('#file-count').textContent, /^1 résultat sur 4\s000 notes$/);
+  assert.equal(pagination.hidden, true, 'one filtered page hides the page navigation');
+  assert.equal(previous.disabled, true);
+  assert.equal(next.disabled, true);
+  assert.match(indicator.textContent, /Page\s+1\s+sur\s+1/i);
+  assert.match(indicator.textContent, /notes\s+1\s+à\s+1\s+sur\s+1/i);
+
+  search.value = 'does-not-exist';
+  await search.dispatch('input');
+  assert.equal(fileListRows(list).length, 0);
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].className, 'empty');
+  assert.equal(pagination.hidden, true);
+  assert.match(elements.get('#file-count').textContent, /^Aucun résultat sur 4\s000 notes$/);
+  assert.match(indicator.textContent, /Aucun résultat/i);
+
+  search.value = 'note-0001';
+  await search.dispatch('input');
+  search.value = '';
+  await search.dispatch('input');
+  assert.equal(pagination.hidden, false);
+  assert.match(indicator.textContent, /Page\s+1\s+sur\s+80/i);
+});
+
+test('Wiki preserves the active note across page changes and filters it back into view', async () => {
+  const { elements, requests } = await openDirectWikiFolder(makeWikiFiles(120));
+  const list = elements.get('#file-list');
+  const previous = elements.get('#previous-page');
+  const next = elements.get('#next-page');
+  const search = elements.get('#search');
+
+  await next.dispatch('click');
+  const selected = fileListRows(list)[1];
+  assert.equal(rowTitle(selected), 'note-0052.md');
+  await selected.children.find((item) => item.tagName === 'BUTTON').dispatch('click');
+  assert.ok(fileListRows(list)[1].children[0].classList.contains('active'));
+  assert.ok(requests.some((request) => request.url === '/peergos-api/v0/notes/note-0052.md'), 'opening the active note uses the same direct-file route');
+
+  await next.dispatch('click');
+  assert.equal(fileListRows(list).some((row) => row.children[0].classList.contains('active')), false, 'a selected note on another page is not misapplied to a different row');
+  await previous.dispatch('click');
+  assert.equal(rowTitle(fileListRows(list)[1]), 'note-0052.md');
+  assert.ok(fileListRows(list)[1].children[0].classList.contains('active'), 'the selected note remains active when its page returns');
+
+  search.value = 'note-0052';
+  await search.dispatch('input');
+  assert.equal(fileListRows(list).length, 1);
+  assert.equal(rowTitle(fileListRows(list)[0]), 'note-0052.md');
+  assert.ok(fileListRows(list)[0].children[0].classList.contains('active'), 'filtering the current note preserves its active state');
 });
