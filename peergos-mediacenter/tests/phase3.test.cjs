@@ -549,7 +549,9 @@ function loadMediaScanner(fetchImpl, testLimits = {}) {
   for (const [name, value] of Object.entries(testLimits)) {
     assert.ok(['MAX_DEPTH', 'MAX_DIRECTORIES', 'MAX_ITEMS', 'MAX_METADATA_SCAN_BYTES'].includes(name), `unsupported test-only scanner limit: ${name}`);
     assert.ok(Number.isInteger(value) && value >= 0, `invalid test-only scanner limit: ${name}`);
-    const declaration = new RegExp(`const ${name} = \\d+;`, 'g');
+    const declaration = name === 'MAX_METADATA_SCAN_BYTES'
+      ? new RegExp(`const ${name} = \\d+(?:\\s*\\*\\s*MIB)?;`, 'g')
+      : new RegExp(`const ${name} = \\d+;`, 'g');
     assert.equal([...scannerSource.matchAll(declaration)].length, 1, `${name} must have exactly one scanner declaration`);
     // Test smaller ceilings through the same production branches without allocating thousands of records.
     scannerSource = scannerSource.replace(declaration, `const ${name} = ${value};`);
