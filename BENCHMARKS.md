@@ -2081,6 +2081,7 @@ entièrement allouée avant que l'aperçu borné ne s'exécute.
 | [MDN — `Response.text()`](https://developer.mozilla.org/en-US/docs/Web/API/Response/text) | Lit le corps de la réponse jusqu'à sa fin et résout en chaîne. | Lire progressivement plutôt que tamponner une note de taille inconnue. |
 | [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [Readable Streams](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API/Using_readable_streams), [`ReadableStream.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Le corps Fetch est un flux lisible qui peut être consommé et annulé. | Compter les octets reçus et interrompre au dépassement; Content-Length sert seulement de précontrôle. |
 | [MDN — `TextDecoder.decode()`](https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder/decode) | `stream: true` conserve les séquences UTF-8 incomplètes entre chunks. | Décoder les notes sans casser les caractères multi-octets aux frontières des chunks. |
+| [MDN — constructeur `TextDecoder()`](https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder/TextDecoder) | `fatal` est `false` par défaut et remplace les données malformées; `fatal: true` provoque une exception. | Refuser les octets UTF-8 invalides au lieu de risquer une réécriture silencieusement altérée. |
 | [MDN — `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) | Valeur approximative, disponibilité limitée et quantifiée pour préserver la vie privée. | Utiliser l'indice seulement pour sélectionner un profil advisory; `unknown` utilise la limite basse. Ce signal n'est pas une mesure de RAM libre. |
 
 ### Priorisation et contrat retenu
@@ -2099,8 +2100,10 @@ ouverte. Les deux opérations de sauvegarde font un comptage UTF-8 incrémental
 par blocs de 16 Kio avant la requête; aucune donnée n'est tronquée ou envoyée
 au-dessus du budget.
 
-Tests Wiki **19/19**. Phase 4 **195/195 sur 12 fichiers**; `tools/run_validation.py`
-**6/6 suites PASS** (P3 135, calendrier 23, Phase 4 195, Preview 61, Phase 5
+Le décodeur est strict (`fatal: true`); une séquence invalide répartie sur deux
+chunks annule la lecture et conserve l'éditeur/la note active sans PUT/POST.
+Tests Wiki **20/20**. Phase 4 **196/196 sur 12 fichiers**; `tools/run_validation.py`
+**6/6 suites PASS** (P3 135, calendrier 23, Phase 4 196, Preview 61, Phase 5
 sûre 27, audit permissions 8; comptes distincts et les tests Wiki sont inclus
 dans Phase 4). `node --check` et `git diff --check` PASS.
 
