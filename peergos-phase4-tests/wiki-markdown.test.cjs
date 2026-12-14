@@ -1645,3 +1645,29 @@ test('Wiki prevents duplicate Save As POSTs and keeps edits made during the POST
   assert.match(harness.elements.get('#save-mode').textContent, /modifications non enregistrées/i,
     'Save As success for an older snapshot does not clear a newer edit');
 });
+
+test('Wiki suppresses a late AbortError from an obsolete note read', async () => {
+  const firstRead = deferred();
+  const harness = writableWikiHarness({
+    handleRequest(request) {
+      if (request.url.endsWith('/a.md') && !request.method) return firstRead.promise;
+    },
+  });
+  await initializeWritableWiki(harness);
+  const openingA = wikiNoteButton(harness, 'a.md').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.url.endsWith('/a.md') && !request.method),
+    'the first note read has started');
+  const firstRequest = harness.requests.find((request) => request.url.endsWith('/a.md') && !request.method);
+  await wikiNoteButton(harness, 'b.md').dispatch('click');
+  assert.equal(firstRequest.signal.aborted, true, 'selecting B aborts the obsolete A fetch');
+  const currentStatus = harness.elements.get('#status').textContent;
+
+  const abortError = new Error('obsolete fetch was aborted');
+  abortError.name = 'AbortError';
+  firstRead.reject(abortError);
+  await openingA;
+
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(harness.elements.get('#status').textContent, currentStatus,
+    'a stale AbortError cannot replace the successful newer-note status');
+});
