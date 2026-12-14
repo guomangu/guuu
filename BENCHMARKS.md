@@ -2030,3 +2030,39 @@ validation sont consignés dans [`QA_CYCLE80.md`](QA_CYCLE80.md). Les quatre
 tests ciblés passent **35/35**; l’agrégat passe **6/6 suites**, dont Phase 4
 **181/181**. BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** faute de MCP exploitable et
 de preview disponible dans la session QA. Aucun test matériel ou Peergos réel.
+
+## Cycle 81 — budget DOM de l’aperçu Wiki
+
+### Audit et comparaison
+
+L’aperçu du Wiki limitait la source à 100 000 caractères, mais découpait
+l’ensemble en lignes avec `split()` puis créait un nœud par bloc et des nœuds
+additionnels pour chaque marqueur Markdown. Une note avec de nombreux retours
+à la ligne ou une ligne remplie de marqueurs pouvait donc produire un grand
+DOM malgré la borne en caractères. Le texte complet est conservé dans la
+textarea et envoyé tel quel aux chemins de sauvegarde; seule la vue dérivée
+est plafonnée.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [MDN — Critical rendering path](https://developer.mozilla.org/en-US/docs/Web/Performance/Guides/Critical_rendering_path) | Le nombre de nœuds affecte la construction/résolution du rendu et le coût de layout. | Limiter le nombre de lignes analysées et le nombre total de nœuds attachés par aperçu; MDN n’impose pas de seuil universel. |
+| [web.dev — How large DOM sizes affect interactivity](https://web.dev/articles/dom-size-and-interactivity) | Les grands DOM augmentent le travail de rendu et peuvent augmenter la latence lors des modifications/interactions. | Choisir un budget local conservateur, le couvrir par des tests déterministes et l’annoncer comme limite d’aperçu, non comme quota OS ou seuil browser universel. |
+
+L’aperçu conserve sa borne source à **100 000 caractères**, analyse au plus
+**2 000 lignes** par parcours incrémental `indexOf` (sans construire un tableau
+de 100 000 sous-chaînes), et attache au plus **1 200 nœuds DOM descendants**.
+Le compteur inclut éléments, nœuds texte, wrappers Markdown récursifs et avis
+de troncature accessible (`role=status`); deux nœuds sont réservés à l’avis.
+Ces valeurs bornent le travail produit par l’application dans cet aperçu,
+mais ne garantissent pas la mémoire libre, la durée de toute expression
+JavaScript, le DOM global de la page ou les performances de chaque runtime.
+
+Priorité retenue **I=8, A=10, E=3, S=26,7**. Aucun paquet ni code externe
+n’est ajouté. Le test dédié Wiki passe **7/7**; Phase 4 passe **183/183** sur
+12 fichiers; `tools/run_validation.py` passe **6/6 suites** (P3 135, calendrier
+23, Phase 4 183, Preview 61, Phase 5 sûre 27, audit de permissions 8; les
+comptes des suites ne s’additionnent pas et le ciblé Wiki est inclus dans
+Phase 4). BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : l’unique onglet de revue
+`https://guuu.fr/` a répondu HTTP 521. Aucun login ou changement de page
+supplémentaire. Voir [`QA_CYCLE81.md`](QA_CYCLE81.md) pour les commandes et les
+limites.
