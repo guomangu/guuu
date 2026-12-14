@@ -1,8 +1,13 @@
 import { parseMediaReleaseCatalog } from './media-catalog.mjs';
 
 export const MAX_MEDIA_CATALOG_BYTES = 5 * 1024 * 1024;
+export const MAX_MEDIA_PICKER_BYTES = 64 * 1024;
 
 const DEFAULT_API_BASE = '/peergos-api/v0';
+const MAX_MEDIA_PICKER_CHUNKS = 1024;
+const MAX_MEDIA_PICKER_JSON_DEPTH = 8;
+const MAX_MEDIA_PICKER_JSON_TOKENS = 1024;
+const MAX_MEDIA_PICKER_PATH_LENGTH = 2048;
 
 export class MediaCatalogError extends Error {
   constructor(message, status = 0) {
@@ -40,13 +45,14 @@ function safeGrant(value) {
     || !value.grantId.trim()
     || value.grantId === '.'
     || value.grantId === '..'
+    || value.grantId.length > 255
     || /[\\/\u0000-\u001f\u007f]/.test(value.grantId)
     || typeof value.path !== 'string') {
     throw new MediaCatalogError('Peergos n’a pas fourni un droit de lecture valide pour le dossier choisi.');
   }
 
   const rawPath = value.path;
-  if (rawPath.startsWith('//') || rawPath.includes('\\') || /[\u0000-\u001f\u007f]/.test(rawPath)) {
+  if (rawPath.length > MAX_MEDIA_PICKER_PATH_LENGTH || rawPath.startsWith('//') || rawPath.includes('\\') || /[\u0000-\u001f\u007f]/.test(rawPath)) {
     throw new MediaCatalogError('Le chemin du dossier choisi est invalide.');
   }
   const relativePath = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
@@ -86,62 +92,125 @@ async function expectOk(fetchImpl, url, label) {
   return response;
 }
 
-async function readBoundedJson(response, maxBytes) {
-  const contentLength = response.headers?.get?.('Content-Length');
+function assertJsonStructure(text, maxDepth, maxTokens, label) {
+  let depth = 0;
+  let tokens = 0;
+  let inString = false;
+  let escaped = false;
+  let inPrimitive = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+      inPrimitive = false;
+      tokens += 1;
+    } else if (character === '{' || character === '[') {
+      inPrimitive = false;
+      depth += 1;
+      tokens += 1;
+      if (depth > maxDepth) throw new MediaCatalogError(`La réponse du ${label} est trop imbriquée.`);
+    } else if (character === '}' || character === ']') {
+      inPrimitive = false;
+      depth -= 1;
+      tokens += 1;
+      if (depth < 0) throw new MediaCatalogError(`La réponse du ${label} contient un JSON invalide.`);
+    } else if (character === ',' || character === ':') {
+      inPrimitive = false;
+      tokens += 1;
+    } else if (/\s/.test(character)) {
+      inPrimitive = false;
+    } else if (!inPrimitive) {
+      inPrimitive = true;
+      tokens += 1;
+    }
+    if (tokens > maxTokens) throw new MediaCatalogError(`La réponse du ${label} contient trop d’éléments.`);
+  }
+  if (inString || depth !== 0) throw new MediaCatalogError(`La réponse du ${label} contient un JSON incomplet.`);
+}
+
+function sizeLimitError(label, maxBytes) {
+  if (label === 'catalogue') return new MediaCatalogError(`Le catalogue dépasse la limite de ${Math.floor(maxBytes / 1024 / 1024)} Mio.`);
+  return new MediaCatalogError(`La réponse du ${label} dépasse la limite de ${Math.ceil(maxBytes / 1024)} Kio.`);
+}
+
+async function readBoundedJson(response, maxBytes, options = {}) {
+  const label = options.label || 'catalogue';
+  let contentLength;
+  try { contentLength = response.headers?.get?.('Content-Length'); }
+  catch { contentLength = null; }
   if (contentLength !== null && contentLength !== undefined && String(contentLength).trim() !== '') {
     if (!/^\d+$/.test(String(contentLength).trim())) {
-      throw new MediaCatalogError('Peergos a annoncé une taille de catalogue invalide.');
+      throw new MediaCatalogError(`Peergos a annoncé une taille ${label} invalide.`);
     }
     if (Number(contentLength) > maxBytes) {
       try { await response.body?.cancel?.(); } catch { /* The response will be discarded. */ }
-      throw new MediaCatalogError(`Le catalogue dépasse la limite de ${Math.floor(maxBytes / 1024 / 1024)} Mio.`);
+      throw sizeLimitError(label, maxBytes);
     }
   }
 
   const reader = response.body?.getReader?.();
   if (!reader) {
-    throw new MediaCatalogError('La lecture du catalogue ne permet pas de vérifier sa taille.');
+    throw new MediaCatalogError(`La réponse du ${label} ne peut pas être lue de façon bornée.`);
   }
 
   const chunks = [];
   let total = 0;
+  let chunkCount = 0;
+  let cancellationAttempted = false;
+  const cancelReader = async () => {
+    if (cancellationAttempted) return;
+    cancellationAttempted = true;
+    try { await reader.cancel(); } catch { /* A closed stream may already be released. */ }
+  };
+  let bytes;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (!(value instanceof Uint8Array)) throw new MediaCatalogError('Peergos a transmis un catalogue invalide.');
+      chunkCount += 1;
+      if (Number.isSafeInteger(options.maxChunks) && chunkCount > options.maxChunks) throw new MediaCatalogError(`La réponse du ${label} contient trop de blocs.`);
+      if (!(value instanceof Uint8Array)) throw new MediaCatalogError(`Peergos a transmis une réponse ${label} invalide.`);
+      if (value.byteLength > maxBytes - total) throw sizeLimitError(label, maxBytes);
       total += value.byteLength;
-      if (total > maxBytes) {
-        try { await reader.cancel(); } catch { /* The response will be discarded. */ }
-        throw new MediaCatalogError(`Le catalogue dépasse la limite de ${Math.floor(maxBytes / 1024 / 1024)} Mio.`);
-      }
       chunks.push(value);
     }
+    bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
   } catch (error) {
+    await cancelReader();
     if (error instanceof MediaCatalogError) throw error;
-    throw new MediaCatalogError('La lecture du catalogue partagé a échoué.');
+    throw new MediaCatalogError(`La lecture du ${label} a échoué.`);
   } finally {
+    chunks.length = 0;
     try { reader.releaseLock(); } catch { /* A cancelled reader may already be released. */ }
-  }
-
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
   }
 
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    throw new MediaCatalogError('Le catalogue partagé n’est pas un texte UTF-8 valide.');
+    throw new MediaCatalogError(`La réponse du ${label} n’est pas un texte UTF-8 valide.`);
   }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  if (Number.isSafeInteger(options.maxDepth) && Number.isSafeInteger(options.maxTokens)) {
+    assertJsonStructure(text, options.maxDepth, options.maxTokens, label);
+  }
   try {
     return JSON.parse(text);
   } catch {
-    throw new MediaCatalogError('Le fichier catalog.json contient un JSON invalide.');
+    throw new MediaCatalogError(label === 'catalogue'
+      ? 'Le fichier catalog.json contient un JSON invalide.'
+      : `La réponse du ${label} contient un JSON invalide.`);
   }
 }
 
@@ -178,8 +247,14 @@ export async function loadSharedMediaCatalog(apiBase, options = {}) {
   const pickerResponse = await expectOk(fetchImpl, pickerUrl, 'le sélecteur de dossier');
   let grants;
   try {
-    grants = await pickerResponse.json();
-  } catch {
+    grants = await readBoundedJson(pickerResponse, MAX_MEDIA_PICKER_BYTES, {
+      label: 'sélecteur de dossier',
+      maxChunks: MAX_MEDIA_PICKER_CHUNKS,
+      maxDepth: MAX_MEDIA_PICKER_JSON_DEPTH,
+      maxTokens: MAX_MEDIA_PICKER_JSON_TOKENS,
+    });
+  } catch (error) {
+    if (error instanceof MediaCatalogError) throw error;
     throw new MediaCatalogError('Peergos a renvoyé une réponse invalide pour le sélecteur de dossier.');
   }
   if (!Array.isArray(grants)) throw new MediaCatalogError('Peergos a renvoyé une liste de dossiers invalide.');

@@ -46,17 +46,23 @@
   }
   const apiError = (response) => new Error(`Peergos a répondu HTTP ${response.status}.`);
   const safePickerPath = (value) => {
-    if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) throw new Error('Chemin renvoyé par le sélecteur invalide.');
+    if (typeof value !== 'string' || value.length > 2048 || !value.startsWith('/') || value.startsWith('//') || value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) throw new Error('Chemin renvoyé par le sélecteur invalide ou trop long.');
     const segments = value.split('/').slice(1);
     if (!segments.length || segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.startsWith('.'))) throw new Error('Le chemin choisi ne peut pas être utilisé en sécurité.');
+    if (!/\.pdf$/i.test(segments[segments.length - 1])) throw new Error('Le sélecteur n’a pas renvoyé un fichier PDF.');
     return segments.map(encodeURIComponent).join('/');
   };
   async function pickPdf() {
     const response = await fetch(`${API_BASE}/file-picker?extension=pdf`, { method: 'GET', headers: { Accept: 'application/json' } });
     if (!response.ok) throw apiError(response);
-    const selected = await response.json();
+    if (!ResourceBudget || typeof ResourceBudget.readPickerJson !== 'function') throw new Error('La lecture bornée du sélecteur Peergos est indisponible.');
+    const selected = await ResourceBudget.readPickerJson(response);
     if (!Array.isArray(selected)) throw new Error('Réponse inattendue du sélecteur Peergos.');
-    return selected[0] || null;
+    if (selected.length > 1) throw new Error('Le sélecteur doit renvoyer un seul fichier PDF. Choisissez un document à la fois.');
+    if (selected.length === 0) return null;
+    if (typeof selected[0] !== 'string') throw new Error('Chemin renvoyé par le sélecteur invalide.');
+    safePickerPath(selected[0]);
+    return selected[0];
   }
   async function readPdf(path) {
     const safePath = safePickerPath(path);

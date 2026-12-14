@@ -5,6 +5,11 @@
   const DEFAULT_OUTPUT_BYTES = 64 * 1024 * 1024;
   const DEFAULT_CLIP_TIMEOUT_SECONDS = 300;
   const MAX_CLIP_TIMEOUT_SECONDS = 900;
+  const MAX_PICKER_RESPONSE_BYTES = 64 * 1024;
+  const MAX_PICKER_RESPONSE_CHUNKS = 1024;
+  const MAX_PICKER_JSON_DEPTH = 8;
+  const MAX_PICKER_JSON_TOKENS = 128;
+  const MAX_PICKER_PATH_LENGTH = 2048;
   const FFMPEG_THREADS = 1;
   const PUBLIC_LIMITS = window.PEERGOS_MEDIA_LIMITS && typeof window.PEERGOS_MEDIA_LIMITS === 'object'
     ? window.PEERGOS_MEDIA_LIMITS
@@ -96,6 +101,124 @@
     }
   }
 
+  function declaredResponseLength(response) {
+    let raw;
+    try { raw = response && response.headers && response.headers.get('Content-Length'); }
+    catch (_) { return null; }
+    if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return null;
+    const value = Number(raw.trim());
+    return Number.isSafeInteger(value) ? value : null;
+  }
+
+  function assertPickerJsonStructure(text) {
+    let depth = 0;
+    let tokens = 0;
+    let inString = false;
+    let escaped = false;
+    let inPrimitive = false;
+    for (let index = 0; index < text.length; index += 1) {
+      const character = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === '\\') escaped = true;
+        else if (character === '"') inString = false;
+        continue;
+      }
+      if (character === '"') {
+        inString = true;
+        inPrimitive = false;
+        tokens += 1;
+      } else if (character === '{' || character === '[') {
+        inPrimitive = false;
+        depth += 1;
+        tokens += 1;
+        if (depth > MAX_PICKER_JSON_DEPTH) throw new RangeError('La réponse du sélecteur est trop imbriquée.');
+      } else if (character === '}' || character === ']') {
+        inPrimitive = false;
+        depth -= 1;
+        tokens += 1;
+        if (depth < 0) throw new SyntaxError('La réponse du sélecteur est invalide.');
+      } else if (character === ',' || character === ':') {
+        inPrimitive = false;
+        tokens += 1;
+      } else if (/\s/.test(character)) {
+        inPrimitive = false;
+      } else if (!inPrimitive) {
+        inPrimitive = true;
+        tokens += 1;
+      }
+      if (tokens > MAX_PICKER_JSON_TOKENS) throw new RangeError('La réponse du sélecteur contient trop d’éléments.');
+    }
+    if (inString || depth !== 0) throw new SyntaxError('La réponse du sélecteur est incomplète.');
+  }
+
+  async function readPickerJson(response) {
+    const body = response && response.body;
+    const declaredLength = declaredResponseLength(response);
+    if (declaredLength !== null && declaredLength > MAX_PICKER_RESPONSE_BYTES) {
+      await cancelResponse(response);
+      throw new RangeError('La réponse du sélecteur dépasse la limite de 64 Kio.');
+    }
+    if (!body || typeof body.getReader !== 'function') {
+      await cancelResponse(response);
+      throw new Error('Le sélecteur Peergos doit fournir un flux lisible pour borner sa réponse.');
+    }
+
+    let reader;
+    try { reader = body.getReader(); }
+    catch (_) {
+      await cancelResponse(response);
+      throw new Error('Le flux du sélecteur Peergos ne peut pas être lu de façon bornée.');
+    }
+
+    const chunks = [];
+    let totalBytes = 0;
+    let totalChunks = 0;
+    let cancellationAttempted = false;
+    const cancelReader = async () => {
+      if (cancellationAttempted) return;
+      cancellationAttempted = true;
+      try { await reader.cancel(); } catch (_) { /* A closed stream may already be released. */ }
+    };
+
+    let bytes;
+    try {
+      while (true) {
+        const result = await reader.read();
+        if (result.done) break;
+        totalChunks += 1;
+        if (totalChunks > MAX_PICKER_RESPONSE_CHUNKS) throw new RangeError('La réponse du sélecteur contient trop de blocs.');
+        const chunk = result.value;
+        if (!(chunk instanceof Uint8Array)) throw new TypeError('Le flux du sélecteur Peergos contient un bloc invalide.');
+        if (chunk.byteLength > MAX_PICKER_RESPONSE_BYTES - totalBytes) throw new RangeError('La réponse du sélecteur dépasse la limite de 64 Kio.');
+        if (chunk.byteLength) {
+          chunks.push(chunk);
+          totalBytes += chunk.byteLength;
+        }
+      }
+
+      bytes = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+    } catch (error) {
+      await cancelReader();
+      throw error;
+    } finally {
+      chunks.length = 0;
+      try { reader.releaseLock(); } catch (_) { /* A closed stream may already be released. */ }
+    }
+
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch (_) { throw new TypeError('La réponse du sélecteur n’est pas un texte UTF‑8 valide.'); }
+    assertPickerJsonStructure(text);
+    try { return JSON.parse(text); }
+    catch (_) { throw new SyntaxError('La réponse du sélecteur contient un JSON invalide.'); }
+  }
+
   async function readBoundedFile(response, name, maximumBytes) {
     const declaredLength = Number(response.headers && response.headers.get('Content-Length'));
     if (Number.isSafeInteger(declaredLength) && declaredLength > maximumBytes) {
@@ -152,7 +275,7 @@
   }
 
   function relativeDrivePath(path) {
-    if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new Error('Le chemin Peergos retourné est invalide.');
+    if (typeof path !== 'string' || path.length > MAX_PICKER_PATH_LENGTH || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new Error('Le chemin Peergos retourné est invalide ou trop long.');
     let segments;
     try { segments = path.slice(1).split('/').map((part) => decodeURIComponent(part)); }
     catch { throw new Error('Le chemin Peergos contient un encodage invalide.'); }
@@ -201,7 +324,6 @@
     const ext = extensionFrom(safePath);
     if (!['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) throw new Error('Ce type de fichier n’est pas pris en charge par Clip Studio.');
     return window.PeergosMediaResourceLock.run(async () => {
-      clearSource();
       status('Lecture du fichier sélectionné dans Peergos…', 'loading');
       const response = await fetch(`${API_BASE}${safePath}`, { credentials: 'same-origin' });
       if (!response.ok) throw new Error(`Peergos n’a pas pu lire ce fichier (HTTP ${response.status}).`);
@@ -214,10 +336,13 @@
     try {
       const response = await fetch(`${API_BASE}/file-picker?extension=mp4,mkv,avi,mov,webm`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (!response.ok) throw new Error(`Le sélecteur Peergos a répondu HTTP ${response.status}.`);
-      const paths = await response.json();
+      const paths = await readPickerJson(response);
       if (!Array.isArray(paths)) throw new Error('Réponse inattendue du sélecteur Peergos.');
       if (!paths.length) return;
+      if (paths.length > 1) throw new Error('Le sélecteur doit renvoyer un seul fichier vidéo. Choisissez un fichier à la fois.');
       if (typeof paths[0] !== 'string') throw new Error('Chemin de fichier invalide.');
+      const selectedPath = relativeDrivePath(paths[0]);
+      if (!['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(extensionFrom(selectedPath))) throw new Error('Ce type de fichier n’est pas pris en charge par Clip Studio.');
       await loadPeergosPath(paths[0]);
     } catch (error) {
       status(`Sélection Peergos impossible : ${error.message}`, 'error');
