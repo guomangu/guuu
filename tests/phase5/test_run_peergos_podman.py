@@ -1866,6 +1866,59 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             f"{int(cpu_quota * 100000)} 100000\n"
         )
 
+    def write_runtime_cgroup_fixture(
+        self,
+        root: Path,
+        *,
+        memory_high,
+        cpu_quota,
+        memory_current=512 * 1024**2,
+        swap_max=0,
+        memory_max=None,
+        process_relative="peergos",
+    ):
+        """Create a synthetic leaf below this container's systemd scope."""
+        pid = 4242
+        hard_memory = self.HARD_MEMORY if memory_max is None else memory_max
+        proc_root = root / "proc"
+        cgroup_root = root / "sys" / "fs" / "cgroup"
+        scope_relative = f"user.slice/libpod-{self.CONTAINER_ID}.scope"
+        leaf_relative = f"{scope_relative}/{process_relative}"
+        scope = cgroup_root / scope_relative
+        leaf = cgroup_root / leaf_relative
+        scope.mkdir(parents=True, exist_ok=True)
+        leaf.mkdir(parents=True, exist_ok=True)
+        pid_cgroup = proc_root / str(pid) / "cgroup"
+        pid_cgroup.parent.mkdir(parents=True, exist_ok=True)
+        pid_cgroup.write_text(f"0::/{leaf_relative}\n", encoding="ascii")
+        (leaf / "memory.max").write_text(f"{hard_memory}\n", encoding="ascii")
+        (leaf / "memory.current").write_text(f"{memory_current}\n", encoding="ascii")
+        (leaf / "memory.high").write_text(f"{memory_high}\n", encoding="ascii")
+        (leaf / "memory.swap.max").write_text(f"{swap_max}\n", encoding="ascii")
+        (leaf / "cpu.max").write_text(f"{int(cpu_quota * 100000)} 100000\n", encoding="ascii")
+        return proc_root, cgroup_root, leaf, pid
+
+    def runtime_controller_command(self, args, *, pid, running=True):
+        """Return the mocked inspect/scope response for controller tests."""
+        if args[:3] == ["podman", "inspect", "--format"]:
+            if args[3] == "{{.State.Running}}":
+                return self.completed(stdout=f"{str(running).lower()}\n")
+            if args[3] == "{{.Id}}|{{.State.Running}}|{{.State.Pid}}":
+                pid_value = pid if running else 0
+                return self.completed(
+                    stdout=f"{self.CONTAINER_ID}|{str(running).lower()}|{pid_value}\n",
+                )
+        if args[:3] == ["systemctl", "--user", "show"]:
+            return self.completed(
+                stdout=f"/user.slice/libpod-{self.CONTAINER_ID}.scope\n",
+            )
+        return None
+
+    def update_runtime_cpu_file(self, leaf: Path, cpu_quota: float):
+        (leaf / "cpu.max").write_text(
+            f"{int(cpu_quota * 100000)} 100000\n", encoding="ascii",
+        )
+
     def write_parent_cgroup_fixture(self, root: Path):
         proc_root = root / "proc"
         cgroup_root = root / "sys" / "fs" / "cgroup"
@@ -1924,39 +1977,57 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         controller = load_resource_controller()
         calls = []
 
-        def fake_command(args, **kwargs):
-            calls.append((list(args), kwargs))
-            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
-                return self.completed(stdout=self.cgroup_output(1024 * self.MIB, 0.5))
-            self.fail(f"unexpected mocked command: {args!r}")
-
-        with mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}):
-            sample = controller.read_cgroup_sample(
-                self.CONTAINER_ID, self.HARD_MEMORY, self.HARD_CPU,
-                command_runner=fake_command,
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root, cgroup_root, _leaf, pid = self.write_runtime_cgroup_fixture(
+                Path(temporary), memory_high=1024 * self.MIB, cpu_quota=0.5,
             )
+
+            def fake_command(args, **kwargs):
+                calls.append((list(args), kwargs))
+                result = self.runtime_controller_command(args, pid=pid)
+                if result is not None:
+                    return result
+                self.fail(f"unexpected mocked command: {args!r}")
+
+            with mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}):
+                sample = controller.read_cgroup_sample(
+                    self.CONTAINER_ID, self.HARD_MEMORY, self.HARD_CPU,
+                    command_runner=fake_command,
+                    proc_root=proc_root,
+                    cgroup_root=cgroup_root,
+                )
 
         self.assertEqual(self.HARD_MEMORY, sample.memory_max_bytes)
         self.assertEqual(0, sample.memory_swap_max_bytes)
         self.assertEqual(0.5, sample.cpu_limit_cpus)
-        self.assertIn("/sys/fs/cgroup/memory.swap.max", calls[0][0])
-        self.assertNotIn("S3_SECRET_KEY", calls[0][1]["env"])
+        self.assertTrue(all("S3_SECRET_KEY" not in call[1]["env"] for call in calls))
         self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", repr(calls))
 
     def test_controller_cgroup_read_fails_closed_for_swap_or_limit_mismatch(self):
         controller = load_resource_controller()
-        responses = (
-            self.cgroup_output(1024 * self.MIB, 0.5, swap_max=1),
-            self.cgroup_output(1024 * self.MIB, 0.5).replace(str(self.HARD_MEMORY), str(self.HARD_MEMORY + 1), 1),
-            self.cgroup_output(1024 * self.MIB, 2.0),
+        cases = (
+            {"memory_high": 1024 * self.MIB, "cpu_quota": 0.5, "swap_max": 1},
+            {"memory_high": 1024 * self.MIB, "cpu_quota": 0.5, "memory_max": self.HARD_MEMORY + 1},
+            {"memory_high": 1024 * self.MIB, "cpu_quota": 2.0},
         )
-        for response in responses:
-            with self.subTest(response=response):
-                fake_command = mock.Mock(return_value=self.completed(stdout=response))
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                proc_root, cgroup_root, _leaf, pid = self.write_runtime_cgroup_fixture(
+                    Path(temporary), **case,
+                )
+
+                def fake_command(args, **kwargs):
+                    result = self.runtime_controller_command(args, pid=pid)
+                    if result is not None:
+                        return result
+                    self.fail(f"unexpected mocked command: {args!r}")
+
                 with self.assertRaises(controller.ResourceBudgetError):
                     controller.read_cgroup_sample(
                         self.CONTAINER_ID, self.HARD_MEMORY, self.HARD_CPU,
                         command_runner=fake_command,
+                        proc_root=proc_root,
+                        cgroup_root=cgroup_root,
                     )
 
     def test_controller_applies_and_verifies_only_requested_container_limits(self):
@@ -1973,30 +2044,48 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         )
         calls = []
 
-        def fake_command(args, **kwargs):
-            calls.append((list(args), kwargs))
-            if args[:2] == ["podman", "update"]:
-                return self.completed()
-            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
-                return self.completed(stdout=self.cgroup_output(
-                    targets.memory_high_bytes // 4096 * 4096, targets.cpu_limit_cpus,
-                ))
-            self.fail(f"unexpected mocked command: {args!r}")
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+                Path(temporary),
+                memory_high=512 * self.MIB,
+                cpu_quota=0.5,
+            )
 
-        sample = controller.apply_runtime_targets(
-            self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
-            command_runner=fake_command, page_size_bytes=4096,
-        )
+            def fake_command(args, **kwargs):
+                calls.append((list(args), kwargs))
+                result = self.runtime_controller_command(args, pid=pid)
+                if result is not None:
+                    return result
+                if args[:2] == ["podman", "update"]:
+                    self.assertEqual(
+                        ["podman", "update", "--cpus", f"{targets.cpu_limit_cpus:.3f}", self.CONTAINER_ID],
+                        list(args),
+                    )
+                    # Mimic Podman's stale reservation re-applying the previous high value.
+                    (leaf / "memory.high").write_text(f"{512 * self.MIB}\n", encoding="ascii")
+                    (leaf / "cpu.max").write_text(
+                        f"{int(targets.cpu_limit_cpus * 100000)} 100000\n", encoding="ascii",
+                    )
+                    return self.completed()
+                self.fail(f"unexpected mocked command: {args!r}")
 
-        update_args = calls[0][0]
-        self.assertEqual("--memory-reservation", update_args[2])
-        self.assertEqual(f"{targets.memory_high_bytes // 4096 * 4096}b", update_args[3])
-        self.assertEqual("--cpus", update_args[4])
-        self.assertEqual(f"{targets.cpu_limit_cpus:.3f}", update_args[5])
-        self.assertEqual(self.CONTAINER_ID, update_args[-1])
-        self.assertEqual(targets.memory_high_bytes // 4096 * 4096, sample.memory_high_bytes)
+            sample = controller.apply_runtime_targets(
+                self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                command_runner=fake_command,
+                page_size_bytes=4096,
+                proc_root=proc_root,
+                cgroup_root=cgroup_root,
+            )
+            final_high = int((leaf / "memory.high").read_text(encoding="ascii"))
+
+        expected_high = targets.memory_high_bytes // 4096 * 4096
+        update_calls = [call[0] for call in calls if call[0][:2] == ["podman", "update"]]
+        self.assertEqual([["podman", "update", "--cpus", f"{targets.cpu_limit_cpus:.3f}", self.CONTAINER_ID]], update_calls)
+        self.assertEqual(expected_high, final_high)
+        self.assertEqual(expected_high, sample.memory_high_bytes)
         self.assertLessEqual(sample.memory_max_bytes, self.HARD_MEMORY)
         self.assertEqual(0, sample.memory_swap_max_bytes)
+        self.assertNotIn("--memory-reservation", repr(calls))
         self.assertNotIn("guuu-peergos-test", repr(calls), "legacy container must never be touched")
 
     def test_page_alignment_floors_byte_targets_and_never_exceeds_the_request(self):
@@ -2068,22 +2157,50 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         )
         calls = []
 
-        def fake_command(args, **kwargs):
-            calls.append((list(args), kwargs))
-            if args[:2] == ["podman", "update"]:
-                return self.completed(stderr="RAW_CGROUP_OUTPUT_SENTINEL")
-            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
-                return self.completed(stdout=self.cgroup_output(
-                    observed_high, observed_cpu, memory_current=1, memory_max=hard_memory,
-                ), stderr="SYNTHETIC_SECRET_SENTINEL")
-            self.fail(f"unexpected mocked command: {args!r}")
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+                Path(temporary),
+                memory_high=observed_high,
+                cpu_quota=observed_cpu,
+                memory_current=1,
+                memory_max=hard_memory,
+            )
 
-        with mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}):
+            def fake_command(args, **kwargs):
+                calls.append((list(args), kwargs))
+                identity = self.runtime_controller_command(args, pid=pid)
+                if identity is not None:
+                    return identity
+                if args[:2] == ["podman", "update"]:
+                    return self.completed(
+                        stderr="RAW_CGROUP_OUTPUT_SENTINEL",
+                    )
+                self.fail(f"unexpected mocked command: {args!r}")
+
+            aligned_target = memory_target // 4096 * 4096
             try:
-                sample = controller.apply_runtime_targets(
-                    self.CONTAINER_ID, targets, hard_memory, self.HARD_CPU,
-                    command_runner=fake_command, page_size_bytes=4096,
-                )
+                with mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}):
+                    if observed_high != aligned_target:
+                        with mock.patch.object(
+                            controller.os,
+                            "write",
+                            side_effect=lambda _descriptor, payload: len(payload),
+                        ):
+                            sample = controller.apply_runtime_targets(
+                                self.CONTAINER_ID, targets, hard_memory, self.HARD_CPU,
+                                command_runner=fake_command,
+                                page_size_bytes=4096,
+                                proc_root=proc_root,
+                                cgroup_root=cgroup_root,
+                            )
+                    else:
+                        sample = controller.apply_runtime_targets(
+                            self.CONTAINER_ID, targets, hard_memory, self.HARD_CPU,
+                            command_runner=fake_command,
+                            page_size_bytes=4096,
+                            proc_root=proc_root,
+                            cgroup_root=cgroup_root,
+                        )
             except controller.ResourceBudgetError as error:
                 return error, calls, None
         return None, calls, sample
@@ -2093,7 +2210,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             memory_target=8193, cpu_target=0.333, observed_high=4096, observed_cpu=0.333,
         )
         self.assertIsNone(sample)
-        self.assertEqual(2, len(calls), "update succeeded before cgroup readback")
+        self.assertFalse(any(args[:2] == ["podman", "update"] for args, _kwargs in calls))
         message = str(error)
         self.assertIn("memory.high", message)
         self.assertIn("requested=8192 bytes", message)
@@ -2108,7 +2225,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             memory_target=8193, cpu_target=0.333, observed_high=8192, observed_cpu=0.343,
         )
         self.assertIsNone(sample)
-        self.assertEqual(2, len(calls), "update succeeded before cgroup readback")
+        self.assertTrue(any(args[:2] == ["podman", "update"] for args, _kwargs in calls))
         message = str(error)
         self.assertNotIn("memory.high", message)
         self.assertIn("cpu.max", message)
@@ -2118,24 +2235,22 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         self.assertNotIn("RAW_CGROUP_OUTPUT_SENTINEL", message)
         self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
 
-    def test_effective_limit_mismatch_diagnostic_reports_both_dimensions(self):
+    def test_effective_limit_mismatch_stops_after_memory_high_readback_failure(self):
         error, calls, sample = self._apply_synthetic_targets(
             memory_target=8193, cpu_target=0.333, observed_high=4096, observed_cpu=0.343,
         )
         self.assertIsNone(sample)
-        self.assertEqual(2, len(calls), "update succeeded before cgroup readback")
+        self.assertTrue(any(args[:2] == ["podman", "update"] for args, _kwargs in calls))
         message = str(error)
         self.assertIn("memory.high", message)
         self.assertIn("requested=8192 bytes", message)
         self.assertIn("observed=4096 bytes", message)
-        self.assertIn("cpu.max", message)
-        self.assertIn("requested=0.333 CPUs", message)
-        self.assertIn("observed=0.343000 CPUs", message)
+        self.assertNotIn("cpu.max", message, "memory.high readback fails before the final CPU readback")
         self.assertNotIn(self.CONTAINER_ID, message)
         self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
         self.assertNotIn("RAW_CGROUP_OUTPUT_SENTINEL", message)
 
-    def test_failed_podman_update_does_not_read_cgroup_or_expose_raw_output(self):
+    def test_failed_cpu_update_does_not_write_memory_high_or_expose_raw_output(self):
         controller = load_resource_controller()
         budget = load_resource_budget()
         targets = budget.ResourceTargets(
@@ -2147,22 +2262,41 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         )
         calls = []
 
-        def fake_command(args, **kwargs):
-            calls.append(list(args))
-            return self.completed(
-                returncode=125,
-                stdout="RAW_UPDATE_OUTPUT_SENTINEL",
-                stderr="SYNTHETIC_SECRET_SENTINEL",
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+                Path(temporary), memory_high=512 * self.MIB, cpu_quota=0.5,
             )
 
-        with mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}):
-            with self.assertRaises(controller.ResourceBudgetError) as caught:
-                controller.apply_runtime_targets(
-                    self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
-                    command_runner=fake_command, page_size_bytes=4096,
-                )
+            def fake_command(args, **kwargs):
+                calls.append(list(args))
+                identity = self.runtime_controller_command(args, pid=pid)
+                if identity is not None:
+                    return identity
+                if args[:2] == ["podman", "update"]:
+                    return self.completed(
+                        returncode=125,
+                        stdout="RAW_UPDATE_OUTPUT_SENTINEL",
+                        stderr="SYNTHETIC_SECRET_SENTINEL",
+                    )
+                self.fail(f"unexpected mocked command: {args!r}")
 
-        self.assertEqual(1, len(calls), "failed update must stop before cgroup readback")
+            with (
+                mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}),
+                mock.patch.object(controller.os, "write") as cgroup_write,
+            ):
+                with self.assertRaises(controller.ResourceBudgetError) as caught:
+                    controller.apply_runtime_targets(
+                        self.CONTAINER_ID, targets, self.HARD_MEMORY, self.HARD_CPU,
+                        command_runner=fake_command,
+                        page_size_bytes=4096,
+                        proc_root=proc_root,
+                        cgroup_root=cgroup_root,
+                    )
+                cgroup_write.assert_not_called()
+            preserved_high = (leaf / "memory.high").read_text(encoding="ascii")
+
+        self.assertEqual(f"{512 * self.MIB}\n", preserved_high)
+        self.assertTrue(any(args[:2] == ["podman", "update"] for args in calls))
         message = str(caught.exception)
         self.assertIn("failed safely", message)
         self.assertNotIn("RAW_UPDATE_OUTPUT_SENTINEL", message)
@@ -2235,19 +2369,23 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         calls = []
         container_running = True
 
-        def fake_command(args, **kwargs):
-            nonlocal container_running
-            calls.append((list(args), kwargs))
-            if args[:3] == ["podman", "inspect", "--format"]:
-                return self.completed(stdout=f"{str(container_running).lower()}\n")
-            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
-                return self.completed(returncode=1, stderr="synthetic cgroup read failure")
-            if args[:3] == ["podman", "stop", "--time"]:
-                container_running = False
-                return self.completed()
-            self.fail(f"unexpected mocked command: {args!r}")
-
         with tempfile.TemporaryDirectory() as temporary:
+            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+                Path(temporary), memory_high=self.HARD_MEMORY // 2, cpu_quota=self.HARD_CPU,
+            )
+            (leaf / "memory.current").write_text("malformed\n", encoding="ascii")
+
+            def fake_command(args, **kwargs):
+                nonlocal container_running
+                calls.append((list(args), kwargs))
+                identity = self.runtime_controller_command(args, pid=pid, running=container_running)
+                if identity is not None:
+                    return identity
+                if args[:3] == ["podman", "stop", "--time"]:
+                    container_running = False
+                    return self.completed()
+                self.fail(f"unexpected mocked command: {args!r}")
+
             with (
                 mock.patch.object(controller, "allowed_cpu_ids", return_value=frozenset({0})),
                 mock.patch.object(controller, "read_cpu_snapshot", side_effect=[{0: (100, 50)}, {0: (200, 100)}]),
@@ -2263,7 +2401,8 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                         Path(temporary) / "ready",
                         command_runner=fake_command,
                         sleeper=lambda _seconds: None,
-                        proc_root=Path(temporary),
+                        proc_root=proc_root,
+                        cgroup_root=cgroup_root,
                         max_iterations=1,
                     )
 
@@ -2318,34 +2457,34 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
     def test_effective_limit_mismatch_in_control_loop_fails_closed_on_only_its_container(self):
         controller = load_resource_controller()
         calls = []
-        cgroup_reads = 0
         container_running = True
-        initial_high = self.GIB
-        initial_cgroup = self.cgroup_output(initial_high, 1.0)
         memory_target = (4 * self.GIB * 30 // 100) // 4096 * 4096
 
-        def fake_command(args, **kwargs):
-            nonlocal cgroup_reads
-            nonlocal container_running
-            calls.append((list(args), kwargs))
-            if args[:3] == ["podman", "inspect", "--format"]:
-                return self.completed(stdout=f"{str(container_running).lower()}\n")
-            if args[:2] == ["podman", "update"]:
-                return self.completed(stderr="RAW_UPDATE_OUTPUT_SENTINEL")
-            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
-                cgroup_reads += 1
-                if cgroup_reads <= 2:
-                    return self.completed(stdout=initial_cgroup)
-                return self.completed(
-                    stdout=self.cgroup_output(memory_target + 4096, 0.3),
-                    stderr="SYNTHETIC_SECRET_SENTINEL",
-                )
-            if args[:3] == ["podman", "stop", "--time"]:
-                container_running = False
-                return self.completed()
-            self.fail(f"unexpected mocked command: {args!r}")
-
         with tempfile.TemporaryDirectory() as temporary:
+            initial_high = memory_target + 4096
+            proc_root, cgroup_root, leaf, pid = self.write_runtime_cgroup_fixture(
+                Path(temporary),
+                memory_high=initial_high,
+                cpu_quota=self.HARD_CPU,
+            )
+
+            def fake_command(args, **kwargs):
+                nonlocal container_running
+                calls.append((list(args), kwargs))
+                identity = self.runtime_controller_command(
+                    args, pid=pid, running=container_running,
+                )
+                if identity is not None:
+                    return identity
+                if args[:2] == ["podman", "update"]:
+                    # Preserve the deliberately stale high value; the write is separately suppressed below.
+                    self.update_runtime_cpu_file(leaf, float(args[3]))
+                    return self.completed(stderr="RAW_UPDATE_OUTPUT_SENTINEL")
+                if args[:3] == ["podman", "stop", "--time"]:
+                    container_running = False
+                    return self.completed()
+                self.fail(f"unexpected mocked command: {args!r}")
+
             with (
                 mock.patch.object(controller, "allowed_cpu_ids", return_value=frozenset({0, 1})),
                 mock.patch.object(controller, "read_parent_cgroup_envelope", return_value=(None, 2.0)),
@@ -2357,6 +2496,11 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                 mock.patch.object(controller, "read_mem_available_bytes", return_value=4 * self.GIB),
                 mock.patch.object(controller, "effective_resource_envelope", return_value=(4 * self.GIB, 2.0)),
                 mock.patch.object(controller, "_system_page_size_bytes", return_value=4096),
+                mock.patch.object(
+                    controller.os,
+                    "write",
+                    side_effect=lambda _descriptor, payload: len(payload),
+                ),
                 mock.patch.dict(os.environ, {"S3_SECRET_KEY": "SYNTHETIC_SECRET_SENTINEL"}),
             ):
                 with self.assertRaises(controller.ResourceBudgetError) as caught:
@@ -2369,7 +2513,8 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                         Path(temporary) / "controller.ready",
                         command_runner=fake_command,
                         sleeper=lambda _seconds: None,
-                        proc_root=Path(temporary),
+                        proc_root=proc_root,
+                        cgroup_root=cgroup_root,
                         max_iterations=1,
                     )
 
@@ -2422,7 +2567,6 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         controller = load_resource_controller()
         budget_module = load_resource_budget()
         events = []
-        cgroup = self.cgroup_output(self.HARD_MEMORY, self.HARD_CPU)
         targets = budget_module.ResourceTargets(
             memory_high_bytes=self.HARD_MEMORY // 2,
             cpu_limit_cpus=0.5,
@@ -2431,15 +2575,20 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
             memory_high_below_current=False,
         )
 
-        def fake_command(args, **kwargs):
-            events.append(("command", list(args)))
-            if args[:3] == ["podman", "inspect", "--format"]:
-                return self.completed(stdout="true\n")
-            if args[:3] == ["podman", "exec", self.CONTAINER_ID]:
-                return self.completed(stdout=cgroup)
-            self.fail(f"unexpected mocked command: {args!r}")
-
         with tempfile.TemporaryDirectory() as temporary:
+            proc_root, cgroup_root, _leaf, pid = self.write_runtime_cgroup_fixture(
+                Path(temporary),
+                memory_high=self.HARD_MEMORY,
+                cpu_quota=self.HARD_CPU,
+            )
+
+            def fake_command(args, **kwargs):
+                events.append(("command", list(args)))
+                response = self.runtime_controller_command(args, pid=pid)
+                if response is not None:
+                    return response
+                self.fail(f"unexpected mocked command: {args!r}")
+
             ready_file = Path(temporary) / "controller.ready"
             with (
                 mock.patch.object(controller, "allowed_cpu_ids", return_value=frozenset({0})),
@@ -2463,14 +2612,15 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                     ready_file,
                     command_runner=fake_command,
                     sleeper=sleeper,
-                    proc_root=Path(temporary),
+                    proc_root=proc_root,
+                    cgroup_root=cgroup_root,
                     max_iterations=1,
                 )
 
         self.assertEqual(0, result)
         cgroup_read_index = next(
             index for index, (kind, args) in enumerate(events)
-            if kind == "command" and args[:3] == ["podman", "exec", self.CONTAINER_ID]
+            if kind == "command" and args[:3] == ["systemctl", "--user", "show"]
         )
         sleep_index = next(index for index, (kind, _value) in enumerate(events) if kind == "sleep")
         self.assertLess(cgroup_read_index, sleep_index, "hard/no-swap readback must precede readiness and sleep")
