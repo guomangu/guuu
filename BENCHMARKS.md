@@ -2147,3 +2147,34 @@ audit de permissions 8; comptes distincts et le ciblé est inclus dans Phase
 521; aucune nouvelle requête n’a été faite conformément à la consigne de ne
 pas réessayer. Voir [`QA_CYCLE82.md`](QA_CYCLE82.md) pour le rapport et les
 limites.
+
+## Cycle 84 — réponses JSON bornées pour les scans Wiki
+
+Le Wiki lisait sans limite les réponses des grants, du sélecteur de dossier et
+des listes de dossier avec `Response.json()`. Les caps sur la profondeur et le
+nombre de dossiers/notes ne bornaient donc pas les octets déjà reçus.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [MDN — `Response.json()`](https://developer.mozilla.org/en-US/docs/Web/API/Response/json) | La méthode consomme et analyse le corps avant de résoudre avec la valeur JSON. | Remplacer la consommation entière par une lecture progressive bornée pour les trois routes Wiki ciblées. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [Using readable streams](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API/Using_readable_streams) | Le corps Fetch est accessible comme flux lisible et peut être lu par morceaux. | Compter les octets au fur et à mesure; lire les listings d'un scan de façon séquentielle avec un budget partagé. |
+| [MDN — `ReadableStream.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Un lecteur peut annuler le flux lorsqu'il ne souhaite plus son contenu. | Annuler le reader/body dès qu'un budget est dépassé ou que le flux ne peut pas être traité. |
+| [MDN — `Content-Length`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Length) | L'en-tête déclare une longueur, mais ne mesure pas par lui-même les octets effectivement consommés par le code. | L'utiliser comme précontrôle seulement; le comptage runtime reste obligatoire pour les en-têtes absents, invalides ou inexacts. |
+
+Le cap par réponse est **256 Kio**; le cumul de scan est **1/2/4/8 Mio**
+pour `unknown`/`constrained`/`low`/`moderate`/`capable`, avec hard caps
+respectifs **256 Kio** et **8 Mio**. L'indice mémoire est advisory et ne donne
+pas la RAM libre. Le UTF‑8, le JSON et les formes de réponses attendues sont
+validés strictement. Un body/reader absent échoue fermé. Une erreur de scan ne
+remplace pas le catalogue, les grants ou le contexte directs précédents.
+
+Priorité retenue **I=8, A=10, E=4, S=20**. Aucun paquet ni code externe n'est
+ajouté. Wiki ciblé **30/30**; Phase 4 **206/206 sur 12 fichiers**;
+`tools/run_validation.py` **6/6 PASS** (P3 135, calendrier 23, Phase 4 206,
+Preview 61, Phase 5 sûre 27, audit permissions 8; comptes distincts).
+`node --check` de l'application et des tests, ainsi que `git diff --check`,
+passent. BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : après HTTP 521 sur
+`guuu.fr`, aucune requête supplémentaire n'a été envoyée. Aucun runtime
+Peergos, grant, secret, S3, service ou média n'a été touché; les tests client
+ne prouvent aucun plafond serveur. AnythingLLM n'est pas configuré. Voir
+[`QA_CYCLE84.md`](QA_CYCLE84.md).
