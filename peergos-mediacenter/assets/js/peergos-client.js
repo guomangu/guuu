@@ -550,6 +550,7 @@
         if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
         if (!descriptor || !descriptor.enumerable) continue;
+        addPrivateJsonNode(state); // also bounds properties whose JSON value is omitted
         if (!Object.prototype.hasOwnProperty.call(descriptor, "value")) throw privateJsonUnsupported();
         const child = descriptor.value;
         if (child === undefined || typeof child === "function" || typeof child === "symbol") continue;
