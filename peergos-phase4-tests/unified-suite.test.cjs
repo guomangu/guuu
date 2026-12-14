@@ -85,12 +85,24 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   assert.equal(previewUrl.pathname, `/suite/modules/${MEDIA_CENTER}/assets/index.html`);
 
   const mediaContext = moduleMap.routeContext(`?path=${encodeURIComponent('/alice/Media/clip.mp4')}`);
-  const unrelatedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, mediaContext, 'https://suite.example.test/'));
+  const unrelatedContext = moduleMap.contextForModule(KANBAN, mediaContext);
+  assert.equal(unrelatedContext.path, null);
+  const unrelatedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, unrelatedContext, 'https://suite.example.test/'));
   assert.equal(unrelatedModuleUrl.searchParams.has('path'), false, 'a context path is sent only to its matching tools');
-  const folderModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, folder, 'https://suite.example.test/'));
+  const protectedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, mediaContext, 'https://suite.example.test/'));
+  assert.equal(protectedModuleUrl.searchParams.has('path'), false, 'moduleUrl independently filters an unrelated route object');
+  const folderContext = moduleMap.contextForModule(KANBAN, folder);
+  assert.equal(folderContext.path, null);
+  const folderModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, folderContext, 'https://suite.example.test/'));
   assert.equal(folderModuleUrl.searchParams.has('path'), false, 'non-folder actions never receive a folder context');
-  const fallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, unknown, 'https://suite.example.test/'));
+  const protectedFolderUrl = new URL(moduleMap.moduleUrl(KANBAN, folder, 'https://suite.example.test/'));
+  assert.equal(protectedFolderUrl.searchParams.has('path'), false);
+  const fallbackContext = moduleMap.contextForModule(MEDIA_CENTER, unknown);
+  assert.equal(fallbackContext.path, null);
+  const fallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, fallbackContext, 'https://suite.example.test/'));
   assert.equal(fallbackUrl.searchParams.has('path'), false, 'unknown files cannot be opened through a guessed path');
+  const protectedFallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, unknown, 'https://suite.example.test/'));
+  assert.equal(protectedFallbackUrl.searchParams.has('path'), false);
 });
 
 test('shell asks the Media Center guard before changing its active module', async () => {
@@ -128,11 +140,11 @@ test('shell guards Wiki edits and temporary PDF/Clip results before switching', 
 
   for (const moduleId of [PDF_STUDIO, CLIP_STUDIO]) {
     const canceledActions = [];
-    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => canceledActions.push('change'), async () => false), false);
+    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => canceledActions.push('change'), () => false), false);
     assert.deepEqual(canceledActions, [], `${moduleId} can cancel before transient results are discarded`);
 
     const approvedActions = [];
-    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => approvedActions.push('change'), async () => true), true);
+    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => approvedActions.push('change'), () => true), true);
     assert.deepEqual(approvedActions, ['change'], `${moduleId} changes module only once after approval`);
   }
 });
@@ -213,12 +225,21 @@ test('Media Center shell navigation waits for the current file and arms one befo
   assert.equal(prevented, false, 'the approved shell switch does not show a second browser confirmation');
   assert.equal(harness.actions.confirms, 1);
 
-  const expireApproval = [...harness.timers.values()].at(-1);
-  assert.equal(typeof expireApproval, 'function', 'the approval token expires if no immediate unload follows');
+  const expiryHarness = makeUploadGuardHarness();
+  assert.equal(await moduleMap.requestModuleChange(
+    MEDIA_CENTER,
+    expiryHarness.window,
+    () => { expiryHarness.actions.switched += 1; },
+  ), true);
+  const expireApproval = [...expiryHarness.timers.values()].at(-1);
+  assert.equal(typeof expireApproval, 'function', 'the approval token has a bounded lifetime');
   expireApproval();
-  prevented = false;
-  beforeunload({ preventDefault() { prevented = true; }, returnValue: undefined });
-  assert.equal(prevented, true, 'the one-shot bypass does not suppress later unload warnings for queued files');
+  let expiredPrevented = false;
+  expiryHarness.listeners.get('beforeunload')({
+    preventDefault() { expiredPrevented = true; },
+    returnValue: undefined,
+  });
+  assert.equal(expiredPrevented, true, 'an expired bypass restores warnings for queued files');
 });
 
 test('canceling a Media Center shell change leaves the upload and active module untouched', async () => {
@@ -289,6 +310,7 @@ function makeWikiLifecycleHarness({ confirm = true } = {}) {
   };
   const source = fs.readFileSync(path.join(repoRoot, 'peergos-wiki/assets/js/app.js'), 'utf8');
   vm.runInNewContext(source, sandbox);
+  assert.equal(typeof window.GUUUModuleLifecycleFactory, 'function', 'the real Wiki app exposes its lifecycle factory');
   const ready = listeners.get('document:DOMContentLoaded');
   assert.equal(typeof ready, 'function');
   ready(); // the synthetic grants request stays pending; no real API/network is used
@@ -302,7 +324,6 @@ function makeWikiLifecycleHarness({ confirm = true } = {}) {
 
 test('Wiki shell lifecycle protects dirty edits and consumes exactly one approved beforeunload', async () => {
   const canceledHarness = makeWikiLifecycleHarness({ confirm: false });
-  assert.equal(canceledHarness.window.GUUUModuleLifecycle.dirty, true);
   const canceledActions = [];
   const canceled = await moduleMap.requestModuleChange(
     WIKI,
@@ -334,11 +355,17 @@ test('Wiki shell lifecycle protects dirty edits and consumes exactly one approve
   assert.equal(approvedUnload.prevented, false, 'the approved shell switch suppresses the immediate unload prompt');
   assert.equal(allowedHarness.actions.confirms, 1, 'the one-shot bypass prevents a second prompt');
 
-  const expireApproval = [...allowedHarness.timers.values()].at(-1);
+  const expiredHarness = makeWikiLifecycleHarness({ confirm: true });
+  assert.equal(await moduleMap.requestModuleChange(
+    WIKI,
+    expiredHarness.window,
+    () => {},
+  ), true);
+  const expireApproval = [...expiredHarness.timers.values()].at(-1);
   assert.equal(typeof expireApproval, 'function');
   expireApproval();
   const laterUnload = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };
-  beforeunload(laterUnload);
+  expiredHarness.listeners.get('beforeunload')(laterUnload);
   assert.equal(laterUnload.prevented, true, 'the bypass expires and cannot hide later dirty state');
 });
 
