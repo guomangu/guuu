@@ -40,9 +40,11 @@ média utilisateur ou écriture Peergos réelle n’a été utilisé.
 
   Les domaines HTTPS ont renvoyé ces signatures synthétiques, mais les
   réponses ne sont pas corrélées aux PIDs des listeners locaux. Vérifications
-  GET-only de l’API Preview : `__health` HTTP 200 (`ok\n`) et `/grants/` HTTP
-  200 avec le grant synthétique `preview-readonly`, `write=false`. Aucune
-  interaction d’écriture n’a été effectuée; aucun POST/PUT n’a été envoyé.
+  GET-only de l’API du domaine : `__health` a répondu HTTP 200 (`ok\n`) et
+  `/grants/` HTTP 200 avec le grant synthétique `preview-readonly`,
+  `write=false`. Ces observations ne sont pas attribuées aux listeners locaux.
+  Aucune interaction d’écriture n’a été effectuée; aucun POST/PUT n’a été
+  envoyé.
 
 ## Limites de la preview
 
