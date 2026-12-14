@@ -761,20 +761,21 @@
     if (name === "watch-progress.json" && (!items || typeof items !== "object" || Array.isArray(items))) {
       throw new TypeError("Playback progress must contain an items object");
     }
+    const limit = getDataBudget(name);
+    measurePrivateJsonWithinBudget(value, name, limit, endpoint);
     if (name === "catalog.json" && items.length > 10000) {
       throw new PeergosApiError("The saved media catalogue contains more entries than the scanner supports.", 0, endpoint, "INVALID_PRIVATE_DATA");
     }
     if (name === "watch-progress.json") {
       let progressCount = 0;
       for (const key in items) {
-        if (Object.prototype.hasOwnProperty.call(items, key)) progressCount += 1;
+        if (!Object.prototype.hasOwnProperty.call(items, key)) break;
+        progressCount += 1;
         if (progressCount > 10000) {
           throw new PeergosApiError("The saved playback history contains more entries than the Media Center supports.", 0, endpoint, "INVALID_PRIVATE_DATA");
         }
       }
     }
-    const limit = getDataBudget(name);
-    measurePrivateJsonWithinBudget(value, name, limit, endpoint);
     let serialized;
     try {
       // The bounded preflight counted the exact UTF-8 representation without creating the JSON string.
