@@ -91,7 +91,7 @@
       renderCatalog(route.modules);
     } else {
       title.textContent = `Aucun outil associé à « ${pathLabel} »`;
-      description.textContent = 'Choisissez un module pour continuer. Le fichier ne sera pas modifié sans votre action dans Peergos.';
+      description.textContent = 'Peergos a ouvert ce fichier par type générique. Choisissez un outil, puis utilisez son sélecteur Peergos pour ouvrir le fichier; son chemin ne sera pas transmis automatiquement.';
       renderCatalog([]);
     }
   }
