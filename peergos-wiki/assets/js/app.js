@@ -18,6 +18,22 @@
     moderate: 4 * MIB,
     capable: HARD_MAX_NOTE_BYTES,
   });
+  const HARD_MAX_DIRECTORY_RESPONSE_BYTES = 256 * 1024;
+  const HARD_MAX_DIRECTORY_SCAN_BYTES = 8 * MIB;
+  const DIRECTORY_RESPONSE_BYTE_BUDGETS = Object.freeze({
+    unknown: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
+    constrained: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
+    low: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
+    moderate: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
+    capable: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
+  });
+  const DIRECTORY_SCAN_BYTE_BUDGETS = Object.freeze({
+    unknown: 1 * MIB,
+    constrained: 1 * MIB,
+    low: 2 * MIB,
+    moderate: 4 * MIB,
+    capable: HARD_MAX_DIRECTORY_SCAN_BYTES,
+  });
 
   function selectNoteResourceBudget(deviceMemory) {
     let profile = 'unknown';
@@ -30,16 +46,39 @@
     return Object.freeze({ profile, maxBytes: Math.min(NOTE_BYTE_BUDGETS[profile], HARD_MAX_NOTE_BYTES) });
   }
 
+  function selectWikiDirectoryResourceBudget(deviceMemory) {
+    let profile = 'unknown';
+    if (typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory > 0) {
+      if (deviceMemory <= 2) profile = 'constrained';
+      else if (deviceMemory <= 4) profile = 'low';
+      else if (deviceMemory <= 8) profile = 'moderate';
+      else profile = 'capable';
+    }
+    return Object.freeze({
+      profile,
+      maxResponseBytes: Math.min(DIRECTORY_RESPONSE_BYTE_BUDGETS[profile], HARD_MAX_DIRECTORY_RESPONSE_BYTES),
+      maxScanBytes: Math.min(DIRECTORY_SCAN_BYTE_BUDGETS[profile], HARD_MAX_DIRECTORY_SCAN_BYTES),
+    });
+  }
+
   let reportedDeviceMemory = null;
   try {
     reportedDeviceMemory = typeof navigator === 'object' ? navigator.deviceMemory : null;
   } catch { /* Missing/blocked hardware hints use the conservative profile. */ }
   const NOTE_RESOURCE_BUDGET = selectNoteResourceBudget(reportedDeviceMemory);
+  const DIRECTORY_RESOURCE_BUDGET = selectWikiDirectoryResourceBudget(reportedDeviceMemory);
   // Test seam exposes only immutable limits/profile selection, never file or grant data.
   window.WikiNoteResourceBudget = Object.freeze({
     ...NOTE_RESOURCE_BUDGET,
     hardMaxBytes: HARD_MAX_NOTE_BYTES,
     select: selectNoteResourceBudget,
+  });
+  // Public test seam contains only limits and profile selection, never grants or files.
+  window.WikiDirectoryResourceBudget = Object.freeze({
+    ...DIRECTORY_RESOURCE_BUDGET,
+    hardMaxResponseBytes: HARD_MAX_DIRECTORY_RESPONSE_BYTES,
+    hardMaxScanBytes: HARD_MAX_DIRECTORY_SCAN_BYTES,
+    select: selectWikiDirectoryResourceBudget,
   });
 
   function setStatus(message, kind = 'info') {
@@ -76,26 +115,137 @@
     return result;
   }
 
+  function directoryLimitError(scope, maxBytes) {
+    const label = maxBytes >= MIB ? `${maxBytes / MIB} Mio` : `${Math.round(maxBytes / 1024)} Kio`;
+    return new Error(scope === 'scan'
+      ? `L’indexation du dossier dépasse le budget de ${label} pour le profil ${DIRECTORY_RESOURCE_BUDGET.profile}. Le catalogue actuel est conservé.`
+      : `La réponse du dossier dépasse la limite de ${label} pour le profil ${DIRECTORY_RESOURCE_BUDGET.profile}. Le catalogue actuel est conservé.`);
+  }
+
+  function newDirectoryScanBudget() {
+    return { maxBytes: DIRECTORY_RESOURCE_BUDGET.maxScanBytes, usedBytes: 0 };
+  }
+
+  async function cancelDirectoryReader(reader, body, reason) {
+    if (reader && typeof reader.cancel === 'function') {
+      try { await reader.cancel(reason); return; } catch { /* Preserve the primary read or size error. */ }
+    }
+    await cancelResponseBody(body, reason);
+  }
+
+  async function readJsonResponseLimited(result, scanBudget = null) {
+    const body = result.body;
+    const maxResponseBytes = Math.min(DIRECTORY_RESOURCE_BUDGET.maxResponseBytes, HARD_MAX_DIRECTORY_RESPONSE_BYTES);
+    const remainingScanBytes = scanBudget
+      ? Math.min(scanBudget.maxBytes - scanBudget.usedBytes, HARD_MAX_DIRECTORY_SCAN_BYTES - scanBudget.usedBytes)
+      : HARD_MAX_DIRECTORY_SCAN_BYTES;
+    const rawLength = result.headers && typeof result.headers.get === 'function'
+      ? result.headers.get('Content-Length')
+      : null;
+    if (typeof rawLength === 'string' && /^\d+$/.test(rawLength)) {
+      const declaredLength = Number(rawLength);
+      if (Number.isSafeInteger(declaredLength)) {
+        const exceedsResponseCap = declaredLength > maxResponseBytes;
+        const exceedsScanCap = scanBudget && declaredLength > remainingScanBytes;
+        if (exceedsResponseCap || exceedsScanCap) {
+          const error = directoryLimitError(exceedsScanCap ? 'scan' : 'response', exceedsScanCap ? remainingScanBytes : maxResponseBytes);
+          await cancelResponseBody(body, error);
+          throw error;
+        }
+      }
+    }
+
+    if (!body || typeof body.getReader !== 'function') {
+      await cancelResponseBody(body);
+      throw new Error('Lecture progressive indisponible. Le catalogue actuel est conservé.');
+    }
+
+    let reader;
+    try { reader = body.getReader(); }
+    catch {
+      await cancelResponseBody(body);
+      throw new Error('Lecture progressive indisponible. Le catalogue actuel est conservé.');
+    }
+    if (!reader || typeof reader.read !== 'function') {
+      await cancelDirectoryReader(reader, body);
+      throw new Error('Lecture progressive indisponible. Le catalogue actuel est conservé.');
+    }
+
+    const chunks = [];
+    let responseBytes = 0;
+    let cancelled = false;
+    try {
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      while (true) {
+        const item = await reader.read();
+        if (!item || typeof item.done !== 'boolean') throw new Error('Flux JSON Peergos invalide. Le catalogue actuel est conservé.');
+        if (item.done) break;
+        const value = item.value;
+        if (!value || !ArrayBuffer.isView(value) || !Number.isSafeInteger(value.byteLength) || value.byteLength < 0) {
+          throw new Error('Flux JSON Peergos invalide. Le catalogue actuel est conservé.');
+        }
+        const exceedsResponseCap = value.byteLength > maxResponseBytes - responseBytes;
+        const exceedsScanCap = scanBudget && value.byteLength > remainingScanBytes - responseBytes;
+        if (exceedsResponseCap || exceedsScanCap) {
+          const scope = exceedsScanCap ? 'scan' : 'response';
+          const limit = exceedsScanCap ? remainingScanBytes : maxResponseBytes;
+          const error = directoryLimitError(scope, limit);
+          cancelled = true;
+          await cancelDirectoryReader(reader, body, error);
+          throw error;
+        }
+        responseBytes += value.byteLength;
+        if (scanBudget) scanBudget.usedBytes += value.byteLength;
+        const decoded = decoder.decode(value, { stream: true });
+        if (decoded) chunks.push(decoded);
+      }
+      const finalChunk = decoder.decode();
+      if (finalChunk) chunks.push(finalChunk);
+    } catch (error) {
+      if (!cancelled) {
+        cancelled = true;
+        await cancelDirectoryReader(reader, body, error);
+      }
+      if (error instanceof TypeError && /encoded data|encoding/i.test(error.message)) {
+        throw new Error('La réponse JSON de Peergos n’est pas un texte UTF-8 valide. Le catalogue actuel est conservé.');
+      }
+      throw error;
+    } finally {
+      try { reader.releaseLock(); } catch { /* Older/test stream readers may omit this method. */ }
+    }
+
+    try { return JSON.parse(chunks.join('')); }
+    catch { throw new Error('La réponse JSON de Peergos est invalide. Le catalogue actuel est conservé.'); }
+  }
+
   async function grants() {
     const result = await response(`${API}/grants/`, { headers: { Accept: 'application/json' } });
-    const body = await result.json();
-    if (!Array.isArray(body)) throw new Error('Réponse de grants Peergos invalide.');
-    return body.filter((grant) => grant && typeof grant.grantId === 'string' && grant.grantId && typeof grant.stale === 'boolean' && !grant.stale);
+    const body = await readJsonResponseLimited(result);
+    if (!Array.isArray(body) || body.some((grant) => !grant || typeof grant.grantId !== 'string' || !grant.grantId || typeof grant.stale !== 'boolean')) {
+      throw new Error('Réponse de grants Peergos invalide. Le catalogue actuel est conservé.');
+    }
+    return body.filter((grant) => !grant.stale);
   }
 
   async function askForGrant(write = false) {
     const query = write ? '?persist=true&write=true' : '?persist=true';
     const result = await response(`${API}/folders${query}`, { headers: { Accept: 'application/json' } });
-    const body = await result.json();
-    if (!Array.isArray(body)) throw new Error('Réponse du sélecteur Peergos invalide.');
+    const body = await readJsonResponseLimited(result);
+    if (!Array.isArray(body) || body.some((grant) => !grant || typeof grant.grantId !== 'string' || !grant.grantId || typeof grant.stale !== 'boolean')) {
+      throw new Error('Réponse du sélecteur Peergos invalide. Le catalogue actuel est conservé.');
+    }
     const grant = body.find((entry) => entry && typeof entry.grantId === 'string' && entry.grantId && typeof entry.stale === 'boolean' && !entry.stale);
     return grant || null;
   }
 
-  async function folderListing(url) {
+  async function folderListing(url, scanBudget) {
     const result = await response(url, { headers: { Accept: 'application/json' } });
-    const body = await result.json();
-    if (!body || !Array.isArray(body.files) || !Array.isArray(body.subFolders)) throw new Error('Réponse de dossier Peergos invalide.');
+    const body = await readJsonResponseLimited(result, scanBudget);
+    if (!body || !Array.isArray(body.files) || !Array.isArray(body.subFolders)
+      || body.files.some((name) => typeof name !== 'string')
+      || body.subFolders.some((name) => typeof name !== 'string')) {
+      throw new Error('Réponse de dossier Peergos invalide. Le catalogue actuel est conservé.');
+    }
     return body;
   }
 
@@ -204,22 +354,26 @@
   function markdownPath(path) { return /\.(?:md|markdown)$/i.test(path); }
   function cleanFileName(name) { return String(name).replace(/[/\\\u0000-\u001f\u007f]/g, '').replace(/^\.+/, '').trim().slice(0, 100); }
 
-  async function scanGrant(grant) {
+  async function scanGrant(grant, scanBudget = newDirectoryScanBudget()) {
     const files = [];
     const visited = new Set();
     let directories = 0;
     async function walk(path, depth) {
-      if (depth > 12 || directories >= 800 || visited.has(path) || files.length >= 4000) return;
+      if (visited.has(path)) return;
+      if (depth > 12) throw new Error('L’indexation a atteint la profondeur maximale du dossier. Le catalogue actuel est conservé.');
+      if (directories >= 800) throw new Error('L’indexation a atteint le nombre maximal de dossiers. Le catalogue actuel est conservé.');
+      if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
       directories += 1; visited.add(path);
-      const listing = await folderListing(grantUrl(grant.grantId, path));
+      const listing = await folderListing(grantUrl(grant.grantId, path), scanBudget);
       for (const name of listing.files) {
         if (typeof name !== 'string' || !markdownPath(name)) continue;
+        if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
         const relativePath = path ? `${path}/${name}` : name;
         relativeSegments(relativePath);
         files.push({ mode: 'grant', grantId: grant.grantId, relativePath, title: name });
       }
       for (const folder of listing.subFolders) {
-        if (files.length >= 4000) break;
+        if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
         const child = path ? `${path}/${folder}` : folder;
         relativeSegments(child);
         await walk(child, depth + 1);
@@ -229,22 +383,26 @@
     return files;
   }
 
-  async function scanDirectFolder(path) {
+  async function scanDirectFolder(path, scanBudget = newDirectoryScanBudget()) {
     const files = [];
     const visited = new Set();
     let directories = 0;
     async function walk(folder, depth) {
-      if (depth > 12 || directories >= 800 || visited.has(folder) || files.length >= 4000) return;
+      if (visited.has(folder)) return;
+      if (depth > 12) throw new Error('L’indexation a atteint la profondeur maximale du dossier. Le catalogue actuel est conservé.');
+      if (directories >= 800) throw new Error('L’indexation a atteint le nombre maximal de dossiers. Le catalogue actuel est conservé.');
+      if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
       directories += 1; visited.add(folder);
-      const listing = await folderListing(directUrl(folder));
+      const listing = await folderListing(directUrl(folder), scanBudget);
       for (const name of listing.files) {
         if (typeof name !== 'string' || !markdownPath(name)) continue;
+        if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
         const fullPath = `${folder.replace(/\/$/, '')}/${name}`;
         absoluteSegments(fullPath);
         files.push({ mode: 'direct-readonly', directPath: fullPath, title: fullPath.split('/').pop() });
       }
       for (const child of listing.subFolders) {
-        if (files.length >= 4000) break;
+        if (files.length >= 4000) throw new Error('L’indexation a atteint le nombre maximal de notes. Le catalogue actuel est conservé.');
         await walk(`${folder.replace(/\/$/, '')}/${child}`, depth + 1);
       }
     }
@@ -574,19 +732,22 @@
       setStatus(write ? 'Le sélecteur va demander un consentement d’écriture explicite.' : 'Choisissez un dossier à lire.');
       const grant = await askForGrant(write);
       if (!grant) { setStatus('Sélection annulée. Aucun accès n’a été ajouté.'); return; }
+      const files = await scanGrant(grant, newDirectoryScanBudget());
       state.grants = [...state.grants.filter((entry) => entry.grantId !== grant.grantId), grant];
-      if (write && grant.write !== true) { setStatus('Le grant est en lecture seule. Le consentement d’écriture n’a pas été accordé.', 'error'); }
-      const files = await scanGrant(grant);
       state.files = files; state.filePage = 1; renderFileList();
-      setStatus(`${files.length} note(s) Markdown trouvée(s). ${grant.write === true ? 'Écriture autorisée par le grant.' : 'Lecture seule.'}`);
+      if (write && grant.write !== true) { setStatus('Le grant est en lecture seule. Le consentement d’écriture n’a pas été accordé.', 'error'); }
+      else setStatus(`${files.length} note(s) Markdown trouvée(s). ${grant.write === true ? 'Écriture autorisée par le grant.' : 'Lecture seule.'}`);
     } catch (error) { setStatus(error.message || 'Le sélecteur Peergos a échoué.', 'error'); }
   }
 
   async function refresh() {
     try {
-      state.grants = (await grants()).filter((grant) => grant.stale !== true);
-      const results = await Promise.all(state.grants.map((grant) => scanGrant(grant).catch((error) => { console.warn('Grant ignoré', error); return []; })));
-      state.files = results.flat(); state.filePage = 1; renderFileList();
+      const nextGrants = (await grants()).filter((grant) => grant.stale !== true);
+      const scanBudget = newDirectoryScanBudget();
+      const nextFiles = [];
+      for (const grant of nextGrants) nextFiles.push(...await scanGrant(grant, scanBudget));
+      state.grants = nextGrants;
+      state.files = nextFiles; state.filePage = 1; renderFileList();
       setStatus(`${state.files.length} note(s) indexée(s) dans les grants actifs.`);
     } catch (error) { setStatus(error.message || 'Impossible de charger les grants.', 'error'); }
   }
@@ -594,8 +755,9 @@
   async function loadDirectContext(path) {
     absoluteSegments(path);
     if (markdownPath(path)) { await openFile({ mode: 'direct-file', directPath: path, title: path.split('/').pop() }); return; }
+    const files = await scanDirectFolder(path, newDirectoryScanBudget());
     state.directFolder = path;
-    state.files = await scanDirectFolder(path); state.filePage = 1; renderFileList();
+    state.files = files; state.filePage = 1; renderFileList();
     setStatus('Dossier ouvert en lecture. Pour modifier un fichier, ouvrez-le depuis Peergos ou autorisez un grant d’écriture.');
   }
 
