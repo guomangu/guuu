@@ -386,12 +386,14 @@ function loadBrowserScript(relativePath, fetchImpl) {
 }
 
 function jsonResponse(payload, status = 200) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => payload,
-    text: async () => JSON.stringify(payload),
-  };
+  const json = JSON.stringify(payload);
+  const bytes = new TextEncoder().encode(json);
+  const response = streamedJsonResponse(bytes, { contentLength: bytes.byteLength });
+  response.ok = status >= 200 && status < 300;
+  response.status = status;
+  response.json = async () => payload;
+  response.text = async () => json;
+  return response;
 }
 
 function streamedJsonResponse(bytes, {
@@ -1352,14 +1354,14 @@ test('Media Center grants and folder listings stay within adaptive streamed JSON
       contentLength: null,
       chunkBytes: 256 * 1024,
     });
-    const { queue } = makeSyntheticUploadQueue({
-      options: {
-        client: queueClient,
-        fetchImpl: async (_url, request) => {
-          uploads.push(request);
-          return { ok: true, status: 201 };
-        },
+    const queue = loadMediaUploadQueue({}, { deviceMemory: 8, hardwareConcurrency: 8 }).createQueue({
+      client: queueClient,
+      locks: { request: (_name, _lockOptions, callback) => Promise.resolve().then(() => callback({ name: 'synthetic-lock' })) },
+      fetchImpl: async (_url, request) => {
+        uploads.push(request);
+        return { ok: true, status: 201 };
       },
+      sleep: async () => {},
     });
     queue.enqueue([syntheticVideoFile(1)]);
     await queue.start(syntheticWritableGrant);
@@ -1436,7 +1438,7 @@ test('Media Center grants and folder listings stay within adaptive streamed JSON
           assert.equal((await clientWindow.PeergosClient.listGrants()).length, count);
         } else {
           await assert.rejects(clientWindow.PeergosClient.listGrants(), (error) =>
-            ['API_RESPONSE_INVALID', 'API_RESPONSE_TOO_LARGE'].includes(error.code));
+            ['INVALID_API_RESPONSE', 'API_RESPONSE_TOO_LARGE', 'API_RESPONSE_TOO_MANY_ENTRIES'].includes(error.code));
         }
       });
     }
@@ -1534,7 +1536,7 @@ test('Media Center grants and folder listings stay within adaptive streamed JSON
     assert.equal(harness.getElement('#library-grid').textContent, previousLibrary);
     assert.equal(writes.length, 0, 'an oversized root listing never persists a partial scan');
     assert.ok(cancels > 0);
-    assert.match(harness.getElement('#status-banner').textContent, /partiel|volumineux|découp/i);
+    assert.match(harness.getElement('#status-banner').textContent, /partiel|limite.*sûre|répartiss|dossier plus petit/i);
   });
 
   await t.test('failed grant refresh leaves the previous active grant array intact', async () => {
