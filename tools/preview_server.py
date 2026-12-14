@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Allowlisted static preview server for the eight local Peergos apps.
+"""Allowlisted static preview server for local Peergos apps and the GUUU suite.
 
 This process serves only app ``assets`` directories. It has no Peergos API
 routes, no directory listings, and no outbound network behavior. The API mock
@@ -82,6 +82,34 @@ def _asset_roots(project_root: Path) -> dict[str, Path]:
     return result
 
 
+def _suite_app_root(value: str | os.PathLike[str] | None) -> Path | None:
+    """Resolve an optional built suite app directory for the isolated /suite route."""
+    if value is None:
+        return None
+    candidate = Path(value).expanduser()
+    if candidate.is_symlink():
+        raise ValueError("suite app directory cannot be a symbolic link")
+    try:
+        root = candidate.resolve(strict=True)
+    except OSError as error:
+        raise ValueError("suite app directory must exist") from error
+    if not root.is_dir():
+        raise ValueError("suite app directory must be a directory")
+    assets = root / "assets"
+    manifest = root / "peergos-app.json"
+    entry = assets / "index.html"
+    for path in (assets, manifest, entry):
+        if path.is_symlink():
+            raise ValueError("suite app entry files cannot be symbolic links")
+        try:
+            path.resolve(strict=True).relative_to(root)
+        except (OSError, ValueError) as error:
+            raise ValueError("suite app entry files must stay inside the app directory") from error
+    if not assets.is_dir() or not manifest.is_file() or not entry.is_file():
+        raise ValueError("suite app directory must contain peergos-app.json and assets/index.html")
+    return assets.resolve(strict=True)
+
+
 def _resolve_asset(asset_root: Path, relative_parts: list[str]) -> Path | None:
     if any(not part or part in {".", ".."} or part.startswith(".") for part in relative_parts):
         return None
@@ -106,6 +134,10 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
     @property
     def app_roots(self) -> dict[str, Path]:
         return self.server.app_roots  # type: ignore[attr-defined]
+
+    @property
+    def suite_root(self) -> Path | None:
+        return self.server.suite_root  # type: ignore[attr-defined]
 
     @property
     def api_base(self) -> str | None:
@@ -178,6 +210,18 @@ class PreviewStaticHandler(BaseHTTPRequestHandler):
             return None, 400
         if path.startswith("/peergos-api"):
             return None, 404
+
+        if self.suite_root is not None and path == "/suite":
+            return None, 308
+        if self.suite_root is not None and path == "/suite/":
+            target = _resolve_asset(self.suite_root, ["index.html"])
+            return target, 200 if target else 404
+        if self.suite_root is not None and path.startswith("/suite/"):
+            remaining = path[len("/suite/"):].split("/")
+            if not remaining or any(not part for part in remaining):
+                return None, 404
+            target = _resolve_asset(self.suite_root, remaining)
+            return target, 200 if target else 404
 
         if path == "/":
             target = _resolve_asset(self.app_roots["mediacenter"], ["index.html"])
@@ -322,6 +366,7 @@ class PreviewStaticServer(ThreadingHTTPServer):
         apps: dict[str, Path],
         api_base: str | None,
         upload_test_enabled: bool,
+        suite_root: Path | None,
     ) -> None:
         super().__init__(address, PreviewStaticHandler)
         self.project_root = root
@@ -329,6 +374,7 @@ class PreviewStaticServer(ThreadingHTTPServer):
         self.api_base = api_base
         self.api_origin = parse_api_base(api_base)[0] if api_base is not None else None
         self.upload_test_enabled = upload_test_enabled
+        self.suite_root = suite_root
 
 
 def make_preview_server(
@@ -337,8 +383,9 @@ def make_preview_server(
     port: int = DEFAULT_STATIC_PORT,
     api_base: str | None = None,
     upload_test_enabled: bool = False,
+    suite_root: str | os.PathLike[str] | None = None,
 ) -> PreviewStaticServer:
-    """Build the static-only server for the project root and allowlisted apps."""
+    """Build the static-only server for allowlisted apps and optional /suite assets."""
     if not isinstance(host, str) or not host.strip():
         raise ValueError("host must be a non-empty interface address")
     if not isinstance(port, int) or not 0 <= port <= 65535:
@@ -348,7 +395,8 @@ def make_preview_server(
     root = _project_root(project_root)
     apps = _asset_roots(root)
     validated_api_base = validate_api_base(api_base)
-    return PreviewStaticServer((host, port), root, apps, validated_api_base, upload_test_enabled)
+    validated_suite_root = _suite_app_root(suite_root)
+    return PreviewStaticServer((host, port), root, apps, validated_api_base, upload_test_enabled, validated_suite_root)
 
 
 def config_from_env(
@@ -363,6 +411,7 @@ def config_from_env(
     parser.add_argument("--project-root")
     parser.add_argument("--api-base")
     parser.add_argument("--enable-upload-test", action="store_true")
+    parser.add_argument("--suite-root", help="optional built suite app directory served only at /suite/")
     arguments = list(sys.argv[1:] if argv is None else argv)
     if "-h" in arguments or "--help" in arguments:
         return parser.parse_args(arguments)
@@ -385,8 +434,11 @@ def main(argv: list[str] | None = None) -> int:
         args.port,
         args.api_base,
         args.upload_test_enabled or args.enable_upload_test,
+        args.suite_root,
     )
     print(f"Static preview listening on http://{args.host}:{server.server_port}/ (no API routes)", flush=True)
+    if server.suite_root is not None:
+        print("Unified suite preview available at /suite/.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
