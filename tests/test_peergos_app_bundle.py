@@ -229,7 +229,7 @@ class PeergosAppBundleTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("--output-dir NEW_DIRECTORY", result.stdout)
-        self.assertIn("must not exist", result.stdout)
+        self.assertIn("must be new", result.stdout)
 
     def assert_invalid_wiki_fixture(self, mutate, label: str):
         fixture_root = self.temp_root / f"invalid-{label}"
