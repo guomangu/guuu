@@ -4,7 +4,9 @@
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const $ = (selector) => document.querySelector(selector);
-  const state = { grants: [], files: [], current: null, dirty: false, directFolder: null, filePage: 1 };
+  const state = { grants: [], files: [], current: null, dirty: false, directFolder: null, filePage: 1, scanBusy: false };
+  const SCAN_CONTROL_SELECTORS = Object.freeze(['#choose-folder', '#write-folder', '#refresh']);
+  let scanControlDisabledStates = [];
   const FILES_PER_PAGE = 50;
   const MAX_PREVIEW_CHARACTERS = 100000;
   const MAX_PREVIEW_LINES = 2000;
@@ -89,6 +91,31 @@
 
   function setStatus(message, kind = 'info') {
     const node = $('#status'); node.textContent = message; node.dataset.kind = kind;
+  }
+
+  function beginWikiScan() {
+    if (state.scanBusy) return false;
+    state.scanBusy = true;
+    scanControlDisabledStates = SCAN_CONTROL_SELECTORS.map((selector) => {
+      const control = $(selector);
+      if (!control) return null;
+      const wasDisabled = control.disabled === true;
+      control.disabled = true;
+      return { control, wasDisabled };
+    }).filter(Boolean);
+    const list = $('#file-list');
+    if (list) list.setAttribute('aria-busy', 'true');
+    setStatus('Scan Wiki en cours. Les actions de scan sont temporairement désactivées.');
+    return true;
+  }
+
+  function endWikiScan() {
+    if (!state.scanBusy) return;
+    state.scanBusy = false;
+    for (const { control, wasDisabled } of scanControlDisabledStates) control.disabled = wasDisabled;
+    scanControlDisabledStates = [];
+    const list = $('#file-list');
+    if (list) list.setAttribute('aria-busy', 'false');
   }
 
   function relativeSegments(path) {
@@ -755,6 +782,7 @@
   }
 
   async function chooseFolder(write = false) {
+    if (!beginWikiScan()) return;
     try {
       setStatus(write ? 'Le sélecteur va demander un consentement d’écriture explicite.' : 'Choisissez un dossier à lire.');
       const grant = await askForGrant(write);
@@ -765,9 +793,11 @@
       if (write && grant.write !== true) { setStatus('Le grant est en lecture seule. Le consentement d’écriture n’a pas été accordé.', 'error'); }
       else setStatus(`${files.length} note(s) Markdown trouvée(s). ${grant.write === true ? 'Écriture autorisée par le grant.' : 'Lecture seule.'}`);
     } catch (error) { setStatus(error.message || 'Le sélecteur Peergos a échoué.', 'error'); }
+    finally { endWikiScan(); }
   }
 
   async function refresh() {
+    if (!beginWikiScan()) return;
     try {
       const nextGrants = (await grants()).filter((grant) => grant.stale !== true);
       const scanBudget = newDirectoryScanBudget();
@@ -777,15 +807,19 @@
       state.files = nextFiles; state.filePage = 1; renderFileList();
       setStatus(`${state.files.length} note(s) indexée(s) dans les grants actifs.`);
     } catch (error) { setStatus(error.message || 'Impossible de charger les grants.', 'error'); }
+    finally { endWikiScan(); }
   }
 
   async function loadDirectContext(path) {
     absoluteSegments(path);
     if (markdownPath(path)) { await openFile({ mode: 'direct-file', directPath: path, title: path.split('/').pop() }); return; }
-    const files = await scanDirectFolder(path, newDirectoryScanBudget());
-    state.directFolder = path;
-    state.files = files; state.filePage = 1; renderFileList();
-    setStatus('Dossier ouvert en lecture. Pour modifier un fichier, ouvrez-le depuis Peergos ou autorisez un grant d’écriture.');
+    if (!beginWikiScan()) return;
+    try {
+      const files = await scanDirectFolder(path, newDirectoryScanBudget());
+      state.directFolder = path;
+      state.files = files; state.filePage = 1; renderFileList();
+      setStatus('Dossier ouvert en lecture. Pour modifier un fichier, ouvrez-le depuis Peergos ou autorisez un grant d’écriture.');
+    } finally { endWikiScan(); }
   }
 
   function bind() {
