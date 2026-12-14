@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import socket
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +26,11 @@ GIB = 1024**3
 
 class PeergosResourcePreflightTests(HermeticRunnerTestCase):
     """Use only temporary env/proc/cgroup fixtures; never probe the host."""
+
+    SYNTHETIC_CONTAINER_ID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    SYNTHETIC_MEMORY_HARD_LIMIT = 2 * GIB
+    HISTORIC_MEMORY_HIGH = 551_550_976
+    REQUESTED_MEMORY_HIGH = 590_348_288
 
     def setUp(self):
         super().setUp()
@@ -308,6 +315,298 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         self.assertEqual(config_before, self.config_path.read_bytes())
         self.assertEqual(config_stat_before.st_ino, self.config_path.stat().st_ino)
         self.assertEqual(config_stat_before.st_mtime_ns, self.config_path.stat().st_mtime_ns)
+
+    def _runtime_cgroup_fixture(
+        self,
+        *,
+        memory_high=None,
+        memory_hard_limit=None,
+        cpu_limit=0.5,
+        process_cgroup_path=None,
+    ):
+        pid = 4242
+        scope_path = f"/user.slice/libpod-{self.SYNTHETIC_CONTAINER_ID}.scope"
+        relative_cgroup = process_cgroup_path or f"{scope_path}/peergos"
+        proc_cgroup = self.proc_root / str(pid) / "cgroup"
+        proc_cgroup.parent.mkdir(parents=True, exist_ok=True)
+        proc_cgroup.write_text(f"0::{relative_cgroup}\n", encoding="ascii")
+
+        cgroup_dir = self.cgroup_root / relative_cgroup.lstrip("/")
+        cgroup_dir.mkdir(parents=True, exist_ok=True)
+        (self.cgroup_root / "user.slice" / f"libpod-{self.SYNTHETIC_CONTAINER_ID}.scope").mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+        hard_limit = (
+            self.SYNTHETIC_MEMORY_HARD_LIMIT
+            if memory_hard_limit is None else memory_hard_limit
+        )
+        (cgroup_dir / "memory.max").write_text(
+            f"{hard_limit}\n", encoding="ascii",
+        )
+        (cgroup_dir / "memory.current").write_text(f"{512 * MIB}\n", encoding="ascii")
+        high_path = cgroup_dir / "memory.high"
+        initial_high = self.HISTORIC_MEMORY_HIGH if memory_high is None else memory_high
+        high_path.write_text(f"{initial_high}\n", encoding="ascii")
+        (cgroup_dir / "memory.swap.max").write_text("0\n", encoding="ascii")
+        (cgroup_dir / "cpu.max").write_text(
+            f"{int(cpu_limit * 100000)} 100000\n", encoding="ascii",
+        )
+        return pid, cgroup_dir, high_path
+
+    def _apply_synthetic_memory_high(
+        self,
+        *,
+        memory_high=None,
+        memory_hard_limit=None,
+        fail_memory_high_open=False,
+        ignore_memory_high_write=False,
+        container_running=True,
+        initial_cpu_limit=0.5,
+        podman_cpu_update_resets_memory_high=False,
+        process_cgroup_path=None,
+    ):
+        controller = load_resource_controller()
+        budget = load_resource_budget()
+        pid, cgroup_dir, high_path = self._runtime_cgroup_fixture(
+            memory_high=memory_high,
+            memory_hard_limit=memory_hard_limit,
+            cpu_limit=initial_cpu_limit,
+            process_cgroup_path=process_cgroup_path,
+        )
+        hard_limit = (
+            self.SYNTHETIC_MEMORY_HARD_LIMIT
+            if memory_hard_limit is None else memory_hard_limit
+        )
+        targets = budget.ResourceTargets(
+            memory_high_bytes=self.REQUESTED_MEMORY_HIGH,
+            cpu_limit_cpus=0.5,
+            cpu_floor_applied=False,
+            memory_high_below_startup_minimum=False,
+            memory_high_below_current=False,
+        )
+        calls = []
+
+        def fake_command(args, **kwargs):
+            command = list(args)
+            calls.append((command, kwargs))
+            if command[:3] == ["podman", "inspect", "--format"]:
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout=f"{self.SYNTHETIC_CONTAINER_ID}|{str(container_running).lower()}|{pid}\n",
+                    stderr="",
+                )
+            if command[:3] == ["systemctl", "--user", "show"]:
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout=f"/user.slice/libpod-{self.SYNTHETIC_CONTAINER_ID}.scope\n",
+                    stderr="",
+                )
+            if command[:2] == ["podman", "update"]:
+                if podman_cpu_update_resets_memory_high:
+                    high_path.write_text(
+                        f"{self.HISTORIC_MEMORY_HIGH}\n", encoding="ascii",
+                    )
+                    (cgroup_dir / "cpu.max").write_text("50000 100000\n", encoding="ascii")
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout="",
+                    stderr="",
+                )
+            self.fail(f"unexpected mocked resource command: {command!r}")
+
+        def apply_targets():
+            return controller.apply_runtime_targets(
+                self.SYNTHETIC_CONTAINER_ID,
+                targets,
+                hard_limit,
+                1.0,
+                command_runner=fake_command,
+                page_size_bytes=4096,
+                proc_root=self.proc_root,
+                cgroup_root=self.cgroup_root,
+            )
+
+        try:
+            if fail_memory_high_open:
+                with mock.patch.object(
+                    controller.os,
+                    "open",
+                    side_effect=PermissionError("synthetic cgroup write refusal"),
+                ):
+                    sample = apply_targets()
+            elif ignore_memory_high_write:
+                with mock.patch.object(
+                    controller.os,
+                    "write",
+                    side_effect=lambda _descriptor, payload: len(payload),
+                ):
+                    sample = apply_targets()
+            else:
+                sample = apply_targets()
+        except controller.ResourceBudgetError as error:
+            return error, calls, None, high_path, cgroup_dir
+        return None, calls, sample, high_path, cgroup_dir
+
+    def test_runtime_controller_sets_cgroup_memory_high_and_verifies_exact_readback(self):
+        error, calls, sample, high_path, cgroup_dir = self._apply_synthetic_memory_high()
+
+        self.assertIsNone(error)
+        self.assertIsNotNone(sample)
+        self.assertEqual(self.REQUESTED_MEMORY_HIGH, sample.memory_high_bytes)
+        self.assertEqual(f"{self.REQUESTED_MEMORY_HIGH}\n", high_path.read_text(encoding="ascii"))
+        self.assertEqual(
+            f"{self.SYNTHETIC_MEMORY_HARD_LIMIT}\n",
+            (cgroup_dir / "memory.max").read_text(encoding="ascii"),
+            "the hard memory cap must remain unchanged",
+        )
+        self.assertEqual(
+            "0\n",
+            (cgroup_dir / "memory.swap.max").read_text(encoding="ascii"),
+            "the zero swap cap must remain unchanged",
+        )
+        inspect_calls = [call for call in calls if call[0][:3] == ["podman", "inspect", "--format"]]
+        scope_calls = [call for call in calls if call[0][:3] == ["systemctl", "--user", "show"]]
+        self.assertTrue(inspect_calls, "the immutable container ID and init PID must be inspected")
+        self.assertTrue(scope_calls, "the corresponding systemd scope must be validated")
+        self.assertEqual(len(inspect_calls), len(scope_calls))
+        self.assertTrue(all(
+            call[0] == [
+                "podman", "inspect", "--format", "{{.Id}}|{{.State.Running}}|{{.State.Pid}}",
+                self.SYNTHETIC_CONTAINER_ID,
+            ]
+            for call in inspect_calls
+        ))
+        self.assertTrue(all(
+            call[0] == [
+                "systemctl", "--user", "show", "--property=ControlGroup", "--value",
+                f"libpod-{self.SYNTHETIC_CONTAINER_ID}.scope",
+            ]
+            for call in scope_calls
+        ))
+        self.assertFalse(
+            any(call[0][:2] == ["podman", "update"] for call in calls),
+            "a high-only change must not invoke Podman update",
+        )
+        self.assertEqual(self.REQUESTED_MEMORY_HIGH, int((cgroup_dir / "memory.high").read_text(encoding="ascii")))
+        self.assertFalse(any(call[0][:3] == ["systemctl", "--user", "set-property"] for call in calls))
+        self.assertFalse(any(
+            argument in {"--memory", "--memory-reservation", "--memory-swap"}
+            for call in calls for argument in call[0]
+        ))
+        self.assertNotIn(self.access_sentinel, repr(calls))
+        self.assertNotIn(self.secret_sentinel, repr(calls))
+
+    def test_runtime_controller_fails_closed_when_memory_high_cannot_be_written(self):
+        error, calls, sample, high_path, _cgroup_dir = self._apply_synthetic_memory_high(
+            fail_memory_high_open=True,
+        )
+
+        self.assertIsNone(sample)
+        self.assertIsNotNone(error)
+        self.assertEqual(
+            f"{self.HISTORIC_MEMORY_HIGH}\n",
+            high_path.read_text(encoding="ascii"),
+            "failed write must preserve the prior cgroup value",
+        )
+        self.assertFalse(any(call[0][:2] == ["podman", "update"] for call in calls))
+        self.assertNotIn("/sys/fs/cgroup", str(error))
+        self.assertNotIn(self.SYNTHETIC_CONTAINER_ID, str(error))
+        self.assertTrue(all("--memory-reservation" not in call[0] for call in calls))
+
+    def test_runtime_controller_fails_closed_when_memory_high_readback_is_stale(self):
+        error, calls, sample, high_path, _cgroup_dir = self._apply_synthetic_memory_high(
+            ignore_memory_high_write=True,
+        )
+
+        self.assertIsNone(sample)
+        self.assertIsNotNone(error)
+        self.assertIn(str(self.REQUESTED_MEMORY_HIGH), str(error))
+        self.assertIn(str(self.HISTORIC_MEMORY_HIGH), str(error))
+        self.assertEqual(
+            f"{self.HISTORIC_MEMORY_HIGH}\n",
+            high_path.read_text(encoding="ascii"),
+        )
+        self.assertFalse(any(call[0][:2] == ["podman", "update"] for call in calls))
+
+    def test_runtime_controller_fails_closed_when_process_cgroup_escapes_its_scope(self):
+        escaped_path = (
+            f"/user.slice/other.scope/libpod-{self.SYNTHETIC_CONTAINER_ID}.scope/peergos"
+        )
+        error, calls, sample, high_path, _cgroup_dir = self._apply_synthetic_memory_high(
+            process_cgroup_path=escaped_path,
+        )
+
+        self.assertIsNone(sample)
+        self.assertIsNotNone(error)
+        self.assertEqual(
+            f"{self.HISTORIC_MEMORY_HIGH}\n",
+            high_path.read_text(encoding="ascii"),
+            "a cgroup outside the inspected Podman scope must not be modified",
+        )
+        self.assertFalse(any(call[0][:2] == ["podman", "update"] for call in calls))
+        self.assertNotIn(self.SYNTHETIC_CONTAINER_ID, str(error))
+
+    def test_runtime_controller_fails_closed_when_inspection_reports_stopped_container(self):
+        error, calls, sample, high_path, _cgroup_dir = self._apply_synthetic_memory_high(
+            container_running=False,
+        )
+
+        self.assertIsNone(sample)
+        self.assertIsNotNone(error)
+        self.assertEqual(
+            f"{self.HISTORIC_MEMORY_HIGH}\n",
+            high_path.read_text(encoding="ascii"),
+        )
+        self.assertFalse(any(call[0][:2] == ["podman", "update"] for call in calls))
+        self.assertNotIn(self.SYNTHETIC_CONTAINER_ID, str(error))
+
+    def test_runtime_controller_accepts_a_target_increased_to_the_hard_cap(self):
+        error, calls, sample, high_path, cgroup_dir = self._apply_synthetic_memory_high(
+            memory_hard_limit=self.REQUESTED_MEMORY_HIGH,
+        )
+
+        self.assertIsNone(error)
+        self.assertIsNotNone(sample)
+        self.assertEqual(self.REQUESTED_MEMORY_HIGH, sample.memory_high_bytes)
+        self.assertEqual(
+            self.REQUESTED_MEMORY_HIGH,
+            int((cgroup_dir / "memory.max").read_text(encoding="ascii")),
+        )
+        self.assertLessEqual(sample.memory_high_bytes, sample.memory_max_bytes)
+        self.assertEqual("0\n", (cgroup_dir / "memory.swap.max").read_text(encoding="ascii"))
+        self.assertEqual(f"{self.REQUESTED_MEMORY_HIGH}\n", high_path.read_text(encoding="ascii"))
+        self.assertFalse(any(call[0][:2] == ["podman", "update"] for call in calls))
+
+    def test_cpu_update_precedes_memory_high_write_when_podman_can_reset_the_leaf(self):
+        error, calls, sample, high_path, cgroup_dir = self._apply_synthetic_memory_high(
+            initial_cpu_limit=0.4,
+            podman_cpu_update_resets_memory_high=True,
+        )
+
+        self.assertIsNone(error)
+        self.assertIsNotNone(sample)
+        self.assertEqual(self.REQUESTED_MEMORY_HIGH, sample.memory_high_bytes)
+        self.assertEqual("50000 100000\n", (cgroup_dir / "cpu.max").read_text(encoding="ascii"))
+        self.assertEqual(f"{self.REQUESTED_MEMORY_HIGH}\n", high_path.read_text(encoding="ascii"))
+        self.assertEqual(
+            f"{self.SYNTHETIC_MEMORY_HARD_LIMIT}\n",
+            (cgroup_dir / "memory.max").read_text(encoding="ascii"),
+        )
+        self.assertEqual("0\n", (cgroup_dir / "memory.swap.max").read_text(encoding="ascii"))
+        updates = [call for call in calls if call[0][:2] == ["podman", "update"]]
+        self.assertEqual(1, len(updates))
+        self.assertEqual(
+            ["podman", "update", "--cpus", "0.500", self.SYNTHETIC_CONTAINER_ID],
+            updates[0][0],
+        )
+        self.assertFalse(any(
+            argument in {"--memory", "--memory-reservation", "--memory-swap"}
+            for call in calls for argument in call[0]
+        ))
 
 
 if __name__ == "__main__":
