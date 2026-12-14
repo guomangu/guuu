@@ -10,6 +10,7 @@
   "fileExtensions": [
     "avi", "cbz", "flac", "ics", "kanban", "markdown", "md", "m4a", "m4b", "mkv", "mov", "mp3", "mp4", "ogg", "opus", "pdf", "webm", "zip"
   ],
+  "fileTypes": ["audio", "text", "video"],
   "mimeTypes": ["application/pdf", "text/calendar"],
   "newFileExtensions": [{ "extension": "kanban", "name": "Tableau Kanban" }],
   "permissions": ["READ_CHOSEN_FOLDER", "EDIT_CHOSEN_FILE", "STORE_APP_DATA"]
