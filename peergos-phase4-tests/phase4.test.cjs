@@ -318,7 +318,23 @@ function kanbanRendererHarness() {
   return { document, documentListeners, fetchCalls, window };
 }
 
-function kanbanAppHarness({ search = '', fileStatus = 200, fileBoard = null, privateStatus = 404, privateBoard = null, confirmResponses = [], promptValue = 'Renommée' } = {}) {
+function kanbanAppHarness({
+  search = '',
+  fileStatus = 200,
+  fileBoard = null,
+  fileRaw,
+  fileHeaders = {},
+  privateStatus = 404,
+  privateBoard = null,
+  privateRaw,
+  privateHeaders = {},
+  chunkSize,
+  omitBody = false,
+  deviceMemory,
+  onFetch = null,
+  confirmResponses = [],
+  promptValue = 'Renommée',
+} = {}) {
   const elements = new Map();
   const documentListeners = new Map();
   const fetchCalls = [];
@@ -347,16 +363,46 @@ function kanbanAppHarness({ search = '', fileStatus = 200, fileBoard = null, pri
   };
   document.addEventListener = (type, callback) => documentListeners.set(type, callback);
   const apiBase = 'https://api.guuu.test/peergos-api/v0';
-  const response = (status, value) => ({
-    status,
-    ok: status >= 200 && status < 300,
-    async json() { return value; },
-  });
+  const response = (status, value, options = {}) => {
+    const raw = options.raw === undefined ? (value === null ? '' : JSON.stringify(value)) : String(options.raw);
+    const bytes = options.bytes === undefined ? new TextEncoder().encode(raw) : new Uint8Array(options.bytes);
+    const size = Number.isSafeInteger(options.chunkSize) && options.chunkSize > 0
+      ? options.chunkSize
+      : Number.isSafeInteger(chunkSize) && chunkSize > 0 ? chunkSize : Math.max(1, bytes.byteLength || 1);
+    const metrics = { jsonCalls: 0, textCalls: 0, readCalls: 0, cancelCalls: 0 };
+    const headers = new Map(Object.entries(options.headers || {}).map(([name, value]) => [name.toLowerCase(), String(value)]));
+    let offset = 0;
+    const body = omitBody || options.omitBody ? null : new ReadableStream({
+      pull(controller) {
+        metrics.readCalls += 1;
+        if (offset >= bytes.byteLength) { controller.close(); return; }
+        const end = Math.min(bytes.byteLength, offset + size);
+        controller.enqueue(bytes.slice(offset, end));
+        offset = end;
+      },
+      cancel() { metrics.cancelCalls += 1; },
+    }, { highWaterMark: 0 });
+    return {
+      status,
+      ok: status >= 200 && status < 300,
+      headers: { get(name) { return headers.get(String(name).toLowerCase()) ?? null; } },
+      body,
+      metrics,
+      async json() { metrics.jsonCalls += 1; return JSON.parse(raw); },
+      async text() { metrics.textCalls += 1; return raw; },
+    };
+  };
   const fetch = async (url, options = {}) => {
     const request = { url: String(url), method: options.method || 'GET', body: options.body || null, headers: options.headers || {} };
     fetchCalls.push(request);
-    if (request.method === 'GET' && request.url === `${apiBase}/data/boards.json`) return response(privateStatus, privateBoard);
-    if (request.method === 'GET') return response(fileStatus, fileBoard);
+    if (typeof onFetch === 'function') {
+      const overridden = await onFetch({ request, response });
+      if (overridden !== undefined) return overridden;
+    }
+    if (request.method === 'GET' && request.url === `${apiBase}/data/boards.json`) {
+      return response(privateStatus, privateBoard, { raw: privateRaw, headers: privateHeaders });
+    }
+    if (request.method === 'GET') return response(fileStatus, fileBoard, { raw: fileRaw, headers: fileHeaders });
     return response(200, {});
   };
   const confirm = (message) => {
@@ -365,12 +411,17 @@ function kanbanAppHarness({ search = '', fileStatus = 200, fileBoard = null, pri
   };
   const prompt = (...args) => { promptCalls.push(args); return promptValue; };
   const window = { PEERGOS_API_BASE: apiBase, crypto: null, confirm, prompt };
+  const navigator = { deviceMemory };
   vm.runInNewContext(kanbanAppSource(), {
     window,
     document,
+    navigator,
     location: { search },
     URLSearchParams,
     URL,
+    TextDecoder,
+    TextEncoder,
+    ReadableStream,
     Date,
     Math,
     fetch,
@@ -387,7 +438,43 @@ function kanbanAppHarness({ search = '', fileStatus = 200, fileBoard = null, pri
     await new Promise((resolve) => setImmediate(resolve));
   }
 
-  return { confirmMessages, document, documentListeners, elements, fetchCalls, initialize, promptCalls, window };
+  return { confirmMessages, document, documentListeners, elements, fetchCalls, initialize, promptCalls, window, response };
+}
+
+function kanbanBoardPayloadAtBytes(targetBytes, cardCount = 900) {
+  assert.ok(Number.isSafeInteger(targetBytes) && targetBytes > 0);
+  assert.ok(Number.isSafeInteger(cardCount) && cardCount > 0 && cardCount <= 1000);
+  const cards = Array.from({ length: cardCount }, (_, index) => ({
+    id: `cap-${index}`,
+    title: `Carte ${index}`,
+    description: 'x'.repeat(4000),
+    label: '',
+    color: '#7c9cff',
+    due: '',
+  }));
+  const board = {
+    schemaVersion: 1,
+    title: 'Board bytes',
+    columns: [
+      { id: 'todo', name: 'À faire', cards: cards.slice(0, Math.min(500, cards.length)) },
+      ...(cards.length > 500 ? [{ id: 'doing', name: 'En cours', cards: cards.slice(500) }] : []),
+    ],
+  };
+  let bytes = new TextEncoder().encode(JSON.stringify(board)).byteLength;
+  let remaining = targetBytes - bytes;
+  assert.ok(remaining >= 0, 'base Kanban fixture must fit the byte target');
+  const candidates = board.columns.flatMap((column) => column.cards);
+  for (const card of candidates) {
+    if (remaining === 0) break;
+    const additional = Math.min(1000, remaining);
+    card.description += 'x'.repeat(additional);
+    remaining -= additional;
+  }
+  assert.equal(remaining, 0, 'board description limits must provide enough padding capacity');
+  const raw = JSON.stringify(board);
+  bytes = new TextEncoder().encode(raw).byteLength;
+  assert.equal(bytes, targetBytes, 'Kanban fixture matches its exact UTF-8 byte budget');
+  return { board, raw };
 }
 
 const calendarICAL = require(path.join(repoRoot, 'peergos-calendar-view/assets/vendor/ical.min.js')).default;
@@ -933,7 +1020,193 @@ test('Kanban new-file placeholder is empty and the app validates persisted board
   const source = kanbanAppSource();
   assert.match(source, /function validateBoard\(value\)/);
   assert.match(source, /columns\.length > 30/);
-  assert.match(source, /cards\.slice\(0,500\)/);
+  assert.doesNotMatch(source, /cards\.slice\(0,\s*500\)/, 'invalid imports are rejected, never silently truncated');
+});
+
+test('Kanban accepts an exact unknown-profile byte limit through a strict UTF-8 response stream', async () => {
+  const maxBytes = 4 * 1024 * 1024;
+  const fixture = kanbanBoardPayloadAtBytes(maxBytes);
+  let metrics;
+  const harness = kanbanAppHarness({
+    search: '?path=%2Fshare%2Fexact.kanban',
+    onFetch({ request, response }) {
+      if (request.method !== 'GET') return undefined;
+      const result = response(200, null, {
+        raw: fixture.raw,
+        headers: { 'content-length': String(maxBytes) },
+        chunkSize: 64 * 1024,
+      });
+      metrics = result.metrics;
+      return result;
+    },
+  });
+  await harness.initialize();
+
+  assert.equal(harness.elements.get('#mode').textContent, 'Fichier .kanban choisi');
+  assert.equal(harness.elements.get('#board-title').textContent, 'Board bytes');
+  assert.equal(kanbanTreeNodes(harness.elements.get('#board')).filter((node) => node.tagName === 'ARTICLE').length, 900);
+  assert.deepEqual(harness.fetchCalls.map((request) => request.method), ['GET'], 'opening a shared file does not autosave it');
+  assert.equal(metrics.jsonCalls, 0, 'response.json() is never used for the bounded body');
+  assert.equal(metrics.textCalls, 0, 'response.text() is never used for the bounded body');
+  assert.ok(metrics.readCalls > 0, 'the exact-size body is consumed incrementally');
+});
+
+test('Kanban cancels over-limit file streams even without or with an understated Content-Length', async (t) => {
+  const maxBytes = 4 * 1024 * 1024;
+  const fixture = kanbanBoardPayloadAtBytes(maxBytes + 1);
+  for (const scenario of [
+    { name: 'missing Content-Length', headers: {} },
+    { name: 'understated Content-Length', headers: { 'content-length': '1' } },
+  ]) {
+    await t.test(scenario.name, async () => {
+      let metrics;
+      const harness = kanbanAppHarness({
+        search: '?path=%2Fshare%2Ftoo-large.kanban',
+        onFetch({ request, response }) {
+          if (request.method !== 'GET') return undefined;
+          const result = response(200, null, {
+            raw: fixture.raw,
+            headers: scenario.headers,
+            chunkSize: 64 * 1024,
+          });
+          metrics = result.metrics;
+          return result;
+        },
+      });
+      await harness.initialize();
+      assert.equal(harness.elements.get('#mode').textContent, 'Fichier Kanban non chargé');
+      assert.match(harness.elements.get('#status').textContent, /4\s*Mio|limite de sécurité/i);
+      assert.equal(harness.elements.get('#export').disabled, true, 'failed imports keep all mutation controls locked');
+      assert.deepEqual(harness.fetchCalls.map((request) => request.method), ['GET'], 'the rejected import never saves a fallback board');
+      assert.ok(metrics.cancelCalls > 0, 'the reader cancels the stream as soon as the real count exceeds the cap');
+      assert.equal(metrics.jsonCalls, 0);
+      assert.equal(metrics.textCalls, 0);
+    });
+  }
+});
+
+test('Kanban rejects a declared oversized body before reading and fails closed on unsupported or malformed streams', async (t) => {
+  const valid = JSON.stringify({ schemaVersion: 1, title: 'Board', columns: [{ id: 'todo', name: 'À faire', cards: [] }] });
+  const deepJson = `${'['.repeat(18)}0${']'.repeat(18)}`;
+  const cases = [
+    {
+      name: 'declared size above the cap',
+      options: { raw: valid, headers: { 'content-length': String(4 * 1024 * 1024 + 1) } },
+      message: /4\s*Mio|limite de sécurité/i,
+      check(metrics) { assert.equal(metrics.readCalls, 0, 'declared oversize rejects before reading'); assert.ok(metrics.cancelCalls > 0); },
+    },
+    {
+      name: 'missing readable body',
+      options: { raw: valid, omitBody: true },
+      message: /flux|stream|indisponible/i,
+      check() {},
+    },
+    {
+      name: 'invalid UTF-8 bytes',
+      options: { bytes: [0xc3, 0x28] },
+      message: /UTF-8|JSON|invalide/i,
+      check() {},
+    },
+    {
+      name: 'invalid JSON text',
+      options: { raw: '{"columns":[' },
+      message: /JSON|invalide/i,
+      check() {},
+    },
+    {
+      name: 'excessive JSON depth',
+      options: { raw: deepJson },
+      message: /profondeur|nested|limite/i,
+      check() {},
+    },
+  ];
+  for (const scenario of cases) {
+    await t.test(scenario.name, async () => {
+      let metrics;
+      const harness = kanbanAppHarness({
+        search: '?path=%2Fshare%2Finvalid.kanban',
+        onFetch({ request, response }) {
+          if (request.method !== 'GET') return undefined;
+          const result = response(200, null, scenario.options);
+          metrics = result.metrics;
+          return result;
+        },
+      });
+      await harness.initialize();
+      assert.equal(harness.elements.get('#mode').textContent, 'Fichier Kanban non chargé');
+      assert.match(harness.elements.get('#status').textContent, scenario.message);
+      assert.deepEqual(harness.fetchCalls.map((request) => request.method), ['GET']);
+      assert.equal(metrics.jsonCalls, 0);
+      assert.equal(metrics.textCalls, 0);
+      scenario.check(metrics);
+    });
+  }
+});
+
+test('Kanban never truncates imported card arrays or overlong fields', async (t) => {
+  const makeCards = (count) => Array.from({ length: count }, (_, index) => ({
+    id: `card-${index}`,
+    title: `Carte ${index}`,
+    description: '',
+    label: '',
+    color: '#7c9cff',
+    due: '',
+  }));
+  const exactBoard = {
+    schemaVersion: 1,
+    title: 'T'.repeat(120),
+    columns: [{ id: 'todo', name: 'N'.repeat(80), cards: makeCards(500) }],
+  };
+  exactBoard.columns[0].cards[0] = {
+    ...exactBoard.columns[0].cards[0],
+    title: 'C'.repeat(160),
+    description: 'D'.repeat(5000),
+    label: 'L'.repeat(40),
+  };
+  const exact = kanbanAppHarness({ search: '?path=%2Fshare%2Fexact-fields.kanban', fileBoard: exactBoard });
+  await exact.initialize();
+  assert.equal(exact.elements.get('#mode').textContent, 'Fichier .kanban choisi');
+  assert.equal(kanbanTreeNodes(exact.elements.get('#board')).filter((node) => node.tagName === 'ARTICLE').length, 500);
+  assert.deepEqual(exact.fetchCalls.map((request) => request.method), ['GET']);
+
+  const invalidCases = [
+    ['501st card', { columns: [{ id: 'todo', name: 'À faire', cards: makeCards(501) }] }],
+    ['column name +1', { columns: [{ id: 'todo', name: 'N'.repeat(81), cards: [] }] }],
+    ['card title +1', { columns: [{ id: 'todo', name: 'À faire', cards: [{ id: 'card', title: 'T'.repeat(161) }] }] }],
+    ['description +1', { columns: [{ id: 'todo', name: 'À faire', cards: [{ id: 'card', title: 'Carte', description: 'D'.repeat(5001) }] }] }],
+    ['label +1', { columns: [{ id: 'todo', name: 'À faire', cards: [{ id: 'card', title: 'Carte', label: 'L'.repeat(41) }] }] }],
+    ['board title +1', { title: 'T'.repeat(121), columns: [{ id: 'todo', name: 'À faire', cards: [] }] }],
+  ];
+  for (const [name, overrides] of invalidCases) {
+    await t.test(name, async () => {
+      const board = { schemaVersion: 1, title: 'Invalid', columns: [], ...overrides };
+      const harness = kanbanAppHarness({ search: '?path=%2Fshare%2Finvalid.kanban', fileBoard: board });
+      await harness.initialize();
+      assert.equal(harness.elements.get('#mode').textContent, 'Fichier Kanban non chargé');
+      assert.equal(harness.elements.get('#export').disabled, true);
+      assert.match(harness.elements.get('#status').textContent, /invalide|limite|format/i);
+      assert.deepEqual(harness.fetchCalls.map((request) => request.method), ['GET'], 'invalid data is never rewritten or exported');
+    });
+  }
+});
+
+test('Kanban refuses an oversized edited save before PUT while keeping the imported board in the editor', async () => {
+  const maxBytes = 4 * 1024 * 1024;
+  const fixture = kanbanBoardPayloadAtBytes(maxBytes - 500);
+  const harness = kanbanAppHarness({ search: '?path=%2Fshare%2Fnear-cap.kanban', fileRaw: fixture.raw });
+  await harness.initialize();
+  const article = kanbanTreeNodes(harness.elements.get('#board')).find((node) => node.tagName === 'ARTICLE');
+  assert.ok(article);
+  article.dispatch('click');
+  assert.ok(harness.elements.get('#card-description').value.length < 5000);
+  harness.elements.get('#card-description').value = 'D'.repeat(5000);
+  harness.elements.get('#save-card').dispatch('click', { preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(harness.fetchCalls.map((request) => request.method), ['GET'], 'no PUT is sent after the edit pushes the JSON over budget');
+  assert.match(harness.elements.get('#status').textContent, /4\s*Mio|limite de sécurité/i);
+  assert.equal(harness.elements.get('#mode').textContent, 'Fichier .kanban choisi', 'the imported document stays open and editable');
+  assert.equal(harness.elements.get('#board-title').textContent, 'Board bytes');
 });
 
 test('Kanban Markdown editor exposes an accessible description of supported and refused syntax', () => {
