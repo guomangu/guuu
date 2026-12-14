@@ -23,7 +23,10 @@
     return error;
   }
 
-  function folderReadError() {
+  function folderReadError(error) {
+    if (error && error.code === "MEDIA_DIRECTORY_TOO_LARGE" && typeof error.message === "string") {
+      return incompleteScan(error.message);
+    }
     return incompleteScan("Scan partiel non sauvegardé : un dossier n’a pas pu être lu. Vérifiez son accès puis réessayez.");
   }
 
@@ -266,7 +269,7 @@
         listing = await client.listFolder(grant.grantId, folderPath);
       } catch (error) {
         // Never allow a partial tree to be mistaken for a complete catalogue.
-        throw folderReadError();
+        throw folderReadError(error);
       }
       const files = listing.files;
       const fileIndex = indexFolderFiles(files);
