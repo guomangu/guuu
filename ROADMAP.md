@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-14T10:53:13+01:00_
+_Dernière mise à jour : 2026-12-14T10:54:15+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -248,3 +248,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Audit NO-GO intégré (300e9dd): aucun candidat démontré plus rapide conservant exactitude JSON/UTF‑8 et refus avant allocation complète. Un stringify préalable allouerait les corps oversized; le coût mesuré reste ~20 ms/écriture legacy contre ~150 ms pour le préflight sur 4,66 MB, diagnostic Node/mocks non représentatif du runtime. Phase3 235/235, run_validation.py 6/6, node-check et diff-check PASS. Audits backend/DB sans changement. Reprendre lorsqu’un candidat garde le plafond mémoire et apporte preuves sémantiques + gain CPU reproductible.
 - [x] **Cycle 106 — Évaluer le transport Cast multiplateforme** (`DONE` — 2026-12-14T10:53:13+01:00)
   - Décision documentaire NO-GO pour activer Cast; WebRTC DataChannel gardé comme candidat de spike synthétique, identité/pairing, lecture Response.body, seek/codecs et ressources par plateforme restent à prouver. Google Cast: receiver séparé, messages P2P max 64 KBytes; Cast Connect est un chemin app native Android TV. Sources Apple AirPlay consultées décrivent le sender, sans conclure sur un receiver tvOS générique. Samsung WebRTC constat limité au cloud-gaming Game Mode 2022+/M85, sans extrapolation DataChannel/hors mode. Aucun code, backend, DB, UI ou test produit; aucun service, TV, guuu.fr, runtime, grant, S3, secret ou média. Quatre audits workers intégrés; QA_CYCLE106, ADR, BENCHMARKS et FUNCTIONAL_STATUS validés par git diff --check; validation appareil/runtime reste distincte.
+- [ ] **Cycle 107 — Prototype de flux média synthétique borné** (`IN_PROGRESS` — 2026-12-14T10:54:15+01:00)
+  - Prototyper isolément la lecture progressive d’un ReadableStream synthétique vers une interface de transport avec blocs plafonnés, contre-pression et annulation. Mesurer la mémoire pendant 16/64/256 Mio générés à la demande. Aucun grant/runtime Peergos, fichier utilisateur, appareil LAN ou intégration au lecteur/UI; NO-GO maintenu pour le cast jusqu’aux preuves WebRTC et codecs réels.
