@@ -1685,6 +1685,117 @@ test('Media Center metadata sidecars are bounded before decoding and parsing', a
   });
 });
 
+test('Media Center bounds non-metadata text file reads', async (t) => {
+  const hardCap = 4 * 1024 * 1024;
+
+  await t.test('valid UTF-8 text survives multibyte characters split across chunks', async () => {
+    const text = 'Sous-titres français : café, été, 漢字, 🎬\n';
+    const bytes = new TextEncoder().encode(text);
+    let response;
+    let textCalls = 0;
+    let arrayBufferCalls = 0;
+    let requestedUrl = '';
+    const window = loadBrowserScript('assets/js/peergos-client.js', async (url) => {
+      requestedUrl = String(url);
+      return response;
+    });
+    response = streamedJsonResponse(bytes, { contentLength: null, chunkBytes: 1 });
+    response.text = async () => { textCalls += 1; throw new Error('unbounded Response.text() is forbidden'); };
+    response.arrayBuffer = async () => { arrayBufferCalls += 1; throw new Error('unbounded arrayBuffer() is forbidden'); };
+
+    assert.equal(await window.PeergosClient.readFile('grant-1', 'Subs/épisode.vtt'), text);
+    assert.equal(requestedUrl, '/peergos-api/v0/folder/grant-1/Subs/%C3%A9pisode.vtt');
+    assert.equal(textCalls, 0);
+    assert.equal(arrayBufferCalls, 0);
+  });
+
+  await t.test('the exact 4 MiB hard cap is accepted and a caller cannot raise it', async () => {
+    let response;
+    const bytes = new TextEncoder().encode('x'.repeat(hardCap));
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    const cap = window.PeergosClient.getMetadataFileBudget();
+    assert.equal(cap, hardCap);
+    response = streamedJsonResponse(bytes, { contentLength: hardCap, chunkBytes: 64 * 1024 });
+
+    const result = await window.PeergosClient.readFile('grant-1', 'Subs/long.vtt', { maxBytes: hardCap + 1 });
+    assert.equal(result.length, hardCap);
+  });
+
+  for (const [label, contentLength] of [['absent', null], ['underreported', 1]]) {
+    await t.test(`runtime counter rejects cap plus one with Content-Length ${label}`, async () => {
+      let cancels = 0;
+      let reads = 0;
+      let textCalls = 0;
+      let arrayBufferCalls = 0;
+      let response;
+      const bytes = new TextEncoder().encode('x'.repeat(hardCap + 1));
+      const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+      response = streamedJsonResponse(bytes, {
+        contentLength,
+        chunkBytes: 32 * 1024,
+        onRead() { reads += 1; },
+        onCancel() { cancels += 1; },
+      });
+      response.text = async () => { textCalls += 1; throw new Error('unbounded Response.text() is forbidden'); };
+      response.arrayBuffer = async () => { arrayBufferCalls += 1; throw new Error('unbounded arrayBuffer() is forbidden'); };
+
+      await assert.rejects(
+        window.PeergosClient.readFile('grant-1', 'Subs/large.vtt'),
+        (error) => error.code === 'MEDIA_TEXT_FILE_TOO_LARGE' && error.limit === hardCap,
+      );
+      assert.ok(reads > 0, 'actual streamed bytes are counted despite absent or understated length');
+      assert.ok(cancels > 0, 'the over-limit stream is cancelled');
+      assert.equal(textCalls, 0);
+      assert.equal(arrayBufferCalls, 0);
+    });
+  }
+
+  await t.test('excessive chunk fragmentation fails closed and cancels', async () => {
+    let cancels = 0;
+    let reads = 0;
+    let response;
+    const bytes = new Uint8Array(8193);
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    response = streamedJsonResponse(bytes, {
+      contentLength: null,
+      chunkBytes: 1,
+      onRead() { reads += 1; },
+      onCancel() { cancels += 1; },
+    });
+
+    await assert.rejects(
+      window.PeergosClient.readFile('grant-1', 'Subs/fragmented.vtt'),
+      (error) => error.code === 'MEDIA_TEXT_FILE_INVALID',
+    );
+    assert.equal(reads, 8193, 'the reader stops on the first chunk beyond the 8192 chunk cap');
+    assert.ok(cancels > 0);
+  });
+
+  await t.test('invalid UTF-8 and missing body fail without text or arrayBuffer fallbacks', async (t) => {
+    for (const [label, makeResponse] of [
+      ['invalid UTF-8', () => streamedJsonResponse(Uint8Array.from([0x63, 0x61, 0x66, 0xc3]), { contentLength: null })],
+      ['missing readable body', () => streamedJsonResponse(new Uint8Array(0), { includeBody: false })],
+    ]) {
+      await t.test(label, async () => {
+        let textCalls = 0;
+        let arrayBufferCalls = 0;
+        let response;
+        const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+        response = makeResponse();
+        response.text = async () => { textCalls += 1; throw new Error('unbounded Response.text() is forbidden'); };
+        response.arrayBuffer = async () => { arrayBufferCalls += 1; throw new Error('unbounded arrayBuffer() is forbidden'); };
+
+        await assert.rejects(
+          window.PeergosClient.readFile('grant-1', 'Subs/bad.vtt'),
+          (error) => error.code === 'MEDIA_TEXT_FILE_INVALID',
+        );
+        assert.equal(textCalls, 0);
+        assert.equal(arrayBufferCalls, 0);
+      });
+    }
+  });
+});
+
 test('scanner applies a cumulative metadata budget without publishing partial catalogs', async (t) => {
   const albumNames = ['Album A', 'Album B'];
 
