@@ -7,7 +7,7 @@
   const state = {
     grants: [], files: [], current: null, dirty: false, directFolder: null, filePage: 1, scanBusy: false,
     openRequestId: 0, pendingOpenId: 0, openController: null,
-    documentVersion: 0, editVersion: 0, saveCurrentBusy: false, saveAsBusy: false,
+    documentVersion: 0, editVersion: 0, saveCurrentBusy: false, saveCurrentDocumentVersion: null, saveAsBusy: false,
   };
   const SCAN_CONTROL_SELECTORS = Object.freeze(['#choose-folder', '#write-folder', '#refresh']);
   let scanControlDisabledStates = [];
@@ -750,12 +750,45 @@
     return !state.current || !canSave(state.current);
   }
 
+  function currentSaveMode() {
+    if (state.saveCurrentBusy) {
+      if (state.saveCurrentDocumentVersion === state.documentVersion) {
+        return state.dirty
+          ? 'Enregistrement en cours; les modifications plus récentes restent à enregistrer.'
+          : 'Enregistrement…';
+      }
+      return state.dirty
+        ? 'Une sauvegarde précédente est en cours; les modifications de cette note restent à enregistrer.'
+        : 'Une sauvegarde précédente est en cours; vous pourrez enregistrer cette note ensuite.';
+    }
+    if (!state.current) return 'Brouillon local';
+    if (state.dirty) return canSave(state.current) ? 'Modifications non enregistrées' : 'Brouillon local';
+    if (canSave(state.current)) return 'Écriture autorisée';
+    return state.current.mode === 'direct-file' ? 'Fichier choisi dans Peergos' : 'Lecture seule';
+  }
+
+  function syncSaveCurrentControl() {
+    const saveButton = $('#save-note');
+    const saveMode = $('#save-mode');
+    if (!saveButton || !saveMode) return;
+    saveMode.setAttribute('role', 'status');
+    saveMode.setAttribute('aria-live', 'polite');
+    saveMode.setAttribute('aria-atomic', 'true');
+    saveButton.disabled = saveButtonShouldBeDisabled();
+    if (state.saveCurrentBusy && state.saveCurrentDocumentVersion === state.documentVersion) {
+      saveButton.setAttribute('aria-busy', 'true');
+    } else {
+      // The global single-flight may belong to a different note now displayed.
+      saveButton.removeAttribute('aria-busy');
+    }
+    saveMode.textContent = currentSaveMode();
+  }
+
   function updateDirty() {
     state.editVersion += 1;
     invalidatePendingOpen('Ouverture annulée : vos nouvelles modifications restent dans l’éditeur.');
     state.dirty = true;
-    $('#save-note').disabled = saveButtonShouldBeDisabled();
-    $('#save-mode').textContent = state.current && canSave(state.current) ? 'Modifications non enregistrées' : 'Brouillon local';
+    syncSaveCurrentControl();
   }
 
   function canSave(file = state.current) {
@@ -790,8 +823,7 @@
       $('#doc-title').textContent = file.title;
       $('#markdown').disabled = false;
       $('#markdown').value = text;
-      $('#save-note').disabled = saveButtonShouldBeDisabled();
-      $('#save-mode').textContent = canSave(file) ? 'Écriture autorisée' : file.mode === 'direct-file' ? 'Fichier choisi dans Peergos' : 'Lecture seule';
+      syncSaveCurrentControl();
       renderPreview(text); renderFileList();
       setStatus(`Note ouverte : ${file.title}`);
     } catch (error) {
@@ -818,9 +850,8 @@
     const saveButton = $('#save-note');
     let savedSnapshot = false;
     state.saveCurrentBusy = true;
-    saveButton.disabled = true;
-    saveButton.setAttribute('aria-busy', 'true');
-    $('#save-mode').textContent = 'Enregistrement…';
+    state.saveCurrentDocumentVersion = snapshot.documentVersion;
+    syncSaveCurrentControl();
     setStatus('Enregistrement de la note en cours.');
     try {
       await response(url, { method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body });
@@ -837,13 +868,26 @@
         setStatus('La version envoyée est enregistrée, mais des modifications plus récentes restent à enregistrer.');
       }
     } catch (error) {
-      if (state.documentVersion === snapshot.documentVersion) setStatus(error.message || 'L’enregistrement a échoué.', 'error');
+      if (state.documentVersion === snapshot.documentVersion) {
+        setStatus(error.message || 'L’enregistrement a échoué.', 'error');
+        $('#save-mode').textContent = currentSaveModeAfterCurrentWrite();
+      }
     } finally {
       state.saveCurrentBusy = false;
-      saveButton.removeAttribute('aria-busy');
-      if (state.documentVersion === snapshot.documentVersion) saveButton.disabled = savedSnapshot || saveButtonShouldBeDisabled();
-      else saveButton.disabled = state.current ? !canSave(state.current) : true;
+      state.saveCurrentDocumentVersion = null;
+      if (state.documentVersion === snapshot.documentVersion && savedSnapshot) {
+        saveButton.removeAttribute('aria-busy');
+        saveButton.disabled = true;
+      } else {
+        syncSaveCurrentControl();
+      }
     }
+  }
+
+  function currentSaveModeAfterCurrentWrite() {
+    if (!state.current) return 'Brouillon local';
+    if (state.dirty) return canSave(state.current) ? 'Modifications non enregistrées' : 'Brouillon local';
+    return canSave(state.current) ? 'Écriture autorisée' : state.current.mode === 'direct-file' ? 'Fichier choisi dans Peergos' : 'Lecture seule';
   }
 
   async function saveAs() {
@@ -865,12 +909,13 @@
       if (snapshotMatchesEditor(snapshot)) {
         state.dirty = false;
         $('#save-note').disabled = true;
-        $('#save-mode').textContent = 'Exporté';
+        $('#save-mode').textContent = state.saveCurrentBusy && state.saveCurrentDocumentVersion !== snapshot.documentVersion
+          ? currentSaveMode()
+          : 'Exporté';
         setStatus('Le dialogue Peergos a reçu la note. Choisissez son emplacement dans Drive.', 'success');
       } else {
         state.dirty = true;
-        $('#save-note').disabled = saveButtonShouldBeDisabled();
-        $('#save-mode').textContent = state.current && canSave(state.current) ? 'Modifications non enregistrées' : 'Brouillon local';
+        syncSaveCurrentControl();
         setStatus('La version exportée a été envoyée, mais des modifications plus récentes restent à enregistrer.');
       }
     } catch (error) {
@@ -935,6 +980,12 @@
   }
 
   function bind() {
+    const saveMode = $('#save-mode');
+    if (saveMode) {
+      saveMode.setAttribute('role', 'status');
+      saveMode.setAttribute('aria-live', 'polite');
+      saveMode.setAttribute('aria-atomic', 'true');
+    }
     $('#choose-folder').addEventListener('click', () => chooseFolder(false));
     $('#write-folder').addEventListener('click', () => chooseFolder(true));
     $('#refresh').addEventListener('click', refresh);
