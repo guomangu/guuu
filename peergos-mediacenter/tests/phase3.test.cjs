@@ -565,9 +565,10 @@ function loadMediaScanner(fetchImpl, testLimits = {}) {
   return { window, scanner: window.MediaScanner };
 }
 
-function loadMediaUploadQueue(limits = {}, navigator = undefined) {
+function loadMediaUploadQueue(limits = {}, navigator = undefined, document = undefined) {
   const window = { PEERGOS_MEDIA_LIMITS: limits };
   if (navigator !== undefined) window.navigator = navigator;
+  if (document !== undefined) window.document = document;
   const context = {
     window,
     console,
@@ -599,10 +600,11 @@ function makeSyntheticUploadQueue({
   options = {},
   fetchHandler,
   navigator = { deviceMemory: 8, hardwareConcurrency: 8 },
+  document = undefined,
 } = {}) {
   const uploadCalls = [];
   const remoteChecks = [];
-  const mediaQueue = loadMediaUploadQueue(limits, navigator);
+  const mediaQueue = loadMediaUploadQueue(limits, navigator, document);
   const queueOptions = { ...options };
   const explicitFetchHandler = queueOptions.fetchImpl;
   delete queueOptions.fetchImpl;
@@ -883,6 +885,152 @@ test('severe event-loop lag quickly reduces upload duty to one percent across si
   assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
 });
 
+test('hidden-document timer throttling does not reduce upload duty or chunk size', async () => {
+  let monotonicNow = 0;
+  let queue;
+  const document = { hidden: true, visibilityState: 'hidden' };
+  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
+    document,
+    options: {
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        monotonicNow += requestedMs + 1000;
+        void queue.pause();
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 50;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(2 * 1024 * 1024)]);
+
+  await queue.start(syntheticWritableGrant);
+
+  assert.equal(uploadCalls[0].body.size, 1024 * 1024);
+  assert.equal(queue.getItems()[0].offset, 1024 * 1024, 'only the acknowledged block advances progress');
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 30);
+  assert.equal(queue.getState().chunkSize, 1024 * 1024);
+  assert.equal(queue.getState().lastDutyCycleAdjustmentPercent, 0);
+});
+
+test('a timer wake that starts hidden and finishes visible is ignored by upload adaptation', async () => {
+  let monotonicNow = 0;
+  let queue;
+  const document = { hidden: true, visibilityState: 'hidden' };
+  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
+    document,
+    options: {
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        monotonicNow += requestedMs + 1000;
+        document.hidden = false;
+        document.visibilityState = 'visible';
+        void queue.pause();
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 50;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(2 * 1024 * 1024)]);
+
+  await queue.start(syntheticWritableGrant);
+
+  assert.equal(uploadCalls[0].body.size, 1024 * 1024);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 30);
+  assert.equal(queue.getState().chunkSize, 1024 * 1024);
+  assert.equal(queue.getState().lastDutyCycleAdjustmentPercent, 0);
+});
+
+test('a timer wake that starts visible and finishes hidden is ignored by upload adaptation', async () => {
+  let monotonicNow = 0;
+  let queue;
+  const document = { hidden: false, visibilityState: 'visible' };
+  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
+    document,
+    options: {
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        monotonicNow += requestedMs + 1000;
+        document.hidden = true;
+        document.visibilityState = 'hidden';
+        void queue.pause();
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 50;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(2 * 1024 * 1024)]);
+
+  await queue.start(syntheticWritableGrant);
+
+  assert.equal(uploadCalls[0].body.size, 1024 * 1024);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 30);
+  assert.equal(queue.getState().chunkSize, 1024 * 1024);
+  assert.equal(queue.getState().lastDutyCycleAdjustmentPercent, 0);
+});
+
+test('responsive timer sleeps while hidden do not count toward upload recovery', async () => {
+  let monotonicNow = 0;
+  let queue;
+  let hiddenSleepMs = 0;
+  let phase = 'visible-slow';
+  const document = { hidden: false, visibilityState: 'visible' };
+  const { queue: createdQueue } = makeSyntheticUploadQueue({
+    document,
+    options: {
+      now: () => monotonicNow,
+      sleep: async (requestedMs) => {
+        if (phase === 'visible-slow') {
+          monotonicNow += requestedMs + 100;
+          phase = 'hidden';
+          void queue.pause();
+          return;
+        }
+        if (phase === 'hidden') {
+          document.hidden = true;
+          document.visibilityState = 'hidden';
+          monotonicNow += requestedMs;
+          hiddenSleepMs += requestedMs;
+          if (hiddenSleepMs >= 30_000) void queue.pause();
+          return;
+        }
+        monotonicNow += requestedMs;
+        void queue.pause();
+      },
+    },
+    fetchHandler: async () => {
+      monotonicNow += 10_000;
+      return { ok: true, status: 201 };
+    },
+  });
+  queue = createdQueue;
+  queue.enqueue([syntheticVideoFile(4 * 1024 * 1024)]);
+
+  await queue.start(syntheticWritableGrant);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15, 'a visible delayed wake still lowers the duty cycle');
+  assert.equal(queue.getState().chunkSize, 512 * 1024, 'a visible delayed wake still shrinks later chunks');
+
+  await queue.start(syntheticWritableGrant);
+  assert.ok(hiddenSleepMs >= 30_000, 'the hidden synthetic wait spans the recovery interval');
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15, 'hidden sleeps do not recover duty cycle');
+  assert.equal(queue.getState().chunkSize, 512 * 1024, 'hidden sleeps do not recover chunk size');
+
+  document.hidden = false;
+  document.visibilityState = 'visible';
+  phase = 'visible-responsive';
+  await queue.start(syntheticWritableGrant);
+  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15, 'a short visible recovery sample is still below the 30-second threshold');
+  assert.equal(queue.getState().chunkSize, 512 * 1024);
+});
+
 test('upload duty and chunk size recover only after 30000 ms of responsive timer sleep', async () => {
   let monotonicNow = 0;
   let queue;
@@ -892,6 +1040,7 @@ test('upload duty and chunk size recover only after 30000 ms of responsive timer
   const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
     limits: { uploadChunkBytes: 256 * 1024, uploadDutyCyclePercent: 30 },
     navigator: { deviceMemory: 2, hardwareConcurrency: 2 },
+    document: { hidden: false, visibilityState: 'visible' },
     options: {
       now: () => monotonicNow,
       sleep: async (requestedMs) => {
@@ -948,8 +1097,12 @@ test('upload status describes timer lag as an indirect signal and disclaims glob
   assert.match(source, /cap technique absolu : 1 Mio/);
   assert.match(source, /n’imposent aucune limite système de CPU ou de mémoire/);
   assert.match(source, /retard de r[eé]veil des timers/i);
+  assert.match(source, /derni[eè]re mesure visible/i,
+    'the UI identifies the timer value as the last visible sample');
+  assert.match(source, /timers?.{0,120}(?:onglet|document)(?: est| reste| devient)? masqu[eé]/i,
+    'the UI explains that hidden-page timers are ignored by adaptation');
   assert.match(source, /ne mesure pas l’usage CPU global/i);
-  assert.match(source, /ne garantit aucun plafond/i);
+  assert.match(source, /ne garantit pas de vitesse de transfert/i);
 });
 
 test('upload chunks stay sequential and clamp configured chunk size to one MiB', async () => {
