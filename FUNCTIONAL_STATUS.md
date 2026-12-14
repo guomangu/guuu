@@ -18,6 +18,18 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 101 — refus de lecture automatique :** `NotAllowedError` affiche
+  l’instruction d’utiliser Lecture dans les contrôles natifs; seul le vrai
+  événement `play` confirme le démarrage et autorise ensuite les sauvegardes.
+  Les refus obsolètes, `AbortError` et erreurs génériques ne créent pas de faux
+  état; aucune reprise automatique. Phase 3 **220/220**; `tools/run_validation.py`
+  **6/6 suites PASS**; node-check et diff-check PASS. Audits Preview/backend/DB
+  sans changement nécessaire. BrowserOS revue **UI-only** avec `play()` stubé
+  et source média neutralisée : message visible, contrôles présents,
+  `PROGRESS_PUTS=0`, checkpoint inchangé; cette méthode ne valide pas le codec,
+  le pipeline média ou une vraie politique navigateur. Voir
+  [`QA_CYCLE101.md`](QA_CYCLE101.md).
+
 - **Cycle 100 — progression Media Center isolée par grant :** clés v2 stables
   par portée SHA‑256 en mémoire et chemin relatif; aucune URL ni grant ID brut
   dans `watch-progress.json`. Legacy path-only visible uniquement si son
@@ -184,7 +196,20 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-La preuve BrowserOS la plus récente est le Cycle 100 Media Center sur
+La preuve BrowserOS la plus récente est le Cycle 101 dans un onglet unique sur
+`http://127.0.0.1:32805/`, avec API de preview à
+`http://127.0.0.1:40253/peergos-api/v0` et fixtures synthétiques. Le test a
+neutralisé la source du média et remplacé `play()` par un rejet
+`NotAllowedError`, puis injecté `loadedmetadata` pour isoler l’état UI. Le
+message « Appuyez sur Lecture dans le lecteur pour démarrer la lecture. » est
+visible et `video.controls=true`; aucun démarrage média réel n’a été validé.
+`PROGRESS_PUTS=0`, `CATALOG_PUTS=2` (scans synthétiques) et
+`watch-progress.json` est resté inchangé. Le serveur preview et son état
+temporaire ont été arrêtés et purgés; aucun domaine public, runtime Peergos,
+grant réel, S3, média utilisateur ou appareil n’a été utilisé. Voir
+[`QA_CYCLE101.md`](QA_CYCLE101.md).
+
+La preuve BrowserOS précédente est le Cycle 100 Media Center sur
 `http://127.0.0.1:36033/` en preview synthétique loopback. Après scan de la
 fixture codec invalide, le snapshot et la capture montrent la rangée « Reprendre
 la lecture » avec le checkpoint legacy mono-grant. Aucun lecteur n’a été lancé;

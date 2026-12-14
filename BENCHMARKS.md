@@ -2565,3 +2565,35 @@ synthétique pour la reprise legacy mono-grant; la double carte UI multi-grants
 n’est pas exposée par le mock et reste vérifiée par Phase 3. Aucun lecteur ni
 PUT de progression pendant la revue. Les détails de CORS, du scan synthétique,
 des limites et de la purge sont dans [`QA_CYCLE100.md`](QA_CYCLE100.md).
+
+## Cycle 101 — expliquer le refus de lecture automatique
+
+L’appel à `HTMLMediaElement.play()` ne garantit pas que la lecture démarre : sa
+Promise peut être rejetée par une politique navigateur ou système, notamment
+avec `NotAllowedError`. Le [guide MDN sur `play()`](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/play)
+recommande de mettre l’interface en cohérence avec la Promise et rappelle que
+les navigateurs plus anciens peuvent ne rien retourner. Le billet [Chrome for
+Developers sur l’autoplay](https://developer.chrome.com/blog/autoplay/) décrit
+le refus `NotAllowedError` quand l’utilisateur n’a pas encore donné le geste
+requis. La pratique retenue est d’expliquer l’action native à effectuer, sans
+relancer, muter ou supposer une politique d’autoplay.
+
+Le message accessible apparaît seulement pour le média/session toujours actifs
+et reste visible jusqu’au vrai événement `play`. `AbortError`, les rejets
+obsolètes et les erreurs génériques de `play()` ne créent pas un état de succès
+ou d’échec média; le gestionnaire `onerror` garde son chemin codec. La
+progression n’est pas écrite avant `play`, même par le timer, `pause`, `ended`,
+`timeupdate` ou `pagehide`. L’audit Preview/backend/DB n’a trouvé aucune
+modification serveur ou schéma requise.
+
+Priorité retenue **I=7, A=10, E=2, S=35**. Phase 3 ciblée et complète :
+**220/220 PASS**; `tools/run_validation.py` : **6/6 suites PASS**;
+node-check et diff-check PASS. BrowserOS revue **UI-only** sur preview
+synthétique loopback : source neutralisée, `play()` stubé pour rejeter
+`NotAllowedError`, événement `loadedmetadata` injecté afin d’isoler l’interface.
+Le message exact est visible, `video.controls=true`, `PROGRESS_PUTS=0`,
+`CATALOG_PUTS=2` (scans synthétiques) et `watch-progress.json` est inchangé.
+Cette preuve ne valide ni une vraie politique navigateur, ni décodage/lecture
+du codec, ni le pipeline média. Serveur et données temporaires arrêtés/purgés;
+aucun domaine public, runtime Peergos, grant réel, S3, secret, appareil ou
+média utilisateur utilisé. Voir [`QA_CYCLE101.md`](QA_CYCLE101.md).
