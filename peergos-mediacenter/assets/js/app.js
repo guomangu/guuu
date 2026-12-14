@@ -1217,8 +1217,11 @@
       state.items = cachedItems.filter((item) => item && item.grantId && validIds.has(item.grantId));
       return state.items.length > 0;
     } catch (error) {
-      state.items = [];
-      return false;
+      // Keep the last complete catalogue visible after a transient or oversized
+      // cache response, but never retain records for grants that are no longer active.
+      const validIds = new Set(activeGrants().map((grant) => grant.grantId));
+      state.items = state.items.filter((item) => item && validIds.has(item.grantId));
+      return state.items.length > 0;
     }
   }
 
