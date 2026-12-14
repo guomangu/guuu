@@ -1278,6 +1278,16 @@ test('Media Center grants and folder listings stay within adaptive streamed JSON
     assert.equal(listing.files.length, 0);
     assert.equal(listing.subFolders.length, 0);
 
+    response = streamedJsonResponse(exactLengthDirectoryListing(listingCap), {
+      contentLength: null,
+      chunkBytes: 128 * 1024,
+    });
+    const uploadListing = await clientWindow.PeergosClient.listUploadFolder({
+      grantId: 'synthetic-grant', write: true, stale: false,
+    }, '');
+    assert.equal(uploadListing.files.length, 0);
+    assert.equal(uploadListing.subFolders.length, 0);
+
     const grantCap = clientWindow.PeergosClient.getApiResponseBudget('grants');
     response = streamedJsonResponse(exactLengthGrantList(grantCap), {
       contentLength: grantCap,
@@ -1286,7 +1296,11 @@ test('Media Center grants and folder listings stay within adaptive streamed JSON
     const grants = await clientWindow.PeergosClient.listGrants();
     assert.equal(grants.length, 1);
     assert.equal(grants[0].grantId, 'stale-grant');
-    assert.deepEqual(calls, ['/peergos-api/v0/folder/synthetic-grant/', '/peergos-api/v0/grants/']);
+    assert.deepEqual(calls, [
+      '/peergos-api/v0/folder/synthetic-grant/',
+      '/peergos-api/v0/folder/synthetic-grant/',
+      '/peergos-api/v0/grants/',
+    ]);
   });
 
   await t.test('directory response cap plus one is rejected even with absent or underreported Content-Length', async (t) => {
@@ -1313,6 +1327,44 @@ test('Media Center grants and folder listings stay within adaptive streamed JSON
         assert.ok(cancels > 0, 'the listing body is cancelled as soon as the real count exceeds the cap');
       });
     }
+  });
+
+  await t.test('upload destination listing uses the same cap and stops before any file upload', async () => {
+    let response;
+    const clientWindow = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    clientWindow.navigator = {};
+    const cap = clientWindow.PeergosClient.getApiResponseBudget('listing');
+    response = streamedJsonResponse(exactLengthDirectoryListing(cap + 1), {
+      contentLength: null,
+      chunkBytes: 256 * 1024,
+    });
+    await assert.rejects(clientWindow.PeergosClient.listUploadFolder({
+      grantId: 'synthetic-grant', write: true, stale: false,
+    }, ''), (error) => ['API_RESPONSE_TOO_LARGE', 'MEDIA_DIRECTORY_TOO_LARGE'].includes(error.code));
+
+    const uploads = [];
+    const queueClient = Object.assign({}, clientWindow.PeergosClient, {
+      async listUploadFolder(grant, relativePath) {
+        return clientWindow.PeergosClient.listUploadFolder(grant, relativePath);
+      },
+    });
+    response = streamedJsonResponse(exactLengthDirectoryListing(cap + 1), {
+      contentLength: null,
+      chunkBytes: 256 * 1024,
+    });
+    const { queue } = makeSyntheticUploadQueue({
+      options: {
+        client: queueClient,
+        fetchImpl: async (_url, request) => {
+          uploads.push(request);
+          return { ok: true, status: 201 };
+        },
+      },
+    });
+    queue.enqueue([syntheticVideoFile(1)]);
+    await queue.start(syntheticWritableGrant);
+    assert.equal(queue.getItems()[0].status, 'failed');
+    assert.equal(uploads.length, 0, 'an unverifiable oversized destination listing blocks the upload request');
   });
 
   await t.test('oversized declared response is rejected before the first read', async () => {
