@@ -142,7 +142,8 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
         self.assertEqual(set(manifest["fileExtensions"]), EXPECTED_EXTENSIONS)
         self.assertEqual(len(manifest["fileExtensions"]), len(EXPECTED_EXTENSIONS))
         self.assertEqual(set(manifest.get("mimeTypes", [])), {"application/pdf", "text/calendar"})
-        self.assertNotIn("text", manifest.get("fileTypes", []), "generic text association captures unrelated files")
+        self.assertEqual(set(manifest.get("fileTypes", [])), {"audio", "text", "video"})
+        self.assertEqual(len(manifest["fileTypes"]), 3)
         self.assertTrue((self.app_dir / "assets/index.html").is_file())
         self.assertEqual(
             (self.first / "INSTALLATION.md").read_bytes(),
@@ -232,6 +233,25 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
         with self.assertRaises(suite_bundle.BundleError):
             suite_bundle.build_bundle(source, rejected_permissions)
         self.assertFalse(rejected_permissions.exists())
+        manifest_path.write_bytes(original_manifest)
+
+        for label, file_types in (
+            ("missing", None),
+            ("duplicate", ["audio", "audio", "text", "video"]),
+            ("invalid", ["audio", "text", "video", "shell"]),
+            ("extra", ["audio", "image", "text", "video"]),
+            ("incomplete", ["audio", "text"]),
+        ):
+            changed = json.loads(original_manifest)
+            if file_types is None:
+                changed.pop("fileTypes", None)
+            else:
+                changed["fileTypes"] = file_types
+            manifest_path.write_text(json.dumps(changed), encoding="utf-8")
+            rejected_types = self.temp_root / f"reject-file-types-{label}"
+            with self.subTest(file_types=label), self.assertRaises(suite_bundle.BundleError):
+                suite_bundle.build_bundle(source, rejected_types)
+            self.assertFalse(rejected_types.exists())
         manifest_path.write_bytes(original_manifest)
 
         index_path = suite / "assets/index.html"
