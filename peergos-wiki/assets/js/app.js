@@ -6,6 +6,8 @@
   const $ = (selector) => document.querySelector(selector);
   const state = { grants: [], files: [], current: null, dirty: false, directFolder: null };
   const MAX_PREVIEW_CHARACTERS = 100000;
+  const MAX_PREVIEW_LINES = 2000;
+  const MAX_PREVIEW_NODES = 1200;
 
   function setStatus(message, kind = 'info') {
     const node = $('#status'); node.textContent = message; node.dataset.kind = kind;
@@ -140,9 +142,33 @@
     } catch { return null; }
   }
 
-  function appendInline(parent, source, depth = 0) {
+  function appendPreviewNode(parent, node, budget) {
+    const limit = budget.reserveNotice ? MAX_PREVIEW_NODES : MAX_PREVIEW_NODES - 2;
+    if (budget.nodes >= limit) {
+      budget.exhausted = true;
+      return false;
+    }
+    parent.append(node);
+    budget.nodes += 1;
+    return true;
+  }
+
+  function canAppendPreviewNodes(budget, count) {
+    const limit = budget.reserveNotice ? MAX_PREVIEW_NODES : MAX_PREVIEW_NODES - 2;
+    if (budget.nodes + count > limit) {
+      budget.exhausted = true;
+      return false;
+    }
+    return true;
+  }
+
+  function appendPreviewText(parent, value, budget) {
+    return appendPreviewNode(parent, document.createTextNode(String(value)), budget);
+  }
+
+  function appendInline(parent, source, budget, depth = 0) {
     const text = String(source);
-    if (depth >= 8) { parent.append(document.createTextNode(text)); return; }
+    if (depth >= 8) return appendPreviewText(parent, text, budget);
 
     // This small tokenizer recognizes only complete tokens. An unmatched delimiter
     // therefore remains part of a text node instead of being dropped or interpreted.
@@ -152,72 +178,103 @@
     while ((match = tokens.exec(text))) {
       if (match[2] !== undefined && match.index > 0 && text[match.index - 1] === '!') {
         const imageStart = match.index - 1;
-        if (imageStart > cursor) parent.append(document.createTextNode(text.slice(cursor, imageStart)));
-        parent.append(document.createTextNode(`!${match[0]}`));
+        if (imageStart > cursor && !appendPreviewText(parent, text.slice(cursor, imageStart), budget)) return false;
+        if (!appendPreviewText(parent, `!${match[0]}`, budget)) return false;
         cursor = tokens.lastIndex;
         continue;
       }
-      if (match.index > cursor) parent.append(document.createTextNode(text.slice(cursor, match.index)));
+      if (match.index > cursor && !appendPreviewText(parent, text.slice(cursor, match.index), budget)) return false;
       const raw = match[0];
       const formattedText = match[4] === undefined ? match[5] : match[4];
       if (formattedText !== undefined && (/^\s|\s$/.test(formattedText))) {
-        parent.append(document.createTextNode(raw));
+        if (!appendPreviewText(parent, raw, budget)) return false;
         cursor = tokens.lastIndex;
         continue;
       }
       if (match[1] !== undefined) {
-        const code = document.createElement('code'); code.textContent = match[1]; parent.append(code);
+        const code = document.createElement('code');
+        if (!appendPreviewNode(parent, code, budget) || !appendPreviewText(code, match[1], budget)) return false;
       } else if (match[2] !== undefined) {
         const href = safeLinkUrl(match[3]);
-        if (!href) parent.append(document.createTextNode(raw));
+        if (!href) {
+          if (!appendPreviewText(parent, raw, budget)) return false;
+        }
         else {
           const anchor = document.createElement('a');
           anchor.href = href; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer';
-          appendInline(anchor, match[2], depth + 1); parent.append(anchor);
+          if (!appendPreviewNode(parent, anchor, budget) || !appendInline(anchor, match[2], budget, depth + 1)) return false;
         }
       } else if (match[4] !== undefined) {
         const strong = document.createElement('strong');
-        appendInline(strong, match[4], depth + 1); parent.append(strong);
+        if (!appendPreviewNode(parent, strong, budget) || !appendInline(strong, match[4], budget, depth + 1)) return false;
       } else {
         const emphasis = document.createElement('em');
-        appendInline(emphasis, match[5], depth + 1); parent.append(emphasis);
+        if (!appendPreviewNode(parent, emphasis, budget) || !appendInline(emphasis, match[5], budget, depth + 1)) return false;
       }
       cursor = tokens.lastIndex;
     }
-    if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
+    if (cursor < text.length && !appendPreviewText(parent, text.slice(cursor), budget)) return false;
+    return !budget.exhausted;
+  }
+
+  function nextPreviewLine(source, offset) {
+    const newline = source.indexOf('\n', offset);
+    const carriage = source.indexOf('\r', offset);
+    let end = source.length;
+    if (newline !== -1) end = Math.min(end, newline);
+    if (carriage !== -1) end = Math.min(end, carriage);
+    if (end === source.length) return { text: source.slice(offset), nextOffset: source.length + 1, hasNext: false };
+    const width = source[end] === '\r' && source[end + 1] === '\n' ? 2 : 1;
+    return { text: source.slice(offset, end), nextOffset: end + width, hasNext: true };
   }
 
   function renderPreview(markdown, previewTarget = $('#preview')) {
     if (!previewTarget || typeof previewTarget.replaceChildren !== 'function') return;
     previewTarget.replaceChildren();
     const fullSource = String(markdown);
-    const truncated = fullSource.length > MAX_PREVIEW_CHARACTERS;
+    const charactersTruncated = fullSource.length > MAX_PREVIEW_CHARACTERS;
     let source = fullSource.slice(0, MAX_PREVIEW_CHARACTERS);
     // Avoid ending the preview on half of a UTF-16 surrogate pair.
     const lastCodeUnit = source.charCodeAt(source.length - 1);
-    if (truncated && lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF) source = source.slice(0, -1);
-    const lines = source.replace(/\r\n?/g, '\n').split('\n');
+    if (charactersTruncated && lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF) source = source.slice(0, -1);
+    const budget = { nodes: 0, exhausted: false, reserveNotice: false };
+    let offset = 0;
+    let linesScanned = 0;
+    let linesTruncated = false;
     let list = null;
     let listType = null;
     let hasContent = false;
 
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
+    while (offset <= source.length && linesScanned < MAX_PREVIEW_LINES && !budget.exhausted) {
+      const current = nextPreviewLine(source, offset);
+      const line = current.text;
+      offset = current.nextOffset;
+      linesScanned += 1;
       const fence = line.match(/^ {0,3}(`{3,})(.*)$/);
       if (fence) {
         const fenceLength = fence[1].length;
         const codeLines = [];
-        index += 1;
         let closedFence = false;
-        while (index < lines.length) {
-          const closingFence = lines[index].match(/^ {0,3}(`+)\s*$/);
+        let hasNext = current.hasNext;
+        while (hasNext && linesScanned < MAX_PREVIEW_LINES) {
+          const codeLine = nextPreviewLine(source, offset);
+          offset = codeLine.nextOffset;
+          linesScanned += 1;
+          hasNext = codeLine.hasNext;
+          const closingFence = codeLine.text.match(/^ {0,3}(`+)\s*$/);
           if (closingFence && closingFence[1].length >= fenceLength) { closedFence = true; break; }
-          codeLines.push(lines[index]); index += 1;
+          codeLines.push(codeLine.text);
         }
         if (!closedFence) codeLines.unshift(line);
         const pre = document.createElement('pre'); const code = document.createElement('code');
-        code.textContent = codeLines.join('\n'); pre.append(code); previewTarget.append(pre); hasContent = true;
+        const codeText = codeLines.join('\n');
+        if (!canAppendPreviewNodes(budget, codeText ? 3 : 2)
+          || !appendPreviewNode(previewTarget, pre, budget)
+          || !appendPreviewNode(pre, code, budget)
+          || (codeText && !appendPreviewText(code, codeText, budget))) break;
+        hasContent = true;
         list = null; listType = null;
+        if (!closedFence && linesScanned >= MAX_PREVIEW_LINES && offset <= source.length) linesTruncated = true;
         continue;
       }
 
@@ -229,9 +286,13 @@
         if (!list || listType !== nextType) {
           list = document.createElement(nextType);
           if (ordered && Number(ordered[1]) !== 1) list.setAttribute('start', String(Number(ordered[1])));
-          previewTarget.append(list); listType = nextType;
+          if (!canAppendPreviewNodes(budget, 2)) break;
+          if (!appendPreviewNode(previewTarget, list, budget)) break;
+          listType = nextType;
         }
-        const item = document.createElement('li'); appendInline(item, bullet ? bullet[1] : ordered[2]); list.append(item); hasContent = true;
+        const item = document.createElement('li');
+        if (!appendPreviewNode(list, item, budget) || !appendInline(item, bullet ? bullet[1] : ordered[2], budget)) break;
+        hasContent = true;
         continue;
       }
       list = null; listType = null;
@@ -241,21 +302,37 @@
       else if (/^>\s?/.test(line)) node = document.createElement('blockquote');
       else node = document.createElement('p');
       const body = heading ? heading[2] : /^>\s?/.test(line) ? line.replace(/^>\s?/, '') : line;
-      appendInline(node, body); previewTarget.append(node); hasContent = true;
+      if (!appendPreviewNode(previewTarget, node, budget) || !appendInline(node, body, budget)) break;
+      hasContent = true;
     }
 
+    if (linesScanned >= MAX_PREVIEW_LINES && offset <= source.length) linesTruncated = true;
+
     if (!hasContent) {
-      const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = 'Aperçu vide.'; previewTarget.append(empty);
+      const empty = document.createElement('p'); empty.className = 'empty';
+      if (appendPreviewNode(previewTarget, empty, budget)) appendPreviewText(empty, 'Aperçu vide.', budget);
     }
+    const truncated = charactersTruncated || linesTruncated || budget.exhausted;
     if (truncated) {
+      const reasons = [];
+      if (charactersTruncated) reasons.push(`${MAX_PREVIEW_CHARACTERS.toLocaleString('fr-FR')} caractères`);
+      if (linesTruncated) reasons.push(`${MAX_PREVIEW_LINES.toLocaleString('fr-FR')} lignes`);
+      if (budget.exhausted) reasons.push(`${MAX_PREVIEW_NODES.toLocaleString('fr-FR')} nœuds`);
       const notice = document.createElement('p'); notice.className = 'preview-truncated'; notice.setAttribute('role', 'status');
-      notice.textContent = `Aperçu limité aux ${MAX_PREVIEW_CHARACTERS.toLocaleString('fr-FR')} premiers caractères. Le texte complet reste disponible dans l’éditeur et pour l’enregistrement.`;
-      previewTarget.append(notice);
+      budget.reserveNotice = true;
+      appendPreviewNode(previewTarget, notice, budget);
+      appendPreviewText(notice, `Aperçu limité (${reasons.join(', ')}). Le texte complet reste disponible dans l’éditeur et pour l’enregistrement.`, budget);
     }
+    return { linesScanned, nodesAppended: budget.nodes, truncated };
   }
 
   // Expose the renderer as a small, dependency-free test surface.
-  window.WikiMarkdownPreview = Object.freeze({ render: renderPreview, maxCharacters: MAX_PREVIEW_CHARACTERS });
+  window.WikiMarkdownPreview = Object.freeze({
+    render: renderPreview,
+    maxCharacters: MAX_PREVIEW_CHARACTERS,
+    maxLines: MAX_PREVIEW_LINES,
+    maxNodes: MAX_PREVIEW_NODES
+  });
 
   function updateDirty() {
     state.dirty = true;
