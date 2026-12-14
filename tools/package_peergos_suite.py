@@ -166,19 +166,19 @@ def _check_local_ref(source: Path, value: str, root: Path, allowed: set[str]) ->
 
 
 def _validate_suite_assets(root: Path, manifest: dict[str, Any], files: tuple[str, ...]) -> None:
-    import html.parser
+    import html.parser as html_parser
 
     html_path = root / "assets/index.html"
     if not _safe_file(html_path, root):
         raise BundleError("The unified app entry point is missing or unsafe.")
     try:
-        html = html_path.read_text(encoding="utf-8")
+        html_content = html_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         raise BundleError("The unified app entry point must be UTF-8.") from None
-    if "<html" not in html.lower() or "<body" not in html.lower():
+    if "<html" not in html_content.lower() or "<body" not in html_content.lower():
         raise BundleError("The unified app entry point must be a complete HTML document.")
 
-    class Refs(html.parser.HTMLParser):
+    class Refs(html_parser.HTMLParser):
         def __init__(self) -> None:
             super().__init__(convert_charrefs=True)
             self.refs: list[str] = []
@@ -210,7 +210,7 @@ def _validate_suite_assets(root: Path, manifest: dict[str, Any], files: tuple[st
                 self.inline_css.append(data)
 
     parser = Refs()
-    parser.feed(html)
+    parser.feed(html_content)
     if parser.has_base:
         raise BundleError("A base element makes suite-relative asset resolution ambiguous.")
     allowed = set(files)
