@@ -36,6 +36,7 @@ class ProjectValidationRunnerTests(unittest.TestCase):
                 "Preview (all unittest modules)",
                 "Phase 5 safe local tests (mocked runner and configuration)",
                 "Peergos manifest permission audit",
+                "Peergos Custom Apps installation bundle",
             ],
         )
         self.assertEqual(
@@ -84,6 +85,10 @@ class ProjectValidationRunnerTests(unittest.TestCase):
         self.assertEqual(
             suites[5].command,
             ("python-test", "-B", "tools/audit_peergos_permissions.py"),
+        )
+        self.assertEqual(
+            suites[6].command,
+            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_peergos_app_bundle"),
         )
         rendered = " ".join(" ".join(suite.command) for suite in suites)
         for excluded in (
