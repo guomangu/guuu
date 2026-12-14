@@ -4771,7 +4771,7 @@ test('Media Center failed PUT retry merges a fresh remote document before writin
   assert.equal(writes[1].value.items['Film/added-remotely.mkv'].positionSeconds, 41, 'new remote data survives');
 });
 
-test('Media Center failed PUT retry leaves the write pending when its reload GET fails', async () => {
+test('Media Center failed PUT retry preserves the latest immutable pending snapshot when its reload GET fails', async () => {
   const { hooks, elements } = loadProgressPersistenceHarness();
   const item = { grantId: 'get-retry-grant', mediaPath: 'Film/get-retry.mkv' };
   await prepareProgressTestItems(hooks, [item]);
@@ -4796,9 +4796,25 @@ test('Media Center failed PUT retry leaves the write pending when its reload GET
   assert.equal(await hooks.retryProgressState(), false, 'a failed refresh cannot authorize another PUT');
   assert.equal(reads, 2);
   assert.equal(writes.length, 1, 'no second PUT is sent until the reload succeeds');
-  assert.ok(hooks.state.progressPendingSnapshot, 'the complete local snapshot remains pending');
+  const pendingAtReadFailure = hooks.state.progressPendingSnapshot;
+  assert.strictEqual(pendingAtReadFailure, hooks.state.progress, 'the pending snapshot shares the immutable progress state');
+  assert.equal(pendingAtReadFailure.items[hooks.getProgressStorageKey(item)].positionSeconds, 31);
   assert.equal(elements.get('#progress-state-warning').hidden, false, 'the failed refresh remains visible');
   assert.equal(elements.get('#retry-progress-state').disabled, false, 'Retry remains available');
+
+  await hooks.persistProgress(item, { currentTime: 42, duration: 120, ended: false });
+  assert.strictEqual(hooks.state.progressPendingSnapshot, hooks.state.progress, 'a newer checkpoint replaces the pending snapshot while writes are blocked');
+  assert.notStrictEqual(hooks.state.progressPendingSnapshot, pendingAtReadFailure, 'progress updates replace, rather than mutate, the captured state');
+  assert.equal(pendingAtReadFailure.items[hooks.getProgressStorageKey(item)].positionSeconds, 31, 'the failed-read snapshot remains unchanged');
+  assert.equal(hooks.state.progressPendingSnapshot.items[hooks.getProgressStorageKey(item)].positionSeconds, 42);
+  assert.equal(writes.length, 1, 'a blocked writer does not send the newer checkpoint before a successful reload');
+
+  assert.equal(await hooks.retryProgressState(), true, 'a later successful reload can retry the newest pending checkpoint');
+  assert.equal(reads, 3);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].value.items[hooks.getProgressStorageKey(item)].positionSeconds, 42);
+  assert.equal(elements.get('#progress-state-warning').hidden, true, 'a successful retry clears the warning');
+  assert.equal(hooks.state.progressSaveBlocked, false, 'successful retry clears the blocked state');
 });
 
 test('Media Center completed-state conflicts use timestamps and favor completion on ties or invalid times', async (t) => {
@@ -4903,7 +4919,7 @@ test('Media Center local completion conflicts use timestamps and favor completio
   }
 });
 
-test('Media Center progress PUTs are serialized and coalesce pending snapshots to the latest position', async () => {
+test('Media Center progress PUTs keep captured immutable snapshots and coalesce pending updates', async () => {
   const { hooks } = loadProgressPersistenceHarness();
   const item = { grantId: 'queue-grant', mediaPath: 'Film/queue.mkv' };
   const [key] = await prepareProgressTestItems(hooks, [item]);
@@ -4914,33 +4930,48 @@ test('Media Center progress PUTs are serialized and coalesce pending snapshots t
   hooks.state.client = {
     async readData() { return { items: {} }; },
     writeData(name, value) {
-      const snapshot = progressSnapshot(value);
       activeWrites += 1;
       maximumActiveWrites = Math.max(maximumActiveWrites, activeWrites);
-      return new Promise((resolve) => writes.push({ name, snapshot, complete() { activeWrites -= 1; persisted = snapshot; resolve(200); } }));
+      return new Promise((resolve) => writes.push({ name, value, complete() { activeWrites -= 1; persisted = progressSnapshot(value); resolve(200); } }));
     },
   };
   await hooks.loadProgress();
   hooks.state.activeMedia = item;
   const player = { currentTime: 11, duration: 120, ended: false };
   const first = hooks.persistProgress(item, player);
+  assert.equal(writes.length, 1, 'the first checkpoint starts exactly one PUT');
+  const firstWrite = writes[0].value;
+  const firstWriteAtCapture = progressSnapshot(firstWrite);
+  assert.strictEqual(firstWrite, hooks.state.progress, 'writeData receives the immutable progress state without a stringify/parse clone');
+  assert.equal(firstWrite.items[key].positionSeconds, 11);
+
   player.currentTime = 22;
   const second = hooks.persistProgress(item, player);
   player.currentTime = 33;
   const third = hooks.persistProgress(item, player);
 
   assert.equal(writes.length, 1, 'only one PUT may be active before its deferred response');
-  assert.equal(writes[0].snapshot.items[key].positionSeconds, 11);
+  assert.strictEqual(hooks.state.progressPendingSnapshot, hooks.state.progress, 'the pending snapshot shares the current immutable state');
+  assert.equal(JSON.stringify(firstWrite), JSON.stringify(firstWriteAtCapture), 'the first in-flight snapshot remains unchanged while pending updates are coalesced');
+
+  player.currentTime = 44;
+  const fourth = hooks.persistProgress(item, player);
+  assert.notStrictEqual(hooks.state.progress, firstWrite, 'a later checkpoint creates a new progress state');
+  assert.strictEqual(hooks.state.progressPendingSnapshot, hooks.state.progress, 'the latest update replaces the pending snapshot');
+  assert.equal(JSON.stringify(firstWrite), JSON.stringify(firstWriteAtCapture), 'a newer checkpoint cannot mutate the in-flight write');
+
   writes[0].complete();
   for (let turn = 0; turn < 10 && writes.length < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(writes.length, 2, 'pending updates are coalesced into one follow-up PUT');
-  assert.equal(writes[1].snapshot.items[key].positionSeconds, 33);
+  assert.strictEqual(writes[1].value, hooks.state.progress, 'the follow-up PUT uses the latest immutable state');
+  assert.equal(writes[1].value.items[key].positionSeconds, 44);
+  assert.equal(JSON.stringify(firstWrite), JSON.stringify(firstWriteAtCapture), 'coalescing does not mutate an already captured PUT');
   writes[1].complete();
-  await Promise.all([first, second, third]);
+  await Promise.all([first, second, third, fourth]);
 
   assert.equal(maximumActiveWrites, 1, 'there must never be overlapping progress PUTs');
   assert.equal(activeWrites, 0);
-  assert.equal(persisted.items[key].positionSeconds, 33, 'the latest checkpoint must win');
+  assert.equal(persisted.items[key].positionSeconds, 44, 'the latest checkpoint must win');
 });
 
 test('Media Center primary navigation exposes exactly the current page without false current states', async () => {
