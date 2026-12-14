@@ -182,6 +182,31 @@ function byteChunks(bytes, splitOffsets = []) {
   return chunks;
 }
 
+function makeBoundedJsonResponse(value, options = {}) {
+  const { contentLength, targetBytes, rawText, splitOffsets = [], bodyMode = 'stream', status = 200 } = options;
+  const encoder = new TextEncoder();
+  let text = rawText === undefined ? JSON.stringify(value) : rawText;
+  let bytes = encoder.encode(text);
+  if (targetBytes !== undefined) {
+    assert.ok(bytes.byteLength <= targetBytes, 'JSON payload fits the requested exact response size');
+    text += ' '.repeat(targetBytes - bytes.byteLength);
+    bytes = encoder.encode(text);
+    assert.equal(bytes.byteLength, targetBytes);
+  }
+  const declaredLength = Object.hasOwn(options, 'contentLength') ? contentLength : bytes.byteLength;
+  const stream = makeStreamResponse(byteChunks(bytes, splitOffsets), {
+    contentLength: declaredLength,
+    bodyMode,
+    status,
+  });
+  stream.state.jsonCalls = 0;
+  stream.response.json = async () => {
+    stream.state.jsonCalls += 1;
+    throw new Error('Une réponse JSON Wiki doit être lue progressivement et avec une limite, jamais via Response.json().');
+  };
+  return { ...stream, bytes, text };
+}
+
 function textAtUtf8ByteLength(byteLength) {
   const prefix = 'Wiki café — ';
   const suffix = '🙂é';
@@ -192,7 +217,7 @@ function textAtUtf8ByteLength(byteLength) {
   return value;
 }
 
-function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [], initialText = '# Initial', deviceMemory, fetchHandler, textEncoderClass = TextEncoder } = {}) {
+function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [], initialText = '# Initial', deviceMemory, fetchHandler, textEncoderClass = TextEncoder, exposeTestInternals = false } = {}) {
   const elements = new Map();
   const documentListeners = new Map();
   const requests = [];
@@ -249,14 +274,21 @@ function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [
       return { ok: true, status: 200, headers: { get() { return null; } }, body: null, async json() { return {}; } };
     }
     if (String(url).split('?')[0] === '/peergos-api/v0/notes') {
-      return { ok: true, status: 200, headers: { get() { return null; } }, body: null, async json() { return { files: folderFiles, subFolders: [] }; } };
+      const listing = new TextEncoder().encode(JSON.stringify({ files: folderFiles, subFolders: [] }));
+      return makeStreamResponse([listing], { contentLength: listing.byteLength }).response;
     }
     const bytes = new TextEncoder().encode(initialText);
     return makeStreamResponse([bytes], { contentLength: bytes.byteLength }).response;
   };
   const navigator = { language: 'fr' };
   if (deviceMemory !== undefined) navigator.deviceMemory = deviceMemory;
-  vm.runInNewContext(fs.readFileSync(appPath, 'utf8'), {
+  let appSource = fs.readFileSync(appPath, 'utf8');
+  if (exposeTestInternals) {
+    const closureEnd = appSource.lastIndexOf('})();');
+    assert.notEqual(closureEnd, -1, 'Wiki app remains a single closure for test-only VM instrumentation');
+    appSource = `${appSource.slice(0, closureEnd)}window.__wikiTestInternals = { state, loadDirectContext };\n${appSource.slice(closureEnd)}`;
+  }
+  vm.runInNewContext(appSource, {
     window,
     document: appDocument,
     location: { search },
@@ -422,7 +454,7 @@ test('Wiki enforces actual streamed bytes when Content-Length is absent or under
       search: '?path=%2Fnotes',
       folderFiles: ['prior.md', 'oversized.md'],
       fetchHandler(request) {
-        if (request.url === '/peergos-api/v0/notes') return makeJsonResponse({ files: ['prior.md', 'oversized.md'], subFolders: [] });
+        if (request.url === '/peergos-api/v0/notes') return makeBoundedJsonResponse({ files: ['prior.md', 'oversized.md'], subFolders: [] }).response;
         if (request.url.endsWith('/prior.md')) return prior.response;
         if (request.url.endsWith('/oversized.md')) return oversized.response;
         return makeJsonResponse({});
@@ -455,7 +487,7 @@ test('Wiki fails closed when a note response has no usable readable stream', asy
       search: '?path=%2Fnotes',
       folderFiles: ['prior.md', 'missing-stream.md'],
       fetchHandler(request) {
-        if (request.url === '/peergos-api/v0/notes') return makeJsonResponse({ files: ['prior.md', 'missing-stream.md'], subFolders: [] });
+        if (request.url === '/peergos-api/v0/notes') return makeBoundedJsonResponse({ files: ['prior.md', 'missing-stream.md'], subFolders: [] }).response;
         if (request.url.endsWith('/prior.md')) return prior.response;
         if (request.url.endsWith('/missing-stream.md')) return missing.response;
         return makeJsonResponse({});
@@ -488,7 +520,7 @@ test('Wiki rejects malformed UTF-8 split across chunks and preserves the open no
     search: '?path=%2Fnotes',
     folderFiles: ['prior.md', 'malformed.md'],
     fetchHandler(request) {
-      if (request.url === '/peergos-api/v0/notes') return makeJsonResponse({ files: ['prior.md', 'malformed.md'], subFolders: [] });
+      if (request.url === '/peergos-api/v0/notes') return makeBoundedJsonResponse({ files: ['prior.md', 'malformed.md'], subFolders: [] }).response;
       if (request.url.endsWith('/prior.md')) return prior.response;
       if (request.url.endsWith('/malformed.md')) return malformed.response;
       return makeJsonResponse({});
@@ -714,6 +746,11 @@ function rowTitle(row) {
   return row.children.find((item) => item.tagName === 'BUTTON')?.textContent;
 }
 
+function visibleWikiTitles(harness) {
+  const list = harness.elements.get('#file-list');
+  return list ? fileListRows(list).map(rowTitle) : [];
+}
+
 async function openDirectWikiFolder(folderFiles) {
   const harness = editorHarness({ search: '?path=%2Fnotes', folderFiles });
   const initialize = harness.documentListeners.get('DOMContentLoaded');
@@ -721,6 +758,314 @@ async function openDirectWikiFolder(folderFiles) {
   await initialize();
   return harness;
 }
+
+function directoryBudget(window, deviceMemory) {
+  const budget = window.WikiDirectoryResourceBudget;
+  assert.ok(budget, 'Wiki exposes the immutable directory response and scan budget');
+  assert.equal(typeof budget.select, 'function');
+  const selected = budget.select(deviceMemory);
+  const maxResponseBytes = selected.maxResponseBytes ?? budget.maxResponseBytes;
+  const maxScanBytes = selected.maxScanBytes ?? budget.maxScanBytes;
+  assert.ok(Number.isSafeInteger(maxResponseBytes) && maxResponseBytes > 0);
+  assert.ok(Number.isSafeInteger(maxScanBytes) && maxScanBytes >= maxResponseBytes);
+  assert.ok(maxResponseBytes <= budget.hardMaxResponseBytes);
+  assert.ok(maxScanBytes <= budget.hardMaxScanBytes);
+  return { ...budget, ...selected, maxResponseBytes, maxScanBytes };
+}
+
+test('Wiki directory budget has a per-response cap, a cumulative scan cap and hard limits', () => {
+  const { window } = rendererHarness();
+  const profiles = [
+    [undefined, 'unknown', 1 * 1024 * 1024],
+    [2, 'constrained', 1 * 1024 * 1024],
+    [4, 'low', 2 * 1024 * 1024],
+    [8, 'moderate', 4 * 1024 * 1024],
+    [16, 'capable', 8 * 1024 * 1024],
+  ];
+  for (const [deviceMemory, profile, maxScanBytes] of profiles) {
+    const selected = directoryBudget(window, deviceMemory);
+    assert.equal(selected.profile, profile);
+    assert.equal(selected.maxResponseBytes, 256 * 1024);
+    assert.equal(selected.maxScanBytes, maxScanBytes);
+  }
+  const budget = directoryBudget(window, undefined);
+  assert.equal(budget.maxResponseBytes, 256 * 1024, 'each JSON grants/listing response uses the approved 256 KiB cap');
+  assert.equal(budget.hardMaxResponseBytes, 256 * 1024);
+  assert.equal(budget.hardMaxScanBytes, 8 * 1024 * 1024);
+  assert.ok(Object.isFrozen(window.WikiDirectoryResourceBudget), 'the public budget seam is immutable');
+});
+
+test('Wiki accepts a valid folder listing whose streamed JSON is exactly the per-response cap', async () => {
+  const { window } = rendererHarness();
+  const { maxResponseBytes } = directoryBudget(window, undefined);
+  const listing = makeBoundedJsonResponse({ files: ['exact.md'], subFolders: [] }, {
+    targetBytes: maxResponseBytes,
+    splitOffsets: [1, 8192, maxResponseBytes - 1],
+  });
+  const harness = editorHarness({
+    search: '?path=%2Fnotes',
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/notes') return listing.response;
+      return makeBoundedJsonResponse('# exact').response;
+    },
+  });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+
+  assert.deepEqual(visibleWikiTitles(harness), ['exact.md']);
+  assert.equal(listing.state.canceled, false);
+  assert.equal(listing.state.jsonCalls, 0, 'the successful listing was parsed from the bounded stream');
+  assert.ok(listing.state.reads >= 2, 'the exact-limit response was split across stream reads');
+});
+
+test('Wiki cancels a listing with oversized Content-Length before reading it', async () => {
+  const { window } = rendererHarness();
+  const { maxResponseBytes } = directoryBudget(window, undefined);
+  const oversized = makeBoundedJsonResponse({ files: ['hidden.md'], subFolders: [] }, {
+    contentLength: maxResponseBytes + 1,
+  });
+  const harness = editorHarness({
+    search: '?path=%2Fnotes',
+    fetchHandler: () => oversized.response,
+  });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+
+  assert.equal(oversized.state.reads, 0, 'Content-Length is a precheck and avoids reading an already oversized body');
+  assert.equal(oversized.state.bodyCanceled, true, 'the rejected response body is canceled immediately');
+  assert.equal(oversized.state.jsonCalls, 0);
+  assert.deepEqual(visibleWikiTitles(harness), []);
+  assert.match(harness.elements.get('#status').textContent, /limite|taille|gros|ressource|budget/i);
+});
+
+test('Wiki prechecks oversized grants and folder-picker responses before reading either stream', async () => {
+  const { window } = rendererHarness();
+  const { maxResponseBytes } = directoryBudget(window, undefined);
+  for (const route of ['/peergos-api/v0/grants/', '/peergos-api/v0/folders?persist=true']) {
+    const oversized = makeBoundedJsonResponse([{ grantId: 'untrusted', stale: false, write: true }], {
+      contentLength: maxResponseBytes + 1,
+    });
+    const harness = editorHarness({
+      search: '?path=%2Fnotes',
+      fetchHandler(request) {
+        if (request.url === '/peergos-api/v0/notes') return makeBoundedJsonResponse({ files: ['prior.md'], subFolders: [] }).response;
+        if (request.url === route) return oversized.response;
+        return makeBoundedJsonResponse('# prior').response;
+      },
+    });
+    await harness.documentListeners.get('DOMContentLoaded')();
+    assert.deepEqual(visibleWikiTitles(harness), ['prior.md']);
+
+    if (route.endsWith('/grants/')) await harness.elements.get('#refresh').dispatch('click');
+    else await harness.elements.get('#choose-folder').dispatch('click');
+
+    assert.equal(oversized.state.reads, 0, `${route}: Content-Length avoids body reads`);
+    assert.equal(oversized.state.bodyCanceled, true, `${route}: oversized response body is canceled`);
+    assert.equal(oversized.state.jsonCalls, 0);
+    assert.deepEqual(visibleWikiTitles(harness), ['prior.md'], `${route}: current catalogue survives the rejected response`);
+    assert.match(harness.elements.get('#status').textContent, /limite|taille|gros|ressource|budget/i);
+  }
+});
+
+test('Wiki enforces actual listing bytes when Content-Length is missing or invalid', async () => {
+  const { window } = rendererHarness();
+  const { maxResponseBytes } = directoryBudget(window, undefined);
+  const tooLarge = { files: ['hidden.md'], subFolders: [] };
+  for (const contentLength of [undefined, 'not-a-number']) {
+    const oversized = makeBoundedJsonResponse(tooLarge, {
+      contentLength,
+      targetBytes: maxResponseBytes + 1,
+      splitOffsets: [maxResponseBytes],
+    });
+    const harness = editorHarness({ search: '?path=%2Fnotes', fetchHandler: () => oversized.response });
+
+    await harness.documentListeners.get('DOMContentLoaded')();
+
+    assert.equal(oversized.state.canceled, true, `${String(contentLength)}: runtime byte counting cancels the over-limit response`);
+    assert.equal(oversized.state.released, true);
+    assert.ok(oversized.state.reads > 0, 'missing or malformed length does not bypass runtime accounting');
+    assert.equal(oversized.state.jsonCalls, 0);
+    assert.deepEqual(visibleWikiTitles(harness), []);
+    assert.match(harness.elements.get('#status').textContent, /limite|taille|gros|ressource|budget/i);
+  }
+});
+
+test('Wiki reads grants, folder picker and folder listings through bounded JSON streams only', async () => {
+  const { window } = rendererHarness();
+  const { maxResponseBytes } = directoryBudget(window, undefined);
+  const responses = [];
+  const exact = (value) => {
+    const response = makeBoundedJsonResponse(value, { targetBytes: maxResponseBytes, splitOffsets: [4096] });
+    responses.push(response);
+    return response.response;
+  };
+  const harness = editorHarness({
+    search: '',
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/grants/') return exact([{ grantId: 'existing', stale: false, write: true }]);
+      if (request.url === '/peergos-api/v0/folders?persist=true') return exact([{ grantId: 'picked', stale: false, write: true }]);
+      if (request.url === '/peergos-api/v0/folder/existing/') return exact({ files: ['existing.md'], subFolders: [] });
+      if (request.url === '/peergos-api/v0/folder/picked/') return exact({ files: ['picked.md'], subFolders: [] });
+      if (request.url.endsWith('.md')) return makeBoundedJsonResponse('# note').response;
+      return makeBoundedJsonResponse({}).response;
+    },
+  });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+  assert.deepEqual(fileListRows(harness.elements.get('#file-list')).map(rowTitle), ['existing.md']);
+  await harness.elements.get('#choose-folder').dispatch('click');
+
+  assert.deepEqual(fileListRows(harness.elements.get('#file-list')).map(rowTitle), ['picked.md']);
+  assert.equal(responses.length, 4, 'the grants endpoint, picker endpoint and both folder listings were exercised');
+  for (const response of responses) {
+    assert.equal(response.state.jsonCalls, 0, 'bounded routes never call Response.json()');
+    assert.ok(response.state.reads > 0);
+    assert.equal(response.state.canceled, false);
+  }
+});
+
+test('Wiki scan budget is cumulative across listings and preserves the previous direct catalogue and context', async () => {
+  const { window } = rendererHarness();
+  const { maxResponseBytes, maxScanBytes } = directoryBudget(window, undefined);
+  const oldListing = makeBoundedJsonResponse({ files: ['prior.md'], subFolders: [] });
+  const scanResponses = [];
+  let deepListingCount = 0;
+  const harness = editorHarness({
+    search: '?path=%2Fnotes',
+    exposeTestInternals: true,
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/notes') return oldListing.response;
+      if (request.url.startsWith('/peergos-api/v0/deep')) {
+        const index = deepListingCount++;
+        const response = makeBoundedJsonResponse({
+          files: [],
+          subFolders: index + 1 < Math.ceil(maxScanBytes / maxResponseBytes) + 1 ? [`d${index + 1}`] : [],
+        }, { targetBytes: maxResponseBytes });
+        scanResponses.push(response);
+        return response.response;
+      }
+      return makeBoundedJsonResponse('# prior').response;
+    },
+  });
+  await harness.documentListeners.get('DOMContentLoaded')();
+  const internals = harness.window.__wikiTestInternals;
+  assert.equal(internals.state.directFolder, '/notes');
+  assert.deepEqual(Array.from(internals.state.files, (file) => file.title), ['prior.md']);
+
+  await assert.rejects(internals.loadDirectContext('/deep'), /limite|budget|taille|scan|ressource/i);
+
+  assert.ok(scanResponses.length >= 2, 'the scan fetched several listings before reaching its shared byte budget');
+  assert.ok(scanResponses.some((response) => response.state.canceled || response.state.bodyCanceled), 'the response that crosses the aggregate cap is canceled before or during reading');
+  assert.ok(scanResponses.reduce((total, response) => total + response.state.reads, 0) > 0);
+  assert.equal(internals.state.directFolder, '/notes', 'a failed scan does not switch the active folder context');
+  assert.deepEqual(Array.from(internals.state.files, (file) => file.title), ['prior.md'], 'no partial scan replaces the complete prior catalogue');
+  assert.deepEqual(visibleWikiTitles(harness), ['prior.md']);
+});
+
+test('Wiki rejects malformed JSON and invalid listing shapes without replacing the prior catalogue', async () => {
+  const cases = [
+    { name: 'malformed JSON', options: { rawText: '{"files":[' } },
+    { name: 'invalid listing shape', value: { files: 'not-an-array', subFolders: [] } },
+  ];
+  for (const scenario of cases) {
+    const prior = makeBoundedJsonResponse({ files: ['prior.md'], subFolders: [] });
+    const invalid = makeBoundedJsonResponse(scenario.value ?? {}, scenario.options);
+    const harness = editorHarness({
+      search: '?path=%2Fnotes',
+      exposeTestInternals: true,
+      fetchHandler(request) {
+        if (request.url === '/peergos-api/v0/notes') return prior.response;
+        if (request.url === '/peergos-api/v0/broken') return invalid.response;
+        return makeBoundedJsonResponse('# prior').response;
+      },
+    });
+    await harness.documentListeners.get('DOMContentLoaded')();
+    const internals = harness.window.__wikiTestInternals;
+    await assert.rejects(internals.loadDirectContext('/broken'), /JSON|invalide|parse|réponse|listing/i, scenario.name);
+    assert.equal(internals.state.directFolder, '/notes', `${scenario.name}: old direct context is preserved`);
+    assert.deepEqual(Array.from(internals.state.files, (file) => file.title), ['prior.md'], `${scenario.name}: old catalogue is preserved`);
+    assert.deepEqual(visibleWikiTitles(harness), ['prior.md']);
+    assert.equal(invalid.state.jsonCalls, 0, `${scenario.name}: response.json() is never used`);
+  }
+});
+
+test('Wiki fails closed on folder JSON responses without a readable stream and preserves context', async () => {
+  for (const bodyMode of ['none', 'no-reader']) {
+    const prior = makeBoundedJsonResponse({ files: ['prior.md'], subFolders: [] });
+    const unavailable = makeBoundedJsonResponse({ files: [], subFolders: [] }, { bodyMode });
+    const harness = editorHarness({
+      search: '?path=%2Fnotes',
+      exposeTestInternals: true,
+      fetchHandler(request) {
+        if (request.url === '/peergos-api/v0/notes') return prior.response;
+        if (request.url === '/peergos-api/v0/broken') return unavailable.response;
+        return makeBoundedJsonResponse('# prior').response;
+      },
+    });
+    await harness.documentListeners.get('DOMContentLoaded')();
+    const internals = harness.window.__wikiTestInternals;
+
+    await assert.rejects(internals.loadDirectContext('/broken'), /progressive|lecture|catalogue|indisponible/i);
+
+    assert.equal(internals.state.directFolder, '/notes', `${bodyMode}: old folder context remains active`);
+    assert.deepEqual(Array.from(internals.state.files, (file) => file.title), ['prior.md']);
+    assert.deepEqual(visibleWikiTitles(harness), ['prior.md']);
+    assert.equal(unavailable.state.jsonCalls, 0);
+  }
+});
+
+test('Wiki refresh commits grants and catalogue only after every bounded grant scan succeeds', async () => {
+  const originalGrants = [
+    { grantId: 'first', stale: false, write: true },
+    { grantId: 'second', stale: false, write: true },
+  ];
+  const previousEntries = [];
+  let failSecondScan = false;
+  let firstScanVersion = 0;
+  const harness = editorHarness({
+    search: '',
+    exposeTestInternals: true,
+    fetchHandler(request) {
+      if (request.url === '/peergos-api/v0/grants/') return makeBoundedJsonResponse(originalGrants).response;
+      if (request.url === '/peergos-api/v0/folder/first/') {
+        const listing = makeBoundedJsonResponse({ files: [failSecondScan ? 'partial.md' : 'first.md'], subFolders: [] });
+        if (!failSecondScan) previousEntries.push(listing);
+        else firstScanVersion += 1;
+        return listing.response;
+      }
+      if (request.url === '/peergos-api/v0/folder/second/') {
+        if (failSecondScan) {
+          const cap = directoryBudget(harness.window, undefined).maxResponseBytes;
+          const oversized = makeBoundedJsonResponse({ files: ['broken.md'], subFolders: [] }, {
+            targetBytes: cap + 1,
+            contentLength: cap + 1,
+          });
+          previousEntries.push(oversized);
+          return oversized.response;
+        }
+        return makeBoundedJsonResponse({ files: ['second.md'], subFolders: [] }).response;
+      }
+      if (request.url.endsWith('.md')) return makeBoundedJsonResponse('# note').response;
+      return makeBoundedJsonResponse({}).response;
+    },
+  });
+  await harness.documentListeners.get('DOMContentLoaded')();
+  assert.deepEqual(fileListRows(harness.elements.get('#file-list')).map(rowTitle), ['first.md', 'second.md']);
+  const internals = harness.window.__wikiTestInternals;
+  assert.deepEqual(Array.from(internals.state.grants, (grant) => grant.grantId), ['first', 'second']);
+  failSecondScan = true;
+
+  await harness.elements.get('#refresh').dispatch('click');
+
+  assert.deepEqual(Array.from(internals.state.grants, (grant) => grant.grantId), ['first', 'second'], 'a failed refresh leaves the previous grants committed');
+  assert.deepEqual(Array.from(internals.state.files, (file) => file.title), ['first.md', 'second.md'], 'a failed refresh does not commit an incomplete/partial catalogue');
+  assert.deepEqual(fileListRows(harness.elements.get('#file-list')).map(rowTitle), ['first.md', 'second.md']);
+  assert.match(harness.elements.get('#status').textContent, /limite|budget|taille|scan|erreur|impossible/i);
+  await fileListRows(harness.elements.get('#file-list'))[0].children[0].dispatch('click');
+  assert.equal(harness.elements.get('#save-note').disabled, false, 'the previously committed write grant remains usable after a failed refresh');
+  assert.ok(previousEntries.every((response) => response.state.jsonCalls === 0));
+  assert.equal(firstScanVersion, 1, 'a successful sibling scan ran, but its partial result was not committed');
+});
 
 test('Wiki paginates 4,000 notes and keeps the rendered list DOM strictly bounded', async () => {
   const { elements } = await openDirectWikiFolder(makeWikiFiles(4000));
