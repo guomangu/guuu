@@ -9,6 +9,38 @@
   const MAX_PREVIEW_CHARACTERS = 100000;
   const MAX_PREVIEW_LINES = 2000;
   const MAX_PREVIEW_NODES = 1200;
+  const MIB = 1024 * 1024;
+  const HARD_MAX_NOTE_BYTES = 8 * MIB;
+  const NOTE_BYTE_BUDGETS = Object.freeze({
+    unknown: 1 * MIB,
+    constrained: 1 * MIB,
+    low: 2 * MIB,
+    moderate: 4 * MIB,
+    capable: HARD_MAX_NOTE_BYTES,
+  });
+
+  function selectNoteResourceBudget(deviceMemory) {
+    let profile = 'unknown';
+    if (typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory > 0) {
+      if (deviceMemory <= 2) profile = 'constrained';
+      else if (deviceMemory <= 4) profile = 'low';
+      else if (deviceMemory <= 8) profile = 'moderate';
+      else profile = 'capable';
+    }
+    return Object.freeze({ profile, maxBytes: Math.min(NOTE_BYTE_BUDGETS[profile], HARD_MAX_NOTE_BYTES) });
+  }
+
+  let reportedDeviceMemory = null;
+  try {
+    reportedDeviceMemory = typeof navigator === 'object' ? navigator.deviceMemory : null;
+  } catch { /* Missing/blocked hardware hints use the conservative profile. */ }
+  const NOTE_RESOURCE_BUDGET = selectNoteResourceBudget(reportedDeviceMemory);
+  // Test seam exposes only immutable limits/profile selection, never file or grant data.
+  window.WikiNoteResourceBudget = Object.freeze({
+    ...NOTE_RESOURCE_BUDGET,
+    hardMaxBytes: HARD_MAX_NOTE_BYTES,
+    select: selectNoteResourceBudget,
+  });
 
   function setStatus(message, kind = 'info') {
     const node = $('#status'); node.textContent = message; node.dataset.kind = kind;
@@ -67,7 +99,106 @@
     return body;
   }
 
-  async function readText(url) { return response(url).then((result) => result.text()); }
+  function noteBudgetLabel(maxBytes = NOTE_RESOURCE_BUDGET.maxBytes) {
+    return maxBytes >= MIB ? `${maxBytes / MIB} Mio` : `${Math.round(maxBytes / 1024)} Kio`;
+  }
+
+  function oversizedNoteError(maxBytes = NOTE_RESOURCE_BUDGET.maxBytes) {
+    return new Error(`Cette note dépasse la limite de lecture de ${noteBudgetLabel(maxBytes)} pour le profil ${NOTE_RESOURCE_BUDGET.profile}. Elle n’a pas été chargée et reste intacte dans Peergos.`);
+  }
+
+  async function cancelResponseBody(body, reason) {
+    if (!body || typeof body.cancel !== 'function') return;
+    try { await body.cancel(reason); } catch { /* Cancellation is best-effort; do not hide the primary failure. */ }
+  }
+
+  async function readResponseTextLimited(result, maxBytes = NOTE_RESOURCE_BUDGET.maxBytes) {
+    const body = result.body;
+    const rawLength = result.headers && typeof result.headers.get === 'function'
+      ? result.headers.get('Content-Length')
+      : null;
+    if (typeof rawLength === 'string' && /^\d+$/.test(rawLength)) {
+      const declaredLength = Number(rawLength);
+      if (Number.isSafeInteger(declaredLength) && declaredLength > maxBytes) {
+        const error = oversizedNoteError(maxBytes);
+        await cancelResponseBody(body, error);
+        throw error;
+      }
+    }
+
+    if (!body || typeof body.getReader !== 'function') {
+      await cancelResponseBody(body);
+      throw new Error('Lecture progressive indisponible : la note est restée inchangée.');
+    }
+
+    let reader;
+    try { reader = body.getReader(); }
+    catch {
+      await cancelResponseBody(body);
+      throw new Error('Lecture progressive indisponible : la note est restée inchangée.');
+    }
+    const chunks = [];
+    let totalBytes = 0;
+    let cancelled = false;
+    try {
+      const decoder = new TextDecoder('utf-8');
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !Number.isSafeInteger(value.byteLength) || value.byteLength < 0) {
+          throw new Error('Flux Markdown invalide : la note est restée inchangée.');
+        }
+        if (value.byteLength > maxBytes - totalBytes) {
+          cancelled = true;
+          try { await reader.cancel(); } catch { /* The size failure remains the useful error. */ }
+          throw oversizedNoteError(maxBytes);
+        }
+        totalBytes += value.byteLength;
+        const decoded = decoder.decode(value, { stream: true });
+        if (decoded) chunks.push(decoded);
+      }
+      const finalChunk = decoder.decode();
+      if (finalChunk) chunks.push(finalChunk);
+      return chunks.join('');
+    } catch (error) {
+      if (!cancelled) {
+        try { await reader.cancel(error); } catch { /* Preserve the original read error. */ }
+      }
+      throw error;
+    } finally {
+      try { reader.releaseLock(); } catch { /* Some test/older stream readers have no releasable lock. */ }
+    }
+  }
+
+  async function readText(url) {
+    const result = await response(url);
+    return readResponseTextLimited(result);
+  }
+
+  function utf8ByteLengthAtMost(value, maxBytes = NOTE_RESOURCE_BUDGET.maxBytes) {
+    if (typeof value !== 'string' || value.length > maxBytes) return null;
+    if (typeof TextEncoder !== 'function') throw new Error('Le contrôle UTF-8 est indisponible sur ce navigateur. Aucune sauvegarde n’a été envoyée.');
+    const encoder = new TextEncoder();
+    let totalBytes = 0;
+    let offset = 0;
+    const chunkCharacters = 16384;
+    while (offset < value.length) {
+      let end = Math.min(value.length, offset + chunkCharacters);
+      if (end < value.length) {
+        const last = value.charCodeAt(end - 1);
+        const next = value.charCodeAt(end);
+        if (last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF) end -= 1;
+      }
+      totalBytes += encoder.encode(value.slice(offset, end)).byteLength;
+      if (totalBytes > maxBytes) return null;
+      offset = end;
+    }
+    return totalBytes;
+  }
+
+  function assertNoteWithinBudget(value) {
+    if (utf8ByteLengthAtMost(value) === null) throw oversizedNoteError();
+  }
   function markdownPath(path) { return /\.(?:md|markdown)$/i.test(path); }
   function cleanFileName(name) { return String(name).replace(/[/\\\u0000-\u001f\u007f]/g, '').replace(/^\.+/, '').trim().slice(0, 100); }
 
@@ -405,19 +536,24 @@
     const file = state.current;
     if (!file || !canSave(file)) { setStatus('Cette note est en lecture seule. Autorisez explicitement l’écriture du dossier ou ouvrez le fichier depuis Peergos.', 'error'); return; }
     try {
+      const body = $('#markdown').value;
+      assertNoteWithinBudget(body);
       const url = file.mode === 'grant' ? grantUrl(file.grantId, file.relativePath) : directUrl(file.directPath);
-      await response(url, { method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body: $('#markdown').value });
+      await response(url, { method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body });
       state.dirty = false; $('#save-note').disabled = true; $('#save-mode').textContent = 'Enregistré';
       renderPreview($('#markdown').value); setStatus('Note enregistrée dans Peergos.', 'success');
     } catch (error) { setStatus(error.message || 'L’enregistrement a échoué.', 'error'); }
   }
 
   async function saveAs() {
+    const body = $('#markdown').value;
+    try { assertNoteWithinBudget(body); }
+    catch (error) { setStatus(error.message || 'La note dépasse la limite de taille.', 'error'); return; }
     const name = cleanFileName(window.prompt('Nom du fichier Markdown à enregistrer :', state.current ? state.current.title : 'note.md') || '');
     if (!name) return;
     const filename = /\.(?:md|markdown)$/i.test(name) ? name : `${name}.md`;
     try {
-      await response(`${API}/save/${encodeURIComponent(filename)}`, { method: 'POST', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body: $('#markdown').value });
+      await response(`${API}/save/${encodeURIComponent(filename)}`, { method: 'POST', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body });
       state.dirty = false; $('#save-note').disabled = true; $('#save-mode').textContent = 'Exporté';
       setStatus('Le dialogue Peergos a reçu la note. Choisissez son emplacement dans Drive.', 'success');
     } catch (error) { setStatus(error.message || 'La sauvegarde Peergos a échoué.', 'error'); }
@@ -478,6 +614,8 @@
   async function initialize() {
     const params = new URLSearchParams(location.search);
     document.documentElement.lang = params.get('lang') || navigator.language || 'fr';
+    const limitNode = $('#note-limit');
+    if (limitNode) limitNode.textContent = `${noteBudgetLabel()} — profil ${NOTE_RESOURCE_BUDGET.profile}`;
     bind();
     const contextPath = params.get('path');
     if (contextPath) {
