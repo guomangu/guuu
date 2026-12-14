@@ -298,6 +298,9 @@
     const lockManager = Object.prototype.hasOwnProperty.call(settings, "locks")
       ? settings.locks
       : (root.navigator && root.navigator.locks);
+    const visibilityDocument = Object.prototype.hasOwnProperty.call(settings, "document")
+      ? settings.document
+      : root.document;
     const navigatorHints = root.navigator && typeof root.navigator === "object" ? root.navigator : {};
     const hasExplicitChunkSize = Object.prototype.hasOwnProperty.call(settings, "chunkSize")
       && settings.chunkSize !== undefined
@@ -333,6 +336,9 @@
     const sleep = typeof settings.sleep === "function"
       ? settings.sleep
       : (durationMs) => new Promise((resolve) => setTimeout(resolve, durationMs));
+    const pageIsHidden = () => Boolean(visibilityDocument && (
+      visibilityDocument.visibilityState === "hidden" || visibilityDocument.hidden === true
+    ));
     const maxFiles = configuredLimit(
       settings.maxFiles ?? PUBLIC_LIMITS.uploadMaxFiles,
       MAX_QUEUE_FILES,
@@ -892,9 +898,16 @@
         const remainingMs = Math.max(0, desiredWaitMs - elapsedWaitMs);
         if (remainingMs <= 0) break;
         const sliceMs = Math.min(PACING_SLICE_MS, remainingMs);
+        const hiddenBeforeSleep = pageIsHidden();
         const sleepStartedAt = now();
         await sleep(sliceMs);
         const actualSleepMs = Math.max(0, now() - sleepStartedAt);
+        if (hiddenBeforeSleep || pageIsHidden()) {
+          // Background timer throttling is expected and cannot identify event-loop pressure.
+          // Do not change adaptive limits or count this interval toward recovery.
+          emitProgress();
+          continue;
+        }
         lastEventLoopLagMs = Math.max(0, actualSleepMs - sliceMs);
         const previousDutyCyclePercent = effectiveUploadDutyCyclePercent;
         const previousChunkSize = chunkSize;
