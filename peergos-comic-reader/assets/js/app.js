@@ -8,7 +8,9 @@
     ? RESOURCE_BUDGET.profileFromNavigator(window.navigator || (typeof navigator !== 'undefined' ? navigator : {}))
     : null;
   const IMAGE_LIMITS = window.ComicReaderImageLimits;
-  const progressStore = new window.ComicReaderProgressStore({
+  const PROGRESS_STORE = window.ComicReaderProgressStore;
+  const MAX_PATH_LENGTH = PROGRESS_STORE && PROGRESS_STORE.LIMITS ? PROGRESS_STORE.LIMITS.maxPathLength : 0;
+  const progressStore = new PROGRESS_STORE({
     url: `${API}/data/comics-progress.json`,
     fetcher: window.fetch.bind(window)
   });
@@ -25,7 +27,7 @@
   function status(message, kind = 'info') { const node = $('#status'); node.textContent = message; node.dataset.kind = kind; }
   function unreadablePageStatus(index) { return `Planche ${index + 1} : image corrompue ou format non pris en charge par ce navigateur.`; }
   function safeAbsolute(path) {
-    if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new TypeError('Chemin Peergos invalide.');
+    if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.length > MAX_PATH_LENGTH || path.includes('\\')) throw new TypeError('Chemin Peergos invalide.');
     const parts = path === '/' ? [] : path.slice(1).split('/');
     if (parts.some((part) => !part || part === '.' || part === '..' || part.startsWith('.') || /[\u0000-\u001f\u007f]/.test(part))) throw new TypeError('Chemin Peergos invalide.');
     return parts.map(encodeURIComponent).join('/');
@@ -126,6 +128,7 @@
     if (!IMAGE_LIMITS || typeof IMAGE_LIMITS.declaredSize !== 'function') throw new Error('Le contrôle des dimensions d’image est indisponible.');
     if (!window.JSZip || typeof window.JSZip.loadAsync !== 'function') throw new Error('JSZip local est introuvable. Vérifiez assets/vendor/jszip.min.js.');
     if (!['cbz', 'zip'].includes(extension(path))) throw new Error('Sélectionnez une archive .cbz ou .zip.');
+    safeAbsolute(path);
     const loadGeneration = ++state.archiveLoadGeneration;
     if (state.archiveAbortController) state.archiveAbortController.abort();
     const requestController = typeof AbortController === 'function' ? new AbortController() : null;
@@ -386,9 +389,16 @@
   async function chooseArchive() {
     try {
       const result = await response(`${API}/file-picker?extension=cbz%2Czip`, { headers: { Accept: 'application/json' } });
-      const paths = await result.json();
-      if (!Array.isArray(paths)) throw new Error('Réponse de sélecteur Peergos invalide.');
-      const path = paths.find((candidate) => typeof candidate === 'string' && ['cbz', 'zip'].includes(extension(candidate)));
+      if (!PROGRESS_STORE || typeof PROGRESS_STORE.readJsonResponse !== 'function' || typeof PROGRESS_STORE.validatePickerPaths !== 'function') {
+        throw new Error('Le contrôle borné du sélecteur est indisponible.');
+      }
+      const paths = await PROGRESS_STORE.readJsonResponse(result, {
+        maxBytes: PROGRESS_STORE.LIMITS.maxPickerBytes,
+        maxDepth: 4,
+        maxTokens: PROGRESS_STORE.LIMITS.maxJsonTokens
+      });
+      PROGRESS_STORE.validatePickerPaths(paths);
+      const path = paths[0];
       if (!path) { status('Aucune archive choisie.'); return; }
       await loadArchive(path);
     } catch (error) { status(error.message || 'Impossible d’ouvrir l’archive.', 'error'); }
