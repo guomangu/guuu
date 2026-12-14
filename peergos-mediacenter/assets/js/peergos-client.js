@@ -784,11 +784,6 @@
       throw new TypeError("Private app data could not be serialized as JSON");
     }
     if (typeof serialized !== "string") throw new TypeError("Private app data could not be serialized as JSON");
-    // Keep a final exact check for unexpected engine/proxy behavior; ordinary payloads have already
-    // passed the bounded preflight, so this path never allocates a large rejected JSON string.
-    if (utf8ByteLength(serialized, limit) > limit) {
-      throw privateDataTooLarge(name, limit, 0, endpoint);
-    }
     const response = await expectOk(endpoint, {
       method: "PUT",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
