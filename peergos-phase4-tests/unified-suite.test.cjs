@@ -1,0 +1,228 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const repoRoot = path.resolve(__dirname, '..');
+const moduleMap = require(path.join(repoRoot, 'peergos-guuu-suite/assets/js/modules.js'));
+const MEDIA_CENTER = 'peergos-mediacenter';
+const PDF_STUDIO = 'peergos-pdf-studio';
+const KANBAN = 'peergos-kanban';
+const CLIP_STUDIO = 'peergos-clip-studio';
+const AGENDA = 'peergos-calendar-view';
+const PODCASTER = 'peergos-podcaster';
+const COMIC_READER = 'peergos-comic-reader';
+const WIKI = 'peergos-wiki';
+
+test('suite module map lists all eight modules once and routes ordinary contexts', () => {
+  const expected = [MEDIA_CENTER, PDF_STUDIO, KANBAN, CLIP_STUDIO, AGENDA, PODCASTER, COMIC_READER, WIKI];
+  assert.deepEqual([...moduleMap.modules].map((entry) => entry.id).sort(), [...expected].sort());
+
+  const landing = moduleMap.routeContext('');
+  assert.equal(landing.kind, 'landing');
+  assert.equal(landing.modules.length, 0);
+
+  for (const [file, moduleId] of [
+    ['/alice/docs/report.pdf', PDF_STUDIO],
+    ['/alice/notes/today.ics', AGENDA],
+    ['/alice/projects/board.kanban', KANBAN],
+    ['/alice/notes/readme.MD', WIKI],
+    ['/alice/comics/issue.cbz', COMIC_READER],
+    ['/alice/audio/book.m4b', PODCASTER],
+    ['/alice/video/source.avi', CLIP_STUDIO],
+  ]) {
+    const context = moduleMap.routeContext(`?path=${encodeURIComponent(file)}`);
+    assert.equal(context.kind, 'direct', file);
+    assert.deepEqual(context.modules, [moduleId], file);
+    assert.equal(context.path, file, 'Peergos path is preserved as context, not used as a URL path');
+  }
+});
+
+test('file extensions shared by modules present an explicit chooser', () => {
+  for (const file of ['/alice/video/movie.mp4', '/alice/video/movie.mkv']) {
+    const context = moduleMap.routeContext(`?path=${encodeURIComponent(file)}`);
+    assert.equal(context.kind, 'choice', file);
+    assert.deepEqual(new Set(context.modules), new Set([MEDIA_CENTER, CLIP_STUDIO]));
+  }
+
+  for (const file of ['/alice/audio/track.mp3', '/alice/audio/track.m4a', '/alice/audio/track.ogg']) {
+    const context = moduleMap.routeContext(`?path=${encodeURIComponent(file)}`);
+    assert.equal(context.kind, 'choice', file);
+    assert.deepEqual(new Set(context.modules), new Set([MEDIA_CENTER, PODCASTER]));
+  }
+});
+
+test('folder, unknown-file, and launch query contexts are explicit and safely forwarded', () => {
+  const folder = moduleMap.routeContext('?path=%2Falice%2FMedia%2F&theme=light&lang=fr-CA');
+  assert.equal(folder.kind, 'choice');
+  assert.equal(folder.path, '/alice/Media/');
+  assert.equal(folder.theme, 'light');
+  assert.equal(folder.lang, 'fr-CA');
+  assert.ok(folder.modules.includes(MEDIA_CENTER));
+  assert.ok(folder.modules.includes(CLIP_STUDIO));
+  assert.ok(folder.modules.includes(WIKI));
+  assert.ok(!folder.modules.includes(PDF_STUDIO));
+  assert.ok(!folder.modules.includes(KANBAN));
+
+  const unknown = moduleMap.routeContext('?path=%2Falice%2Ffile.unknown');
+  assert.equal(unknown.kind, 'unsupported');
+  assert.deepEqual(unknown.modules, []);
+
+  const context = moduleMap.routeContext(
+    `?path=${encodeURIComponent('/alice/Media/a b#1.mp4')}&theme=dark&lang=fr&returnTo=https%3A%2F%2Fattacker.invalid%2F`
+  );
+  const url = new URL(moduleMap.moduleUrl(MEDIA_CENTER, context, 'https://suite.example.test/'));
+  assert.equal(url.origin, 'https://suite.example.test');
+  assert.equal(url.pathname, `/modules/${MEDIA_CENTER}/assets/index.html`);
+  assert.equal(url.searchParams.get('path'), '/alice/Media/a b#1.mp4');
+  assert.equal(url.searchParams.get('theme'), 'dark');
+  assert.equal(url.searchParams.get('lang'), 'fr');
+  assert.equal(url.searchParams.has('returnTo'), false, 'unrecognized launch parameters are not propagated');
+
+  const previewUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, context, 'http://127.0.0.1:18889/suite/'));
+  assert.equal(previewUrl.origin, 'http://127.0.0.1:18889');
+  assert.equal(previewUrl.pathname, `/suite/modules/${MEDIA_CENTER}/assets/index.html`);
+});
+
+test('shell asks the Media Center guard before changing its active module', async () => {
+  const actions = [];
+  const allow = await moduleMap.requestModuleChange(
+    MEDIA_CENTER,
+    { MediaCenterUploadNavigation: { navigateFromShell: async (action) => { actions.push('guard'); action(); return true; } } },
+    () => actions.push('change'),
+  );
+  assert.equal(allow, true);
+  assert.deepEqual(actions, ['guard', 'change']);
+
+  const canceledActions = [];
+  const canceled = await moduleMap.requestModuleChange(
+    MEDIA_CENTER,
+    { MediaCenterUploadNavigation: { navigateFromShell: async () => false } },
+    () => canceledActions.push('change'),
+  );
+  assert.equal(canceled, false);
+  assert.deepEqual(canceledActions, []);
+
+  const missingGuardActions = [];
+  assert.equal(await moduleMap.requestModuleChange(MEDIA_CENTER, {}, () => missingGuardActions.push('change')), false);
+  assert.deepEqual(missingGuardActions, [], 'a missing transfer guard fails closed');
+});
+
+test('shell guards Wiki edits and temporary PDF/Clip results before switching', async () => {
+  const wikiActions = [];
+  assert.equal(await moduleMap.requestModuleChange(
+    WIKI,
+    { GUUUModuleLifecycle: { navigateFromShell: async (action) => { wikiActions.push('guard'); action(); return true; } } },
+    () => wikiActions.push('change'),
+  ), true);
+  assert.deepEqual(wikiActions, ['guard', 'change']);
+
+  for (const moduleId of [PDF_STUDIO, CLIP_STUDIO]) {
+    const canceledActions = [];
+    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => canceledActions.push('change'), async () => false), false);
+    assert.deepEqual(canceledActions, [], `${moduleId} can cancel before transient results are discarded`);
+
+    const approvedActions = [];
+    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => approvedActions.push('change'), async () => true), true);
+    assert.deepEqual(approvedActions, ['change'], `${moduleId} changes module only once after approval`);
+  }
+});
+
+function makeUploadGuardHarness({ confirm = true } = {}) {
+  const listeners = new Map();
+  const timers = new Map();
+  const actions = { confirms: 0, stops: 0, switched: 0 };
+  const items = [
+    { status: 'uploading', offset: 1024, relativePath: 'Films/current.mkv' },
+    { status: 'queued', offset: 0, relativePath: 'Films/next.mkv' },
+  ];
+  const state = { running: true };
+  let nextTimer = 1;
+
+  const menu = { addEventListener() {} };
+  const backButton = { addEventListener() {} };
+  const nav = {
+    attributes: new Map(),
+    querySelector(selector) {
+      if (selector === '.global-app-menu') return menu;
+      if (selector === '[data-global-back]') return backButton;
+      return null;
+    },
+    querySelectorAll() { return []; },
+    getBoundingClientRect() { return { height: 48 }; },
+    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; },
+    setAttribute(name, value) { this.attributes.set(name, value); },
+    removeAttribute(name) { this.attributes.delete(name); },
+  };
+  const document = {
+    referrer: '',
+    documentElement: { style: { setProperty() {} } },
+    querySelector(selector) { return selector === '[data-global-nav]' ? nav : null; },
+  };
+  const window = {
+    location: { origin: 'https://suite.example.test', href: 'https://suite.example.test/' },
+    history: { length: 1, back() {} },
+    addEventListener(type, callback) { listeners.set(type, callback); },
+    setTimeout(callback) { const id = nextTimer++; timers.set(id, callback); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    confirm() { actions.confirms += 1; return confirm; },
+  };
+  const source = fs.readFileSync(path.join(repoRoot, 'peergos-mediacenter/assets/js/global-nav.js'), 'utf8');
+  vm.runInNewContext(source, { window, document, URL, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout });
+  const guard = window.MediaCenterNavigationGuard.createUploadNavigationGuard({
+    getQueue: () => ({
+      getItems: () => items,
+      getState: () => state,
+      async stopAfterCurrentFile() {
+        actions.stops += 1;
+        state.running = false;
+        items[0].status = 'done';
+      },
+    }),
+    confirm: () => window.confirm(),
+  });
+  window.MediaCenterUploadNavigation = guard;
+  return { actions, listeners, timers, window, guard };
+}
+
+test('Media Center shell navigation waits for the current file and arms one beforeunload bypass', async () => {
+  const harness = makeUploadGuardHarness();
+  const changed = await moduleMap.requestModuleChange(
+    MEDIA_CENTER,
+    harness.window,
+    () => { harness.actions.switched += 1; },
+  );
+  assert.equal(changed, true);
+  assert.equal(harness.actions.stops, 1);
+  assert.equal(harness.actions.switched, 1);
+  assert.equal(harness.actions.confirms, 1, 'leaving the active upload requires one explicit confirmation');
+
+  const beforeunload = harness.listeners.get('beforeunload');
+  assert.equal(typeof beforeunload, 'function');
+  let prevented = false;
+  beforeunload({ preventDefault() { prevented = true; }, returnValue: undefined });
+  assert.equal(prevented, false, 'the approved shell switch does not show a second browser confirmation');
+  assert.equal(harness.actions.confirms, 1);
+
+  const expireApproval = [...harness.timers.values()].at(-1);
+  assert.equal(typeof expireApproval, 'function', 'the approval token expires if no immediate unload follows');
+  expireApproval();
+  prevented = false;
+  beforeunload({ preventDefault() { prevented = true; }, returnValue: undefined });
+  assert.equal(prevented, true, 'the one-shot bypass does not suppress later unload warnings for queued files');
+});
+
+test('canceling a Media Center shell change leaves the upload and active module untouched', async () => {
+  const harness = makeUploadGuardHarness({ confirm: false });
+  const changed = await moduleMap.requestModuleChange(
+    MEDIA_CENTER,
+    harness.window,
+    () => { harness.actions.switched += 1; },
+  );
+  assert.equal(changed, false);
+  assert.equal(harness.actions.stops, 0);
+  assert.equal(harness.actions.switched, 0);
+  assert.equal(harness.actions.confirms, 1);
+});
+
