@@ -324,6 +324,7 @@
     const ext = extensionFrom(safePath);
     if (!['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) throw new Error('Ce type de fichier n’est pas pris en charge par Clip Studio.');
     return window.PeergosMediaResourceLock.run(async () => {
+      clearSource();
       status('Lecture du fichier sélectionné dans Peergos…', 'loading');
       const response = await fetch(`${API_BASE}${safePath}`, { credentials: 'same-origin' });
       if (!response.ok) throw new Error(`Peergos n’a pas pu lire ce fichier (HTTP ${response.status}).`);
