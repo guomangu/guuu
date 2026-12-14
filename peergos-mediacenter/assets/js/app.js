@@ -1308,6 +1308,7 @@
       }
     };
     player.onerror = () => {
+      if (!isCurrentPlayerSession() || state.activeView !== 'player') return;
       if (state.progressTimer !== null) {
         window.clearInterval(state.progressTimer);
         state.progressTimer = null;
