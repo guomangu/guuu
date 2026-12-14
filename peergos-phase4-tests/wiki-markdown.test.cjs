@@ -119,18 +119,84 @@ function rendererHarness() {
   vm.runInNewContext(fs.readFileSync(appPath, 'utf8'), {
     window,
     document,
+    navigator: { language: 'fr' },
     URL,
     URLSearchParams,
+    TextDecoder,
+    TextEncoder,
     console,
   }, { filename: appPath });
   assert.equal(typeof window.WikiMarkdownPreview?.render, 'function', 'Wiki exposes its DOM renderer for direct tests');
   return { renderer: window.WikiMarkdownPreview, window };
 }
 
-function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [] } = {}) {
+function makeStreamResponse(chunks, { contentLength, bodyMode = 'stream', status = 200, jsonBody } = {}) {
+  const state = { reads: 0, canceled: false, bodyCanceled: false, released: false };
+  let index = 0;
+  const reader = {
+    async read() {
+      state.reads += 1;
+      if (index >= chunks.length) return { done: true, value: undefined };
+      return { done: false, value: chunks[index++] };
+    },
+    async cancel() { state.canceled = true; },
+    releaseLock() { state.released = true; },
+  };
+  const headers = new Map();
+  if (contentLength !== undefined) headers.set('content-length', String(contentLength));
+  const body = bodyMode === 'stream'
+    ? { getReader: () => reader, async cancel() { state.bodyCanceled = true; } }
+    : bodyMode === 'no-reader'
+      ? { async cancel() { state.bodyCanceled = true; } }
+      : null;
+  return {
+    state,
+    response: {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get(name) { return headers.get(String(name).toLowerCase()) ?? null; } },
+      body,
+      async text() { throw new Error('Tests interdit `Response.text()` pour les notes.'); },
+      async json() { return jsonBody; },
+    },
+  };
+}
+
+function makeJsonResponse(value, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get() { return null; } },
+    body: null,
+    async json() { return value; },
+  };
+}
+
+function byteChunks(bytes, splitOffsets = []) {
+  const boundaries = [0, ...splitOffsets.filter((offset) => offset > 0 && offset < bytes.length), bytes.length]
+    .sort((left, right) => left - right);
+  const chunks = [];
+  for (let index = 1; index < boundaries.length; index += 1) {
+    chunks.push(bytes.slice(boundaries[index - 1], boundaries[index]));
+  }
+  return chunks;
+}
+
+function textAtUtf8ByteLength(byteLength) {
+  const prefix = 'Wiki café — ';
+  const suffix = '🙂é';
+  const fixedBytes = new TextEncoder().encode(prefix + suffix).byteLength;
+  assert.ok(byteLength >= fixedBytes);
+  const value = `${prefix}${'x'.repeat(byteLength - fixedBytes)}${suffix}`;
+  assert.equal(new TextEncoder().encode(value).byteLength, byteLength);
+  return value;
+}
+
+function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [], initialText = '# Initial', deviceMemory, fetchHandler, textEncoderClass = TextEncoder } = {}) {
   const elements = new Map();
   const documentListeners = new Map();
   const requests = [];
+  const prompts = [];
   const tagBySelector = {
     '#markdown': 'textarea', '#preview': 'div', '#save-note': 'button', '#save-as': 'button',
     '#new-note': 'button', '#choose-folder': 'button', '#write-folder': 'button', '#refresh': 'button',
@@ -173,33 +239,36 @@ function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [
     PEERGOS_API_BASE: '/peergos-api/v0',
     addEventListener() {},
     confirm() { return true; },
-    prompt() { return 'note.md'; },
+    prompt(...args) { prompts.push(args); return 'note.md'; },
   };
   const fetch = async (url, options = {}) => {
-    requests.push({ url: String(url), ...options });
-    return {
-      ok: true,
-      status: 200,
-      async text() { return '# Initial'; },
-      async json() {
-        if (String(url).split('?')[0] === '/peergos-api/v0/notes') {
-          return { files: folderFiles, subFolders: [] };
-        }
-        return {};
-      },
-    };
+    const request = { url: String(url), ...options };
+    requests.push(request);
+    if (fetchHandler) return fetchHandler(request, { requests, elements });
+    if (request.method === 'PUT' || request.method === 'POST') {
+      return { ok: true, status: 200, headers: { get() { return null; } }, body: null, async json() { return {}; } };
+    }
+    if (String(url).split('?')[0] === '/peergos-api/v0/notes') {
+      return { ok: true, status: 200, headers: { get() { return null; } }, body: null, async json() { return { files: folderFiles, subFolders: [] }; } };
+    }
+    const bytes = new TextEncoder().encode(initialText);
+    return makeStreamResponse([bytes], { contentLength: bytes.byteLength }).response;
   };
+  const navigator = { language: 'fr' };
+  if (deviceMemory !== undefined) navigator.deviceMemory = deviceMemory;
   vm.runInNewContext(fs.readFileSync(appPath, 'utf8'), {
     window,
     document: appDocument,
     location: { search },
-    navigator: { language: 'fr' },
+    navigator,
     URL,
     URLSearchParams,
+    TextDecoder,
+    TextEncoder: textEncoderClass,
     fetch,
     console,
   }, { filename: appPath });
-  return { appDocument, documentListeners, elements, requests, window };
+  return { appDocument, documentListeners, elements, prompts, requests, window };
 }
 
 test('Wiki renders its documented safe Markdown subset with allowlisted DOM elements', () => {
@@ -244,6 +313,219 @@ test('Wiki renders its documented safe Markdown subset with allowlisted DOM elem
     assert.equal(anchor.target, '_blank');
     assert.equal(anchor.rel, 'noopener noreferrer');
   }
+});
+
+test('Wiki note resource profiles use conservative fallbacks and an absolute hard cap', () => {
+  const { window } = rendererHarness();
+  const budget = window.WikiNoteResourceBudget;
+  const MiB = 1024 * 1024;
+
+  assert.ok(Object.isFrozen(budget), 'the profile table is immutable');
+  assert.equal(budget.hardMaxBytes, 8 * MiB);
+  for (const [deviceMemory, profile, maxBytes] of [
+    [undefined, 'unknown', MiB],
+    [Number.NaN, 'unknown', MiB],
+    [2, 'constrained', MiB],
+    [4, 'low', 2 * MiB],
+    [8, 'moderate', 4 * MiB],
+    [16, 'capable', 8 * MiB],
+  ]) {
+    const selected = budget.select(deviceMemory);
+    assert.equal(selected.profile, profile);
+    assert.equal(selected.maxBytes, maxBytes);
+  }
+});
+
+test('Wiki reads and saves an exact-limit UTF-8 note split inside a multibyte character', async () => {
+  const { window } = rendererHarness();
+  const limit = window.WikiNoteResourceBudget.select(undefined).maxBytes;
+  const source = textAtUtf8ByteLength(limit);
+  const bytes = new TextEncoder().encode(source);
+  const chunks = byteChunks(bytes, [bytes.byteLength - 5, bytes.byteLength - 3, bytes.byteLength - 1]);
+  const streamed = makeStreamResponse(chunks, { contentLength: bytes.byteLength });
+  const harness = editorHarness({
+    initialText: source,
+    fetchHandler(request) {
+      if (request.method === 'PUT' || request.method === 'POST') return makeJsonResponse({});
+      return streamed.response;
+    },
+  });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+
+  const editor = harness.elements.get('#markdown');
+  assert.equal(editor.value, source, 'stream decoding preserves multibyte sequences split across chunks');
+  assert.equal(streamed.state.canceled, false);
+  assert.equal(streamed.state.released, true);
+  await harness.elements.get('#save-note').dispatch('click');
+  const put = harness.requests.find((request) => request.method === 'PUT');
+  assert.ok(put);
+  assert.equal(put.body, source, 'the exact byte limit remains editable and saveable without truncation');
+});
+
+test('Wiki keeps the normal under-limit Save As POST and preserves complete Markdown', async () => {
+  const source = '# Note sûre\n\nTexte café 🙂';
+  const harness = editorHarness({
+    initialText: source,
+    fetchHandler(request) {
+      if (request.method === 'POST' || request.method === 'PUT') return makeJsonResponse({});
+      const bytes = new TextEncoder().encode(source);
+      return makeStreamResponse([bytes], { contentLength: bytes.byteLength }).response;
+    },
+  });
+  await harness.documentListeners.get('DOMContentLoaded')();
+  await harness.elements.get('#save-as').dispatch('click');
+
+  const post = harness.requests.find((request) => request.method === 'POST');
+  assert.ok(post);
+  assert.match(post.url, /\/save\/note\.md$/);
+  assert.equal(post.body, source);
+  assert.equal(harness.prompts.length, 1);
+  assert.equal(harness.elements.get('#markdown').value, source);
+});
+
+test('Wiki applies the selected non-default device profile to exact-limit reads', async () => {
+  const { window } = rendererHarness();
+  const cap = window.WikiNoteResourceBudget.select(4).maxBytes;
+  assert.equal(cap, 2 * 1024 * 1024);
+  const source = textAtUtf8ByteLength(cap);
+  const bytes = new TextEncoder().encode(source);
+  const streamed = makeStreamResponse(byteChunks(bytes, [1024 * 1024]), { contentLength: bytes.byteLength });
+  const harness = editorHarness({
+    deviceMemory: 4,
+    initialText: source,
+    fetchHandler(request) {
+      if (request.method === 'PUT' || request.method === 'POST') return makeJsonResponse({});
+      return streamed.response;
+    },
+  });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+  assert.equal(harness.elements.get('#markdown').value, source);
+  assert.equal(streamed.state.canceled, false);
+});
+
+test('Wiki enforces actual streamed bytes when Content-Length is absent or under-reports', async () => {
+  const { window } = rendererHarness();
+  const cap = window.WikiNoteResourceBudget.select(undefined).maxBytes;
+  const priorText = 'Note précédente intacte';
+  const priorBytes = new TextEncoder().encode(priorText);
+  const tooLargeBytes = new Uint8Array(cap + 1).fill(0x61);
+
+  for (const contentLength of ['1', undefined]) {
+    const prior = makeStreamResponse([priorBytes], { contentLength: priorBytes.byteLength });
+    const oversized = makeStreamResponse(
+      byteChunks(tooLargeBytes, [cap]),
+      { contentLength },
+    );
+    const harness = editorHarness({
+      search: '?path=%2Fnotes',
+      folderFiles: ['prior.md', 'oversized.md'],
+      fetchHandler(request) {
+        if (request.url === '/peergos-api/v0/notes') return makeJsonResponse({ files: ['prior.md', 'oversized.md'], subFolders: [] });
+        if (request.url.endsWith('/prior.md')) return prior.response;
+        if (request.url.endsWith('/oversized.md')) return oversized.response;
+        return makeJsonResponse({});
+      },
+    });
+
+    await harness.documentListeners.get('DOMContentLoaded')();
+    const rows = fileListRows(harness.elements.get('#file-list'));
+    await rows.find((row) => rowTitle(row) === 'prior.md').children[0].dispatch('click');
+    const editor = harness.elements.get('#markdown');
+    assert.equal(editor.value, priorText);
+    await fileListRows(harness.elements.get('#file-list'))
+      .find((row) => rowTitle(row) === 'oversized.md').children[0].dispatch('click');
+
+    assert.equal(oversized.state.canceled, true, 'the response reader is canceled as soon as the true byte cap is exceeded');
+    assert.equal(oversized.state.released, true);
+    assert.equal(editor.value, priorText, 'overflow never replaces the open note with partial data');
+    assert.match(harness.elements.get('#status').textContent, /limite|taille|gros|ressource/i);
+    assert.equal(harness.requests.some((request) => request.method === 'PUT' || request.method === 'POST'), false);
+  }
+});
+
+test('Wiki fails closed when a note response has no usable readable stream', async () => {
+  for (const bodyMode of ['none', 'no-reader']) {
+    const priorText = 'Garder cette note';
+    const priorBytes = new TextEncoder().encode(priorText);
+    const prior = makeStreamResponse([priorBytes], { contentLength: priorBytes.byteLength });
+    const missing = makeStreamResponse([], { bodyMode });
+    const harness = editorHarness({
+      search: '?path=%2Fnotes',
+      folderFiles: ['prior.md', 'missing-stream.md'],
+      fetchHandler(request) {
+        if (request.url === '/peergos-api/v0/notes') return makeJsonResponse({ files: ['prior.md', 'missing-stream.md'], subFolders: [] });
+        if (request.url.endsWith('/prior.md')) return prior.response;
+        if (request.url.endsWith('/missing-stream.md')) return missing.response;
+        return makeJsonResponse({});
+      },
+    });
+    await harness.documentListeners.get('DOMContentLoaded')();
+    const rows = fileListRows(harness.elements.get('#file-list'));
+    await rows.find((row) => rowTitle(row) === 'prior.md').children[0].dispatch('click');
+    const editor = harness.elements.get('#markdown');
+    await fileListRows(harness.elements.get('#file-list'))
+      .find((row) => rowTitle(row) === 'missing-stream.md').children[0].dispatch('click');
+
+    assert.equal(editor.value, priorText, `${bodyMode}: unusable stream leaves the current note unchanged`);
+    assert.match(harness.elements.get('#status').textContent, /flux|stream|lecture|impossible/i);
+    assert.equal(harness.requests.some((request) => request.method === 'PUT' || request.method === 'POST'), false);
+  }
+});
+
+test('Wiki Content-Length over the cap refuses before reading the response body', async () => {
+  const { window } = rendererHarness();
+  const cap = window.WikiNoteResourceBudget.select(undefined).maxBytes;
+  const oversized = makeStreamResponse([new Uint8Array(cap + 1)], { contentLength: cap + 1 });
+  const harness = editorHarness({ fetchHandler: () => oversized.response });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+
+  assert.equal(oversized.state.reads, 0, 'a trustworthy oversized length is rejected before getReader().read()');
+  assert.equal(oversized.state.bodyCanceled, true, 'the rejected response body is canceled before reading');
+  assert.match(harness.elements.get('#status').textContent, /limite|taille|gros|ressource/i);
+  assert.equal(harness.elements.get('#markdown').value, '', 'no body bytes are assigned to the editor');
+});
+
+test('Wiki refuses oversized current and Save As writes before any Peergos request', async () => {
+  const { window } = rendererHarness();
+  const cap = window.WikiNoteResourceBudget.select(undefined).maxBytes;
+  const encoderMetrics = { largestInput: 0, calls: 0 };
+  class TrackingTextEncoder extends TextEncoder {
+    encode(input = '') {
+      encoderMetrics.calls += 1;
+      encoderMetrics.largestInput = Math.max(encoderMetrics.largestInput, String(input).length);
+      return super.encode(input);
+    }
+  }
+  const harness = editorHarness({
+    textEncoderClass: TrackingTextEncoder,
+    fetchHandler(request) {
+      if (request.method === 'PUT' || request.method === 'POST') return makeJsonResponse({});
+      const initial = new TextEncoder().encode('Note initiale');
+      return makeStreamResponse([initial], { contentLength: initial.byteLength }).response;
+    },
+  });
+  await harness.documentListeners.get('DOMContentLoaded')();
+  const editor = harness.elements.get('#markdown');
+  const oversizedText = 'é'.repeat(Math.floor(cap / 2) + 1);
+  assert.ok(oversizedText.length <= cap, 'the case must pass the cheap character-count guard');
+  editor.value = oversizedText;
+  await editor.dispatch('input');
+  encoderMetrics.calls = 0;
+  encoderMetrics.largestInput = 0;
+  await harness.elements.get('#save-note').dispatch('click');
+  await harness.elements.get('#save-as').dispatch('click');
+
+  assert.equal(harness.requests.some((request) => request.method === 'PUT' || request.method === 'POST'), false,
+    'neither write path sends a body over the selected byte cap');
+  assert.equal(harness.prompts.length, 0, 'Save As refuses before opening a destination prompt');
+  assert.equal(editor.value, oversizedText, 'refusal never truncates the user text');
+  assert.equal(harness.elements.get('#save-note').disabled, false, 'the unsaved draft remains available for correction');
+  assert.ok(encoderMetrics.calls > 1, 'UTF-8 length is checked incrementally in chunks');
+  assert.ok(encoderMetrics.largestInput <= 16384, 'size checking never encodes the whole source into one large byte array');
+  assert.match(harness.elements.get('#status').textContent, /limite|taille|gros|ressource/i);
 });
 
 test('Wiki keeps raw HTML, event attributes, image syntax and XSS-shaped labels inert text', () => {
