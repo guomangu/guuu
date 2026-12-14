@@ -1416,6 +1416,57 @@ test('Media Center private JSON data reads and writes stay within adaptive byte 
       assert.equal(getterCalls, 0, 'preflight must not invoke getters');
       assert.equal(toJsonCalls, 0, 'preflight must not invoke custom toJSON methods');
     });
+
+    await t.test('rejects a prototype proxy before its ownKeys trap runs', async () => {
+      let ownKeysCalls = 0;
+      const proxyPrototype = new Proxy({}, {
+        ownKeys(target) {
+          ownKeysCalls += 1;
+          return Reflect.ownKeys(target);
+        },
+      });
+      const items = Object.create(proxyPrototype);
+      Object.defineProperty(items, 'visible', { value: 1, enumerable: true, configurable: true, writable: true });
+      const value = { items };
+      let putCount = 0;
+      const window = loadBrowserScript('assets/js/peergos-client.js', async () => {
+        putCount += 1;
+        return { ok: true, status: 204 };
+      });
+      window.navigator = { deviceMemory: 2 };
+
+      await assert.rejects(window.PeergosClient.writeData('watch-progress.json', value), (error) => {
+        assert.equal(error.code, 'PRIVATE_DATA_UNSUPPORTED_VALUE');
+        return true;
+      });
+      assert.equal(ownKeysCalls, 0, 'invalid prototype detection must precede inherited for-in enumeration');
+      assert.equal(putCount, 0);
+    });
+
+    await t.test('stops at the node ceiling for a large object whose properties would all be omitted', async () => {
+      const omitted = {};
+      for (let index = 0; index < 500001; index += 1) omitted[index] = undefined;
+      const value = { items: {}, omitted };
+      let fullRootStringifies = 0;
+      let putCount = 0;
+      const jsonFacade = Object.create(JSON);
+      jsonFacade.stringify = function stringify(candidate, ...args) {
+        if (candidate === value) fullRootStringifies += 1;
+        return JSON.stringify(candidate, ...args);
+      };
+      const window = loadBrowserScript('assets/js/peergos-client.js', async () => {
+        putCount += 1;
+        return { ok: true, status: 204 };
+      }, { JSON: jsonFacade });
+      window.navigator = { deviceMemory: 2 };
+
+      await assert.rejects(window.PeergosClient.writeData('watch-progress.json', value), (error) => {
+        assert.equal(error.code, 'PRIVATE_DATA_UNSUPPORTED_VALUE');
+        return true;
+      });
+      assert.equal(fullRootStringifies, 0, 'omitted values still count toward the bounded preflight and cannot trigger full serialization');
+      assert.equal(putCount, 0);
+    });
   });
 
   await t.test('synthetic CPU diagnostic compares legacy stringify/count with bounded write preflight', async () => {
