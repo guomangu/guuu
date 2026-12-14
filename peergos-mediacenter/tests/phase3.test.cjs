@@ -367,7 +367,7 @@ test('browser code does not use dynamic evaluation or external script origins', 
   }
 });
 
-function loadBrowserScript(relativePath, fetchImpl) {
+function loadBrowserScript(relativePath, fetchImpl, globals = {}) {
   const window = { fetch: fetchImpl, TextDecoder, TextEncoder };
   const context = {
     window,
@@ -380,6 +380,7 @@ function loadBrowserScript(relativePath, fetchImpl) {
     decodeURIComponent,
     console,
   };
+  Object.assign(context, globals);
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(appRoot, relativePath), 'utf8'), context, {
     filename: relativePath,
@@ -1289,6 +1290,182 @@ test('Media Center private JSON data reads and writes stay within adaptive byte 
     assert.equal(calls.length, 1);
     assert.equal(calls[0].options.method, 'PUT');
     assert.deepEqual(JSON.parse(calls[0].options.body), { items: {} });
+  });
+
+  await t.test('writeData bounded preflight preserves exact JSON bytes and refuses unsupported data without a full stringify', async (t) => {
+    const cap = 1024 * 1024;
+
+    await t.test('accepts a serialized JSON body exactly at the byte cap with Unicode and escapes', async () => {
+      const calls = [];
+      const window = loadBrowserScript('assets/js/peergos-client.js', async (_url, options = {}) => {
+        calls.push(options);
+        return { ok: true, status: 204 };
+      });
+      window.navigator = { deviceMemory: 2 };
+      assert.equal(window.PeergosClient.getDataBudget('watch-progress.json'), cap);
+
+      const value = {
+        items: {},
+        marker: 'quote" backslash\\ newline\n nul\u0000 café 🧪 lone\uD800',
+        padding: '',
+      };
+      const baselineBytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+      value.padding = 'x'.repeat(cap - baselineBytes);
+      const expectedBody = JSON.stringify(value);
+      const expectedBytes = new TextEncoder().encode(expectedBody).byteLength;
+      assert.equal(expectedBytes, cap, 'the expected JSON serialization, rather than raw source strings, is exactly at the cap');
+      assert.match(expectedBody, /\\n/);
+      assert.match(expectedBody, /\\u0000/i);
+      assert.match(expectedBody, /\\ud800/i);
+      assert.match(expectedBody, /café 🧪/);
+
+      await window.PeergosClient.writeData('watch-progress.json', value);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].method, 'PUT');
+      assert.equal(calls[0].body, expectedBody, 'accepted payloads preserve the exact JSON.stringify representation');
+      assert.equal(new TextEncoder().encode(calls[0].body).byteLength, expectedBytes);
+    });
+
+    await t.test('rejects one byte over the cap before serializing the root object or sending a PUT', async () => {
+      const calls = [];
+      const value = { items: {}, marker: 'é"\\\n🧪', padding: '' };
+      const baseBytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+      value.padding = 'x'.repeat(cap + 1 - baseBytes);
+      const expectedBytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+      assert.equal(expectedBytes, cap + 1);
+
+      let fullRootStringifies = 0;
+      const jsonFacade = Object.create(JSON);
+      jsonFacade.stringify = function stringify(candidate, ...args) {
+        if (candidate === value) fullRootStringifies += 1;
+        return JSON.stringify(candidate, ...args);
+      };
+      const window = loadBrowserScript('assets/js/peergos-client.js', async (_url, options = {}) => {
+        calls.push(options);
+        return { ok: true, status: 204 };
+      }, { JSON: jsonFacade });
+      window.navigator = { deviceMemory: 2 };
+
+      await assert.rejects(window.PeergosClient.writeData('watch-progress.json', value), (error) => {
+        assert.equal(error.code, 'PRIVATE_DATA_TOO_LARGE');
+        return true;
+      });
+      assert.equal(fullRootStringifies, 0, 'oversize detection must stop before JSON.stringify receives the full document');
+      assert.equal(calls.length, 0, 'an oversize document must not issue a PUT');
+    });
+
+    await t.test('preserves ordinary JSON.stringify semantics and property order for plain data', async () => {
+      const calls = [];
+      const window = loadBrowserScript('assets/js/peergos-client.js', async (_url, options = {}) => {
+        calls.push(options);
+        return { ok: true, status: 204 };
+      });
+      window.navigator = { deviceMemory: 2 };
+      const value = {
+        items: { '10': 'ten', '2': 'two', omitted: undefined, nan: NaN, positiveInfinity: Infinity },
+        array: [undefined, NaN, Infinity, -Infinity, 'é'],
+        title: '東京 🧪',
+      };
+      const expected = JSON.stringify(value);
+      assert.ok(new TextEncoder().encode(expected).byteLength > expected.length, 'fixture includes multibyte and escaped JSON data');
+
+      await window.PeergosClient.writeData('watch-progress.json', value);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].body, expected, 'undefined omission, array nulls, non-finite numbers, and key order match JSON.stringify');
+      assert.deepEqual(JSON.parse(calls[0].body), JSON.parse(expected));
+    });
+
+    await t.test('fails closed on accessors, custom toJSON/prototypes, dates, BigInt, cycles, and excess depth', async (t) => {
+      const cases = [];
+      let getterCalls = 0;
+      const withGetter = { items: {} };
+      Object.defineProperty(withGetter, 'sideEffect', {
+        enumerable: true,
+        get() { getterCalls += 1; return 'must not run'; },
+      });
+      cases.push(['getter', withGetter]);
+
+      let toJsonCalls = 0;
+      cases.push(['custom toJSON', { items: {}, nested: { toJSON() { toJsonCalls += 1; return 'must not run'; } } }]);
+      cases.push(['custom prototype', { items: {}, nested: Object.assign(Object.create({ inherited: true }), { value: 1 }) }]);
+      cases.push(['Date instance', { items: {}, nested: new Date(0) }]);
+      cases.push(['BigInt', { items: {}, nested: 1n }]);
+      const cyclic = { items: {} };
+      cyclic.self = cyclic;
+      cases.push(['cycle', cyclic]);
+      const tooDeep = { items: {} };
+      let node = tooDeep;
+      for (let index = 0; index < 80; index += 1) {
+        node.next = {};
+        node = node.next;
+      }
+      cases.push(['excessive depth', tooDeep]);
+
+      let putCount = 0;
+      const window = loadBrowserScript('assets/js/peergos-client.js', async () => {
+        putCount += 1;
+        return { ok: true, status: 204 };
+      });
+      window.navigator = { deviceMemory: 2 };
+      for (const [label, value] of cases) {
+        await t.test(label, async () => {
+          await assert.rejects(window.PeergosClient.writeData('watch-progress.json', value));
+          assert.equal(putCount, 0, `${label} must be rejected before PUT`);
+        });
+      }
+      assert.equal(getterCalls, 0, 'preflight must not invoke getters');
+      assert.equal(toJsonCalls, 0, 'preflight must not invoke custom toJSON methods');
+    });
+  });
+
+  await t.test('synthetic CPU diagnostic compares legacy stringify/count with bounded write preflight', async () => {
+    function countSerializedUtf8(value) {
+      let bytes = 0;
+      for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index);
+        if (code <= 0x7f) bytes += 1;
+        else if (code <= 0x7ff) bytes += 2;
+        else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+          const next = value.charCodeAt(index + 1);
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            bytes += 4;
+            index += 1;
+          } else bytes += 3;
+        } else bytes += 3;
+      }
+      return bytes;
+    }
+
+    const catalog = syntheticMediaCatalog(10000);
+    const referenceJson = JSON.stringify(catalog);
+    const referenceBytes = new TextEncoder().encode(referenceJson).byteLength;
+    assert.equal(countSerializedUtf8(referenceJson), referenceBytes, 'legacy counter matches encoded JSON bytes for the synthetic catalog');
+
+    let putCount = 0;
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => {
+      putCount += 1;
+      return { ok: true, status: 204 };
+    });
+    window.navigator = { deviceMemory: 2 };
+    assert.ok(referenceBytes < window.PeergosClient.getDataBudget('catalog.json'));
+
+    const legacy = () => countSerializedUtf8(JSON.stringify(catalog));
+    const boundedWrite = () => window.PeergosClient.writeData('catalog.json', catalog);
+    // Warm both paths before collecting process CPU (user + system), without a timing threshold.
+    legacy();
+    await boundedWrite();
+    const iterations = 3;
+    const legacyStart = process.cpuUsage();
+    for (let index = 0; index < iterations; index += 1) legacy();
+    const legacyCpu = process.cpuUsage(legacyStart);
+    const boundedStart = process.cpuUsage();
+    for (let index = 0; index < iterations; index += 1) await boundedWrite();
+    const boundedCpu = process.cpuUsage(boundedStart);
+    const legacyTotal = legacyCpu.user + legacyCpu.system;
+    const boundedTotal = boundedCpu.user + boundedCpu.system;
+
+    console.log(`[Cycle 103 synthetic CPU] catalog=${referenceBytes} UTF-8 bytes; warmup=1 each; measured=${iterations} each; legacy stringify+count user/system=${legacyCpu.user}/${legacyCpu.system}us total=${legacyTotal}us; bounded preflight+stringify+mock PUT user/system=${boundedCpu.user}/${boundedCpu.system}us total=${boundedTotal}us; no timing threshold`);
+    assert.equal(putCount, iterations + 1, 'bounded path completed each synthetic accepted write');
   });
 });
 
