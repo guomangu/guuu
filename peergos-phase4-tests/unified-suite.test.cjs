@@ -39,6 +39,46 @@ test('suite module map lists all eight modules once and routes ordinary contexts
   }
 });
 
+test('landing shell renders all eight tool cards to match navigation and count', () => {
+  class FakeElement {
+    constructor(tag = 'div') {
+      this.tagName = tag;
+      this.children = [];
+      this.dataset = {};
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.classList = { toggle() {}, add() {}, remove() {} };
+      this.textContent = '';
+      this.hidden = false;
+    }
+    addEventListener(type, handler) { this.listeners.set(type, handler); }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = [...children]; }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
+    querySelectorAll() { return []; }
+  }
+
+  const elements = new Map();
+  const document = {
+    baseURI: 'https://suite.example.test/',
+    querySelector(selector) {
+      if (!elements.has(selector)) elements.set(selector, new FakeElement());
+      return elements.get(selector);
+    },
+    createElement(tag) { return new FakeElement(tag); },
+  };
+  const window = { GUUUModules: moduleMap, location: { search: '' }, confirm: () => false };
+  const source = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/js/app.js'), 'utf8');
+  vm.runInNewContext(source, { window, document, URL, URLSearchParams });
+
+  const cards = elements.get('#module-cards').children;
+  assert.equal(cards.length, 8);
+  assert.deepEqual(cards.map((card) => card.dataset.moduleId).sort(), moduleMap.modules.map((entry) => entry.id).sort());
+  assert.equal(elements.get('#tool-count').textContent, '8 outils');
+  assert.equal(elements.get('#module-nav').children.length, 8);
+});
+
 test('file extensions shared by modules present an explicit chooser', () => {
   for (const file of ['/alice/video/movie.mp4', '/alice/video/movie.mkv']) {
     const context = moduleMap.routeContext(`?path=${encodeURIComponent(file)}`);

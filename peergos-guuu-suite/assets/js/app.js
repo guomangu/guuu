@@ -73,7 +73,10 @@
   }
 
   function renderLaunchContext() {
-    if (route.kind === 'landing') return;
+    if (route.kind === 'landing') {
+      renderCatalog([]);
+      return;
+    }
     contextPanel.hidden = false;
     const title = $('#context-title');
     const description = $('#context-description');
