@@ -121,8 +121,8 @@
   }
 
   function getMetadataFileBudget() {
-    // A schema-valid album with 1,000 maximum-length Unicode tracks is about
-    // 2.4 MiB; 4 MiB leaves room for the rest of the valid root fields.
+    // 1,000 tracks at maximum Unicode title/path lengths use about 2.4 MiB;
+    // 4 MiB leaves room for the other valid root fields.
     return MAX_METADATA_FILE_BYTES;
   }
 
