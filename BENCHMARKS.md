@@ -2329,3 +2329,27 @@ la revue BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** après l’HTTP 521 antérieu
 Les onglets utilisateur sans rapport sont restés intacts. Aucun Peergos réel,
 service, grant, S3, secret ou média utilisateur n’a été touché. Voir
 [`QA_CYCLE88.md`](QA_CYCLE88.md).
+
+## Cycle 91 — bornes du cache privé du Media Center
+
+`readData()` utilisait `Response.json()` directement sur le catalogue et la
+progression privés. Le scanner limite ses résultats à 10 000 éléments, mais
+cette borne n’impose aucune limite à la taille reçue ni au parsing. Le
+simulateur Preview plafonne déjà son propre store JSON à 1 Mio; ce n’est pas
+une garantie de taille pour Peergos.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [Documentation Peergos — Custom Apps](https://book.peergos.org/features/apps.html) | Le store privé est documenté via GET/PUT, sans garantie documentée de Content-Length ou de flux pour `/data/`; le streaming décrit les fichiers de grant. | Appliquer une borne dans le client et ne pas déduire le comportement du store réel de la preview. |
+| [MDN — `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) | Mémoire totale approximative, prise en charge limitée; l’API ne mesure pas la mémoire libre. | Profils adaptatifs advisory avec un profil inconnu prudent et un hard cap; pas de promesse de budget OS. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [MDN — `ReadableStream.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Un body fetch est lisible en flux et peut être annulé. | Compter les octets reçus, annuler au-delà du budget; utiliser Content-Length seulement pour rejeter tôt une taille déclarée excessive. |
+
+Priorité retenue **I=8, A=10, E=3, S=26,7**. Les caches ont maintenant des
+plafonds adaptatifs (catalogue 8/8/16/24/32 Mio; progression 1/1/2/4/8 Mio),
+avec hard cap catalogue 32 Mio, UTF‑8 strict, profondeur JSON maximale 64,
+10 000 entrées au plus et 8 192 chunks au plus. Les PUT excessifs sont refusés
+avant fetch et sans troncature. Le test représentatif de 10 000 entrées
+compactes occupe ~4,24 Mio sous le profil inconnu. Aucun code externe n’est
+repris. Limite restante : `JSON.stringify()` matérialise encore une chaîne
+temporaire avant comptage; le précontrôle n’en fait pas une garantie de RAM
+libre. Voir [`QA_CYCLE91.md`](QA_CYCLE91.md).
