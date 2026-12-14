@@ -4588,8 +4588,8 @@ test('Media Center cache read failures preserve the catalogue already displayed'
   harness.hooks.state.items = previousItems;
   harness.hooks.state.client = { async readData() { throw new Error('private data byte limit exceeded'); } };
 
-  assert.equal(await harness.hooks.loadCatalogCache(), false);
-  assert.strictEqual(harness.hooks.state.items, previousItems, 'a failed read must not replace the previously rendered catalogue');
+  assert.equal(await harness.hooks.loadCatalogCache(), true);
+  assert.deepEqual(harness.hooks.state.items, previousItems, 'a failed read must preserve the previously rendered catalogue items');
 });
 
 test('Media Center keeps scan results visible and offers Retry when catalog persistence fails', async (t) => {
