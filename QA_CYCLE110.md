@@ -61,10 +61,37 @@ Peergos. Aucun compte, grant, média ou fichier utilisateur n’a été touché.
 ## Verdict
 
 Le round-trip S3 direct est réussi. La qualification navigateur et le test
-end-to-end restent bloqués : les deux domaines frais retournent 521, et la
-requête reçue avec l’hôte amont `10.8.0.4:3333` est refusée par Peergos. Le
+end-to-end restent bloqués : les deux domaines frais retournent 521. Le
 symptôme d’écran blanc s’explique par l’échec de chargement des ressources
 client; les observations ne prouvent pas une boucle infinie dans le JavaScript.
+
+## Complément — sondes directes depuis le VPS
+
+Résultats rapportés par l’utilisateur après l’override `Host` vers `guuu.fr` :
+les deux commandes HTTP vers `10.8.0.4:8888` et `:3333` se connectent, envoient
+entièrement `GET /` avec `Host: guuu.fr`, puis expirent après 10 s avec zéro
+octet HTTP reçu. Cela confirme le handshake TCP depuis le VPS et teste le
+protocole HTTP sur ce trajet direct. Cela ne prouve pas que le forwarder a
+remis la requête à Peergos ni ne distingue un blocage applicatif d’une perte
+de la réponse sur le trajet retour.
+
+Le journal antérieur du 14 décembre contient un seul rejet de
+`Host: 10.8.0.4:3333`, antérieur à l’override annoncé. Aucun nouveau rejet
+d’hôte n’apparaît dans le relevé actuel, mais les réponses 521 ne permettent
+pas de confirmer que les nouveaux GET atteignent le serveur.
+
+Ces résultats sont compatibles avec un black hole PMTU si des segments de
+réponse sont retransmis et les messages ICMP Packet Too Big/Fragmentation
+Needed manquent; ils sont aussi compatibles avec un forwarder bloqué ou
+Peergos qui n’émet pas de réponse ([RFC 2923](https://www.rfc-editor.org/rfc/rfc2923)).
+Le MTU n’est pas confirmé sans sondes depuis le runner et capture simultanée
+aux deux extrémités. Le runner publie ses ports
+sur `10.8.0.4`, pas sur `127.0.0.1`; les sondes locales doivent utiliser cette
+adresse ou tester `:8000` dans le namespace du conteneur. Le runtime observé
+utilise Podman; ne pas supposer que le réseau Docker est celui du service.
+
 Reprendre quand les deux domaines et leurs ressources répondent fraîchement
-200 et que l’hôte public est conservé jusqu’à Peergos. Ensuite tester les
-parcours API et fichiers avec un compte/grant de test, sans média utilisateur.
+200. Pour localiser le délai, tester ensuite la publication du runner puis le
+listener `:8000` depuis le conteneur, et capturer un GET pendant son émission
+aux deux extrémités du VPN. L’upload et le streaming avec un compte/grant de
+test resteront à valider ensuite, sans média utilisateur.

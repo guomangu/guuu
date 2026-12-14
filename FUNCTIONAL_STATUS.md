@@ -26,9 +26,15 @@ se recouvrent.
   texte vide et aucun global Peergos n’était initialisé. Les GET locaux vers
   `10.8.0.4:8888` et `:3333` expirent depuis l’environnement de validation,
   malgré les listeners Podman et le serveur interne Peergos actif sur `:8000`.
-  Un log Peergos a rejeté `Host: 10.8.0.4:3333`; le proxy doit conserver le
-  domaine public. Round-trip S3 synthétique autorisé : versioning non activé,
+  Un log antérieur à l’override a rejeté `Host: 10.8.0.4:3333`. Round-trip S3
+  synthétique autorisé : versioning non activé,
   PUT/GET réussis, SHA‑256 identique, objet supprimé et HEAD final absent.
+  Complément rapporté par l’agent VPS après override Host : les deux GET HTTP
+  directs aux ports 8888/3333 se connectent et partent avec `Host: guuu.fr`,
+  puis expirent après 10 s avec 0 octet reçu. Cela confirme le handshake TCP
+  depuis le VPS, sans localiser le silence entre le forwarder, Peergos et le
+  retour du tunnel; l’hypothèse MTU exige une capture/retransmissions. Voir
+  [`QA_CYCLE110.md`](QA_CYCLE110.md).
   Aucun compte, grant, upload utilisateur ou média réel n’a été utilisé. La
   preuve S3 ne valide pas encore l’écriture via un compte Peergos. Voir
   [`QA_CYCLE110.md`](QA_CYCLE110.md).
