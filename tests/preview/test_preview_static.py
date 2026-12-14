@@ -265,11 +265,27 @@ const vm = require('vm');
 const source = fs.readFileSync(process.argv[1], 'utf8');
 async function check(base, expected) {
   let called = '';
-  const window = {PEERGOS_API_BASE: base, fetch: async (url) => {
+  const window = {PEERGOS_API_BASE: base, TextEncoder, TextDecoder, fetch: async (url) => {
     called = url;
-    return {ok: true, status: 200, json: async () => []};
+    const bytes = new TextEncoder().encode('[]');
+    let read = false;
+    const reader = {
+      async read() {
+        if (read) return {done: true, value: undefined};
+        read = true;
+        return {done: false, value: bytes};
+      },
+      async cancel() {},
+      releaseLock() {},
+    };
+    return {
+      ok: true,
+      status: 200,
+      headers: {get: (name) => name.toLowerCase() === 'content-length' ? String(bytes.byteLength) : null},
+      body: {getReader: () => reader, cancel: () => reader.cancel()},
+    };
   }};
-  vm.runInNewContext(source, {window, URL, encodeURIComponent, console});
+  vm.runInNewContext(source, {window, URL, TextEncoder, TextDecoder, encodeURIComponent, console});
   await window.PeergosClient.listGrants();
   if (called !== expected) throw new Error(`expected ${expected}, got ${called}`);
 }
