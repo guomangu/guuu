@@ -2001,6 +2001,16 @@ class MetadataDifferentialCycle43Tests(unittest.TestCase):
         with self.assertRaises(ingest_media.IngestError, msg=f"runtime unexpectedly accepted {record!r}"):
             ingest_media._validated_metadata(record)
 
+    def test_source_id_string_length_matches_schema_and_runtime(self):
+        accepted = self._assert_both_accept(self._record(source={"provider": "TMDb", "id": "x" * 255}))
+        self.assertEqual("x" * 255, accepted["source"]["id"])
+
+        self._assert_both_reject(self._record(source={"provider": "TMDb", "id": "x" * 256}))
+
+        integer_id = self._assert_both_accept(self._record(source={"provider": "TMDb", "id": 42}))
+        self.assertIs(type(integer_id["source"]["id"]), int)
+        self.assertEqual(42, integer_id["source"]["id"])
+
     def test_schema_and_runtime_reject_optional_field_boundaries_and_conditions(self):
         cases = []
         for field in ("title", "originalTitle"):
