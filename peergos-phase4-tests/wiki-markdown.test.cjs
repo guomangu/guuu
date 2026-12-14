@@ -1067,6 +1067,138 @@ test('Wiki refresh commits grants and catalogue only after every bounded grant s
   assert.equal(firstScanVersion, 1, 'a successful sibling scan ran, but its partial result was not committed');
 });
 
+test('Wiki refresh shares the directory cap across grants and preserves direct context on overflow', async () => {
+  const previousGrants = [
+    { grantId: 'old-first', stale: false, write: true },
+    { grantId: 'old-second', stale: false, write: true },
+  ];
+  const overflowGrants = [
+    { grantId: 'wide', stale: false, write: true },
+    { grantId: 'later', stale: false, write: true },
+  ];
+  const childFolders = Array.from({ length: 799 }, (_unused, index) => `child-${String(index + 1).padStart(3, '0')}`);
+  const requestsByMode = { previous: [], overflow: [] };
+  let mode = 'previous';
+  const harness = editorHarness({
+    search: '?path=%2Fold-folder',
+    exposeTestInternals: true,
+    fetchHandler(request) {
+      const record = (value) => {
+        const bounded = makeBoundedJsonResponse(value);
+        assert.ok(bounded.bytes.byteLength <= 256 * 1024, 'each synthetic response fits the per-response Wiki cap');
+        if (mode === 'overflow') requestsByMode.overflow.push(bounded.bytes.byteLength);
+        return bounded.response;
+      };
+      if (request.url === '/peergos-api/v0/grants/') return record(mode === 'previous' ? previousGrants : overflowGrants);
+      if (request.url === '/peergos-api/v0/old-folder') return record({ files: ['prior-folder.md'], subFolders: [] });
+      const grantId = request.url.match(/^\/peergos-api\/v0\/folder\/([^/]+)\//)?.[1];
+      if (mode === 'previous') {
+        if (grantId === 'old-first') return record({ files: ['old-first.md'], subFolders: [] });
+        if (grantId === 'old-second') return record({ files: ['old-second.md'], subFolders: [] });
+      } else {
+        if (grantId === 'wide' && request.url === '/peergos-api/v0/folder/wide/') {
+          return record({ files: [], subFolders: childFolders });
+        }
+        if (grantId === 'wide') return record({ files: [], subFolders: [] });
+        if (grantId === 'later') return record({ files: ['must-not-be-read.md'], subFolders: [] });
+      }
+      return record({ files: [], subFolders: [] });
+    },
+  });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+  const internals = harness.window.__wikiTestInternals;
+  assert.equal(internals.state.directFolder, '/old-folder');
+  await harness.elements.get('#refresh').dispatch('click');
+  assert.deepEqual(Array.from(internals.state.grants, (grant) => grant.grantId), ['old-first', 'old-second']);
+  assert.deepEqual(Array.from(internals.state.files, (file) => file.title), ['old-first.md', 'old-second.md']);
+
+  mode = 'overflow';
+  const requestStart = harness.requests.length;
+  await harness.elements.get('#refresh').dispatch('click');
+
+  const scanRequests = harness.requests.slice(requestStart).filter((request) => request.url.includes('/folder/'));
+  assert.equal(scanRequests.length, 800, 'the first root and 799 children consume exactly the global directory budget');
+  assert.ok(scanRequests.every((request) => !request.url.startsWith('/peergos-api/v0/folder/later/')),
+    'the 801st directory is rejected before a request is made');
+  assert.ok(requestsByMode.overflow.reduce((sum, size) => sum + size, 0) < 1024 * 1024,
+    'the fixture remains below the conservative 1 MiB cumulative response budget');
+  assert.deepEqual(Array.from(internals.state.grants, (grant) => grant.grantId), ['old-first', 'old-second'],
+    'a failed global scan retains the previous grants');
+  assert.deepEqual(Array.from(internals.state.files, (file) => file.title), ['old-first.md', 'old-second.md'],
+    'a failed global scan retains the complete prior catalogue');
+  assert.deepEqual(visibleWikiTitles(harness), ['old-first.md', 'old-second.md']);
+  assert.equal(internals.state.directFolder, '/old-folder', 'the prior direct-folder context is unchanged');
+  assert.match(harness.elements.get('#status').textContent, /nombre maximal de dossiers/i);
+});
+
+test('Wiki refresh accepts exactly 4,000 notes and rejects the 4,001st without publishing a partial scan', async () => {
+  const oldGrants = [{ grantId: 'old', stale: false, write: true }];
+  const targetGrants = [
+    { grantId: 'first', stale: false, write: true },
+    { grantId: 'second', stale: false, write: true },
+  ];
+  const exactFiles = {
+    first: Array.from({ length: 2000 }, (_unused, index) => `first-${String(index + 1).padStart(4, '0')}.md`),
+    second: Array.from({ length: 2000 }, (_unused, index) => `second-${String(index + 1).padStart(4, '0')}.md`),
+  };
+  let mode = 'old';
+  const responseBytes = [];
+  const harness = editorHarness({
+    search: '',
+    exposeTestInternals: true,
+    fetchHandler(request) {
+      const record = (value) => {
+        const bounded = makeBoundedJsonResponse(value);
+        assert.ok(bounded.bytes.byteLength <= 256 * 1024, 'each synthetic response fits the per-response Wiki cap');
+        responseBytes.push(bounded.bytes.byteLength);
+        return bounded.response;
+      };
+      if (request.url === '/peergos-api/v0/grants/') return record(mode === 'old' ? oldGrants : targetGrants);
+      if (request.url === '/peergos-api/v0/folder/old/') return record({ files: ['old.md'], subFolders: [] });
+      const grantId = request.url.match(/^\/peergos-api\/v0\/folder\/([^/]+)\//)?.[1];
+      if (grantId === 'first') return record({ files: exactFiles.first, subFolders: [] });
+      if (grantId === 'second') {
+        const secondFiles = mode === 'overflow' ? [...exactFiles.second, 'second-2001.md'] : exactFiles.second;
+        return record({ files: secondFiles, subFolders: [] });
+      }
+      return record({ files: [], subFolders: [] });
+    },
+  });
+
+  await harness.documentListeners.get('DOMContentLoaded')();
+  const internals = harness.window.__wikiTestInternals;
+  assert.deepEqual(Array.from(internals.state.files, (file) => file.title), ['old.md']);
+
+  mode = 'exact';
+  responseBytes.length = 0;
+  await harness.elements.get('#refresh').dispatch('click');
+  assert.equal(internals.state.files.length, 4000, 'the global cap itself is inclusive');
+  assert.deepEqual(Array.from(internals.state.grants, (grant) => grant.grantId), ['first', 'second']);
+  assert.equal(internals.state.files.at(-1).title, 'second-2000.md');
+  assert.ok(responseBytes.reduce((sum, size) => sum + size, 0) < 1024 * 1024,
+    'the exact-cap fixtures remain below the conservative 1 MiB cumulative response budget');
+  const committedTitles = Array.from(internals.state.files, (file) => file.title);
+  const committedVisibleTitles = visibleWikiTitles(harness);
+
+  mode = 'overflow';
+  responseBytes.length = 0;
+  const requestStart = harness.requests.length;
+  await harness.elements.get('#refresh').dispatch('click');
+
+  const overflowFolderRequests = harness.requests.slice(requestStart).filter((request) => request.url.includes('/folder/'));
+  assert.equal(overflowFolderRequests.length, 2, 'the 4,001st item is rejected while processing the second bounded listing');
+  assert.ok(responseBytes.reduce((sum, size) => sum + size, 0) < 1024 * 1024,
+    'the overflow fixtures remain below the conservative 1 MiB cumulative response budget');
+  assert.deepEqual(Array.from(internals.state.grants, (grant) => grant.grantId), ['first', 'second'],
+    'overflow retains the previously committed grant list');
+  assert.deepEqual(Array.from(internals.state.files, (file) => file.title), committedTitles,
+    'overflow does not publish an extra or partial file');
+  assert.deepEqual(visibleWikiTitles(harness), committedVisibleTitles,
+    'the rendered catalogue remains at the last successful refresh');
+  assert.match(harness.elements.get('#status').textContent, /nombre maximal de notes/i);
+});
+
 test('Wiki paginates 4,000 notes and keeps the rendered list DOM strictly bounded', async () => {
   const { elements } = await openDirectWikiFolder(makeWikiFiles(4000));
   const list = elements.get('#file-list');
