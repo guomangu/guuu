@@ -10,9 +10,11 @@ const appPath = process.env.GUUU_COMIC_APP_SOURCE
   || path.join(repoRoot, 'peergos-comic-reader/assets/js/app.js');
 const resourceBudgetPath = process.env.GUUU_COMIC_RESOURCE_BUDGET_MODULE
   || path.join(repoRoot, 'peergos-comic-reader/assets/js/resource-budget.js');
+const progressStorePath = process.env.GUUU_COMIC_PROGRESS_STORE_MODULE
+  || path.join(repoRoot, 'peergos-comic-reader/assets/js/progress-store.js');
 const appSource = fs.readFileSync(appPath, 'utf8');
 const ImageLimits = require(path.join(repoRoot, 'peergos-comic-reader/assets/js/image-limits.js'));
-const ProgressStore = require(path.join(repoRoot, 'peergos-comic-reader/assets/js/progress-store.js'));
+const ProgressStore = require(progressStorePath);
 const JSZip = require(path.join(repoRoot, 'peergos-comic-reader/assets/vendor/jszip.min.js'));
 const ResourceBudget = require(resourceBudgetPath);
 
@@ -77,6 +79,29 @@ function responseForArchive(bytes) {
   };
 }
 
+function responseForJson(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const metrics = { reads: 0, cancelled: false };
+  let sent = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (sent) { controller.close(); return; }
+      sent = true;
+      metrics.reads += 1;
+      controller.enqueue(bytes);
+    },
+    cancel() { metrics.cancelled = true; },
+  }, { highWaterMark: 0 });
+  return {
+    ok: true,
+    status: 200,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-length' ? String(bytes.byteLength) : null; } },
+    body: stream,
+    metrics,
+    async json() { throw new Error('unbounded Response.json() must not be used'); },
+  };
+}
+
 async function syntheticArchive(pageCount) {
   const archive = new JSZip();
   for (let index = 0; index < pageCount; index += 1) {
@@ -85,7 +110,15 @@ async function syntheticArchive(pageCount) {
   return archive.generateAsync({ type: 'uint8array', compression: 'STORE' });
 }
 
-async function openSyntheticArchive({ bytes, deviceMemory, hardwareConcurrency, inflateSize } = {}) {
+async function openSyntheticArchive({
+  bytes,
+  deviceMemory,
+  hardwareConcurrency,
+  inflateSize,
+  search = '?path=%2Fsynthetic%2Fbook.cbz',
+  pickerResponse = null,
+  progressResponse = null,
+} = {}) {
   const elements = new Map();
   const documentListeners = new Map();
   const document = {
@@ -117,9 +150,8 @@ async function openSyntheticArchive({ bytes, deviceMemory, hardwareConcurrency, 
   };
   const fetch = async (url, options = {}) => {
     fetchCalls.push({ url: String(url), method: options.method || 'GET' });
-    if (String(url).includes('comics-progress.json')) {
-      return { ok: true, status: 200, async json() { return { items: {} }; } };
-    }
+    if (String(url).includes('comics-progress.json')) return progressResponse || responseForJson({ items: {} });
+    if (String(url).includes('/file-picker?extension=cbz%2Czip')) return pickerResponse || responseForJson([]);
     const response = responseForArchive(bytes);
     const originalArrayBuffer = response.arrayBuffer;
     response.arrayBuffer = async () => {
@@ -154,7 +186,7 @@ async function openSyntheticArchive({ bytes, deviceMemory, hardwareConcurrency, 
     navigator: navigatorLike,
     document,
     fetch,
-    location: { search: '?path=%2Fsynthetic%2Fbook.cbz' },
+    location: { search },
     URLSearchParams,
     AbortController,
     Uint8Array,
@@ -193,6 +225,9 @@ async function openSyntheticArchive({ bytes, deviceMemory, hardwareConcurrency, 
     fetchCalls,
     counters,
     liveObjectUrls,
+    async click(selector) {
+      for (const callback of document.querySelector(selector).listeners.get('click') || []) await callback();
+    },
     async changeMode(mode) {
       const element = document.querySelector('#mode');
       element.value = mode;
@@ -270,5 +305,52 @@ test('unknown-profile double-page mode falls back to one visible image and keeps
     'only one image is retained in the reader stage');
   assert.equal(harness.liveObjectUrls.size, 1, 'switching modes does not retain a second decoded image');
   assert.equal(harness.counters.bodyArrayBuffers, 0);
+});
+
+test('Comic Reader opens only a validated CBZ selected by the bounded picker response', async () => {
+  const bytes = await syntheticArchive(1);
+  const harness = await openSyntheticArchive({
+    bytes,
+    search: '',
+    pickerResponse: responseForJson(['/library/selected.cbz']),
+  });
+
+  await harness.click('#open-archive');
+
+  assert.deepEqual(harness.fetchCalls.map(({ url }) => url), [
+    '/peergos-api/v0/file-picker?extension=cbz%2Czip',
+    '/peergos-api/v0/data/comics-progress.json',
+    '/peergos-api/v0/library/selected.cbz',
+  ]);
+  assert.match(harness.elements.get('#status').textContent, /Archive ouverte/);
+  assert.equal(harness.counters.bodyArrayBuffers, 0, 'the selected archive still uses the bounded archive reader');
+});
+
+test('Comic Reader rejects an unsafe picker path before requesting any archive', async () => {
+  const harness = await openSyntheticArchive({
+    search: '',
+    pickerResponse: responseForJson(['/library/../private.cbz']),
+  });
+
+  await harness.click('#open-archive');
+
+  assert.deepEqual(harness.fetchCalls.map(({ url }) => url), ['/peergos-api/v0/file-picker?extension=cbz%2Czip']);
+  assert.equal(harness.elements.get('#status').dataset.kind, 'error');
+  assert.match(harness.elements.get('#status').textContent, /chemin.*invalide/i);
+});
+
+test('Comic Reader cancels an oversized picker body before progression or archive requests', async () => {
+  const oversizedPicker = responseForJson('x'.repeat(1024 * 1024));
+  const harness = await openSyntheticArchive({
+    search: '',
+    pickerResponse: oversizedPicker,
+  });
+
+  await harness.click('#open-archive');
+
+  assert.deepEqual(harness.fetchCalls.map(({ url }) => url), ['/peergos-api/v0/file-picker?extension=cbz%2Czip']);
+  assert.equal(oversizedPicker.metrics.reads, 0, 'the trustworthy declared size is rejected before the body is read');
+  assert.equal(oversizedPicker.metrics.cancelled, true);
+  assert.equal(harness.elements.get('#status').dataset.kind, 'error');
 });
 
