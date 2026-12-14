@@ -2647,3 +2647,22 @@ limite équivalente du runtime Peergos réel. BrowserOS **NON EXÉCUTÉE** car l
 jalon ne modifie pas l’interface; aucun runtime, grant réel, S3, secret,
 domaine, appareil ou donnée média utilisateur n’a été utilisé. Voir
 [`QA_CYCLE103.md`](QA_CYCLE103.md).
+
+## Cycle 104 — snapshots immuables de progression
+
+L’ancien chemin de `queueProgressSave()` clonait l’état complet par
+`JSON.stringify()` puis `JSON.parse()` avant que `writeData()` effectue son
+préflight et crée le corps réseau. Le nouveau chemin partage la référence
+immuable déjà produite par les mises à jour de progression. Sur une fixture
+synthétique de **5 000 entrées / 645 314 octets UTF‑8**, 10 captures par
+stringify+parse ont consommé environ **50 ms CPU**; 100 000 captures par
+référence, dans une mesure séparée, environ **3 ms CPU**. Les volumes
+d’itérations diffèrent : aucun rapport de vitesse n’en est déduit.
+
+Après GC, le couple chaîne+clone retenait environ **1,85 Mo** additionnels; la
+référence retenait environ **144 octets** de plus. C’est du heap retenu après
+GC, pas le pic RSS, et la fixture ne représente pas un upload ou une requête
+Peergos. `writeData()` continue de parcourir l’objet pour le préflight puis de
+créer la chaîne JSON du PUT; ce cycle supprime uniquement le clone intermédiaire
+de progression. Phase 3 **235/235**, `tools/run_validation.py` **6/6**,
+node-check et diff-check passent. Voir [`QA_CYCLE104.md`](QA_CYCLE104.md).

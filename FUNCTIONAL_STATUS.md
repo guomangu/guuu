@@ -18,6 +18,19 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 104 — snapshots immuables de progression :** `queueProgressSave()`
+  réutilise maintenant la référence immuable de `state.progress`; le clone
+  `JSON.stringify()`/`JSON.parse()` complet avant le PUT et lors des retries est
+  supprimé. Les écritures restent single-flight et les checkpoints en attente
+  se coalescent au dernier état. Les tests vérifient la stabilité du PUT en vol,
+  la coalescence jusqu’à 44 s et le retry après GET échoué (31 puis 42). Phase 3
+  **235/235**, `tools/run_validation.py` **6/6 suites PASS**, node-check et
+  diff-check PASS. Preview/API/DB audités sans modification requise; la
+  sérialisation réseau existante demeure. BrowserOS revue produit non requise,
+  aucune UI changée; vérification technique des outils BrowserOS uniquement dans
+  le fil QA. Aucun runtime Peergos, grant, S3, secret, appareil ou média
+  utilisateur. Voir [`QA_CYCLE104.md`](QA_CYCLE104.md).
+
 - **Cycle 103 — refuser les stores privés trop gros avant stringify :** `writeData()` compte les octets UTF‑8 de la représentation JSON avec un préflight borné avant `JSON.stringify()`; les documents hors budget ou de forme non prise en charge ne déclenchent aucun PUT et aucune chaîne JSON complète. Les valeurs plain JSON acceptées gardent l’ordre et les octets du format existant; profondeur maximale 64, 500 000 nœuds/propriétés au plus. Phase 3 **235/235**, `tools/run_validation.py` **6/6 suites PASS**, node-check et diff-check PASS. Le diagnostic synthétique 4,66 MB observe ~155 ms de CPU par écriture et ~7,3× le coût CPU de l’ancien stringify+compteur; le test n’a aucun seuil temporel. Un essai séparé de refus à 8 MiB a observé après GC ~16,77 MB de heap retenu pour la chaîne legacy contre ~16 KB pour le préflight refusé, avec 0 PUT; il ne mesure pas le pic RSS. L’accès au mock Preview/backend et à la DB n’exige aucune modification. BrowserOS non exécutée, non requise (aucune UI modifiée). Voir [`QA_CYCLE103.md`](QA_CYCLE103.md).
 
 - **Cycle 101 — refus de lecture automatique :** `NotAllowedError` affiche
