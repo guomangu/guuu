@@ -10,6 +10,62 @@
     documentVersion: 0, editVersion: 0, saveCurrentBusy: false, saveCurrentDocumentVersion: null,
     saveCurrentPending: null, saveAsBusy: false, saveAsPending: null, backgroundSaveHistory: [],
   };
+
+  function createWikiModuleLifecycle(options) {
+    const settings = options || {};
+    const isDirty = typeof settings.isDirty === 'function' ? settings.isDirty : () => false;
+    const confirmAction = typeof settings.confirm === 'function' ? settings.confirm : () => false;
+    const schedule = typeof settings.setTimeout === 'function' ? settings.setTimeout : window.setTimeout.bind(window);
+    const cancel = typeof settings.clearTimeout === 'function' ? settings.clearTimeout : window.clearTimeout.bind(window);
+    let approvedUnload = false;
+    let approvalTimer = null;
+
+    function clearApproval() {
+      approvedUnload = false;
+      if (approvalTimer !== null) cancel(approvalTimer);
+      approvalTimer = null;
+    }
+
+    function consumeApprovedUnload() {
+      if (!approvedUnload) return false;
+      // Consuming the bypass clears only its boolean. The short expiry timer
+      // remains harmless and prevents a stale token if no unload follows.
+      approvedUnload = false;
+      return true;
+    }
+
+    function navigateFromShell(action) {
+      if (typeof action !== 'function') return false;
+      try {
+        if (isDirty() && !confirmAction('Les modifications non enregistrées seront perdues. Enregistrez avant de quitter. Continuer ?')) return false;
+      } catch (error) {
+        return false;
+      }
+      clearApproval();
+      approvedUnload = true;
+      approvalTimer = schedule(clearApproval, 1500);
+      try {
+        action();
+        return true;
+      } catch (error) {
+        clearApproval();
+        return false;
+      }
+    }
+
+    return Object.freeze({
+      navigateFromShell,
+      consumeApprovedUnload,
+      get dirty() { return isDirty(); },
+    });
+  }
+
+  window.GUUUModuleLifecycleFactory = createWikiModuleLifecycle;
+  const moduleLifecycle = createWikiModuleLifecycle({
+    isDirty: () => state.dirty,
+    confirm: (message) => window.confirm(message),
+  });
+  window.GUUUModuleLifecycle = moduleLifecycle;
   const SCAN_CONTROL_SELECTORS = Object.freeze(['#choose-folder', '#write-folder', '#refresh']);
   let scanControlDisabledStates = [];
   const FILES_PER_PAGE = 50;
@@ -1087,7 +1143,10 @@
     $('#next-page').addEventListener('click', () => moveFilePage(1));
     $('#search').addEventListener('input', () => { state.filePage = 1; renderFileList(); });
     $('#markdown').addEventListener('input', () => { updateDirty(); renderPreview($('#markdown').value); });
-    window.addEventListener('beforeunload', (event) => { if (state.dirty) { event.preventDefault(); event.returnValue = ''; } });
+    window.addEventListener('beforeunload', (event) => {
+      if (moduleLifecycle.consumeApprovedUnload()) return;
+      if (state.dirty) { event.preventDefault(); event.returnValue = ''; }
+    });
   }
 
   async function initialize() {

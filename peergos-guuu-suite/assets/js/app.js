@@ -1,0 +1,225 @@
+(() => {
+  'use strict';
+
+  const api = window.GUUUModules;
+  if (!api) throw new Error('GUUUModules is required before the suite shell.');
+
+  const $ = (selector) => document.querySelector(selector);
+  const nav = $('#module-nav');
+  const cards = $('#module-cards');
+  const frame = $('#module-frame');
+  const welcome = $('#welcome-view');
+  const moduleView = $('#module-view');
+  const contextPanel = $('#launch-context');
+  const activeTitle = $('#active-title');
+  const activeIcon = $('#active-icon');
+  const shellStatus = $('#shell-status');
+  const route = { ...api.routeContext(window.location.search) };
+  let activeModule = null;
+  let pendingModule = null;
+  let frameLoaded = false;
+
+  function announce(message) {
+    if (shellStatus) shellStatus.textContent = message;
+  }
+
+  function findModule(id) {
+    return api.modules.find((item) => item.id === id) || null;
+  }
+
+  function makeButton(module, className) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.dataset.moduleId = module.id;
+    const icon = document.createElement('span');
+    icon.className = 'module-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = module.icon;
+    const copy = document.createElement('span');
+    copy.className = 'module-copy';
+    const title = document.createElement('strong');
+    title.textContent = module.title;
+    const description = document.createElement('small');
+    description.textContent = module.description;
+    copy.append(title, description);
+    button.append(icon, copy);
+    button.addEventListener('click', () => openModule(module.id));
+    return button;
+  }
+
+  function renderCatalog(ids) {
+    const selected = ids.length ? api.modules.filter((item) => ids.includes(item.id)) : api.modules;
+    cards.replaceChildren(...selected.map((module) => makeButton(module, 'module-card')));
+    $('#tool-count').textContent = `${selected.length} ${selected.length === 1 ? 'outil' : 'outils'}`;
+  }
+
+  function renderNavigation() {
+    nav.replaceChildren(...api.modules.map((module) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'nav-item';
+      button.dataset.moduleId = module.id;
+      button.setAttribute('aria-label', `${module.title} — ${module.category}`);
+      const icon = document.createElement('span');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = module.icon;
+      const label = document.createElement('span');
+      label.textContent = module.title;
+      button.append(icon, label);
+      button.addEventListener('click', () => openModule(module.id));
+      return button;
+    }));
+  }
+
+  function renderLaunchContext() {
+    if (route.kind === 'landing') return;
+    contextPanel.hidden = false;
+    const title = $('#context-title');
+    const description = $('#context-description');
+    const pathLabel = route.path ? route.path.split(/[\\/]/).filter(Boolean).pop() || route.path : '';
+    if (route.kind === 'direct') {
+      const module = findModule(route.modules[0]);
+      title.textContent = `Ouvrir « ${pathLabel} » avec ${module ? module.title : 'un outil GUUU'}`;
+      description.textContent = 'Ce fichier correspond à un outil. Vous pouvez aussi choisir un autre module dans le menu.';
+      renderCatalog(route.modules);
+    } else if (route.kind === 'choice') {
+      title.textContent = route.contextKind === 'folder' ? `Choisissez un outil pour « ${pathLabel} »` : `Choisissez un outil pour « ${pathLabel} »`;
+      description.textContent = route.contextKind === 'folder'
+        ? 'Peergos a ouvert un dossier. Choisissez l’application adaptée à son contenu.'
+        : 'Plusieurs outils peuvent ouvrir ce type de fichier.';
+      renderCatalog(route.modules);
+    } else {
+      title.textContent = `Aucun outil associé à « ${pathLabel} »`;
+      description.textContent = 'Choisissez un module pour continuer. Le fichier ne sera pas modifié sans votre action dans Peergos.';
+      renderCatalog([]);
+    }
+  }
+
+  function setModuleState(id) {
+    activeModule = id;
+    const module = findModule(id);
+    activeTitle.textContent = module ? module.title : '';
+    activeIcon.textContent = module ? module.icon : '';
+    $('#return-home').hidden = false;
+    $('#module-view').hidden = false;
+    welcome.hidden = true;
+    nav.querySelectorAll('.nav-item').forEach((item) => {
+      const current = item.dataset.moduleId === id;
+      item.classList.toggle('is-current', current);
+      if (current) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    });
+  }
+
+  function hideModule() {
+    frame.hidden = true;
+    moduleView.hidden = true;
+    welcome.hidden = false;
+    $('#return-home').hidden = true;
+    nav.querySelectorAll('.nav-item').forEach((item) => {
+      item.classList.remove('is-current');
+      item.removeAttribute('aria-current');
+    });
+    activeModule = null;
+    frameLoaded = false;
+    frame.removeAttribute('src');
+    frame.title = 'Application GUUU';
+    $('#module-loading').hidden = false;
+    $('#module-error').hidden = true;
+    announce('Retour aux outils GUUU.');
+    $('#workspace').focus({ preventScroll: true });
+  }
+
+  function currentFrameWindow() {
+    try { return frame.contentWindow; } catch { return null; }
+  }
+
+  async function authorizedChange(nextId, action) {
+    const currentId = activeModule;
+    if (!currentId || currentId === nextId) {
+      action();
+      return true;
+    }
+    const allowed = await api.requestModuleChange(currentId, currentFrameWindow(), action);
+    if (!allowed) {
+      announce('Le changement a été annulé. Le module actuel reste ouvert.');
+      return false;
+    }
+    return true;
+  }
+
+  function makeModuleUrl(id) {
+    // Never pass a launch path to an unrelated module. In particular, Kanban
+    // can edit a chosen file, so an arbitrary Peergos path must not reach it.
+    const context = api.contextForModule(id, route);
+    return api.moduleUrl(id, context, document.baseURI);
+  }
+
+  function openModule(id) {
+    const module = findModule(id);
+    if (!module) return;
+    const action = () => {
+      pendingModule = id;
+      frameLoaded = false;
+      $('#module-loading').hidden = false;
+      $('#module-error').hidden = true;
+      frame.hidden = false;
+      frame.title = `${module.title} — GUUU Peergos`;
+      setModuleState(id);
+      frame.src = makeModuleUrl(id);
+      $('#workspace').focus({ preventScroll: true });
+      announce(`${module.title} s’ouvre dans la suite GUUU.`);
+    };
+    if (activeModule === id && frameLoaded) return;
+    authorizedChange(id, action).catch(() => {
+      announce('Le module ne peut pas être quitté en sécurité. Réessayez après avoir enregistré ou arrêté votre travail.');
+    });
+  }
+
+  frame.addEventListener('load', () => {
+    if (!pendingModule) return;
+    try {
+      const childDocument = frame.contentDocument;
+      if (!childDocument || childDocument.location.origin !== window.location.origin) throw new Error('A module left the suite origin.');
+      childDocument.querySelector('[data-global-nav]')?.remove();
+      childDocument.documentElement.style.setProperty('--global-nav-height', '0px');
+      frameLoaded = true;
+      $('#module-loading').hidden = true;
+      $('#module-error').hidden = true;
+      announce(`${findModule(pendingModule)?.title || 'Module'} est prêt.`);
+    } catch (error) {
+      $('#module-loading').hidden = true;
+      $('#module-error').hidden = false;
+      frame.hidden = true;
+      announce('Le module ne respecte pas l’origine locale de la suite.');
+    }
+    pendingModule = null;
+  });
+
+  $('#retry-module').addEventListener('click', () => {
+    if (activeModule) openModule(activeModule);
+  });
+  $('#close-module').addEventListener('click', () => {
+    authorizedChange(null, hideModule).catch(() => announce('Le module ne peut pas être quitté en sécurité.'));
+  });
+  $('#return-home').addEventListener('click', () => {
+    authorizedChange(null, hideModule).catch(() => announce('Le module ne peut pas être quitté en sécurité.'));
+  });
+  $('#clear-context').addEventListener('click', () => {
+    contextPanel.hidden = true;
+    route.path = null;
+    route.modules = [];
+    route.kind = 'landing';
+    renderCatalog([]);
+    announce('Contexte Peergos ignoré. Tous les outils sont affichés.');
+  });
+  $('[data-home-link]').addEventListener('click', (event) => {
+    event.preventDefault();
+    authorizedChange(null, hideModule).catch(() => announce('Le module ne peut pas être quitté en sécurité.'));
+  });
+
+  renderNavigation();
+  renderLaunchContext();
+  if (route.kind === 'direct' && route.modules[0]) openModule(route.modules[0]);
+})();
