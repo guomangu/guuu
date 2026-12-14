@@ -18,6 +18,8 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 103 — refuser les stores privés trop gros avant stringify :** `writeData()` compte les octets UTF‑8 de la représentation JSON avec un préflight borné avant `JSON.stringify()`; les documents hors budget ou de forme non prise en charge ne déclenchent aucun PUT et aucune chaîne JSON complète. Les valeurs plain JSON acceptées gardent l’ordre et les octets du format existant; profondeur maximale 64, 500 000 nœuds/propriétés au plus. Phase 3 **235/235**, `tools/run_validation.py` **6/6 suites PASS**, node-check et diff-check PASS. Le diagnostic synthétique 4,66 MB observe ~155 ms de CPU par écriture et ~7,3× le coût CPU de l’ancien stringify+compteur; le test n’a aucun seuil temporel. Un essai séparé de refus à 8 MiB a observé après GC ~16,77 MB de heap retenu pour la chaîne legacy contre ~16 KB pour le préflight refusé, avec 0 PUT; il ne mesure pas le pic RSS. L’accès au mock Preview/backend et à la DB n’exige aucune modification. BrowserOS non exécutée, non requise (aucune UI modifiée). Voir [`QA_CYCLE103.md`](QA_CYCLE103.md).
+
 - **Cycle 101 — refus de lecture automatique :** `NotAllowedError` affiche
   l’instruction d’utiliser Lecture dans les contrôles natifs; seul le vrai
   événement `play` confirme le démarrage et autorise ensuite les sauvegardes.

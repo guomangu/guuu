@@ -2597,3 +2597,53 @@ Cette preuve ne valide ni une vraie politique navigateur, ni décodage/lecture
 du codec, ni le pipeline média. Serveur et données temporaires arrêtés/purgés;
 aucun domaine public, runtime Peergos, grant réel, S3, secret, appareil ou
 média utilisateur utilisé. Voir [`QA_CYCLE101.md`](QA_CYCLE101.md).
+
+## Cycle 103 — refuser les stores privés trop gros avant allocation
+
+`writeData()` contrôlait la taille après `JSON.stringify()`, qui matérialisait
+donc déjà toute la chaîne d’un catalogue hors budget. Le préflight interne
+compte maintenant la taille UTF‑8 JSON avant de créer cette chaîne, s’arrête au
+premier dépassement du budget et ne lance aucun PUT. Il n’énumère pas de liste
+illimitée de clés : le parcours est limité à 64 niveaux et 500 000 nœuds/
+propriétés, refuse les getters, prototypes et valeurs spéciales non prises en
+charge, et échoue fermé sur les cycles. Pour les objets plain JSON acceptés,
+l’ordre des propriétés, l’omission de `undefined`/fonction/symbol dans un objet,
+`null` dans un tableau, les nombres non finis, les échappements, les paires et
+surrogates isolés gardent la sérialisation JSON précédente. Aucun serveur,
+schéma ou dépendance n’a changé.
+
+Les références primaires [MDN — `JSON.stringify()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify)
+et [MDN — `TextEncoder.encodeInto()`](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder/encodeInto)
+ont servi à vérifier le comportement JSON et à comparer une piste d’encodage
+native. `encodeInto()` n’est pas utilisé dans la solution retenue; le comptage
+est fait sans buffer ou CDN supplémentaire.
+
+Priorité retenue **I=8, A=10, E=3, S=26,7**. Phase 3 : **235/235 PASS**;
+`tools/run_validation.py` : **6/6 suites PASS**; node-check et diff-check
+PASS. Le diagnostic local synthétique compare trois écritures de catalogue
+de **4 660 011 octets**, après un échauffement : stringify+compteur legacy
+**63 389 µs CPU** au total contre préflight+stringify+mock PUT **464 548 µs**,
+soit **7,33×** et environ **155 ms par écriture** dans cet environnement.
+Il mesure le coût CPU (pas un seuil ni le temps mural), et un PUT réseau réel
+peut ajouter d’autres coûts. Pour un refus synthétique de **8 388 651 octets**
+contre un budget de 8 MiB, l’essai séparé a relevé après GC environ **16 771 048
+octets** de heap retenu avec la chaîne complète legacy et **16 368 octets**
+avec le refus préflight; le préflight a donné `PRIVATE_DATA_TOO_LARGE` et
+**0 PUT**. Ce heap retenu n’est pas une mesure du pic RSS ou du heap transitoire.
+
+Le préflight est synchrone : il peut bloquer le fil UI autour de 155 ms pour
+la fixture 4,66 MB sur cette machine. Le coût CPU total reste élevé; le choix
+retient la protection contre l’allocation d’une chaîne hors budget parce que
+les écritures de catalogue/progression sont ponctuelles. Un yield asynchrone
+permettrait une mutation concurrente entre mesure et sérialisation; figer ou
+copier tout l’objet ajouterait une allocation contraire à la cible. Une future
+optimisation devra préserver cette stabilité et fournir une comparaison
+reproductible. Les valeurs custom, getters, dates, `toJSON`, BigInt, cycles et
+prototypes non standards sont volontairement refusés plutôt que devinés.
+
+Audits backend/DB : Preview borne déjà son corps JSON et écrit atomiquement;
+aucune migration ni changement serveur justifié, mais cela ne démontre pas une
+limite équivalente du runtime Peergos réel. BrowserOS **NON EXÉCUTÉE** car le
+jalon ne modifie pas l’interface; aucun runtime, grant réel, S3, secret,
+domaine, appareil ou donnée média utilisateur n’a été utilisé. Voir
+[`QA_CYCLE103.md`](QA_CYCLE103.md).
