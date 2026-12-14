@@ -140,11 +140,11 @@ test('shell guards Wiki edits and temporary PDF/Clip results before switching', 
 
   for (const moduleId of [PDF_STUDIO, CLIP_STUDIO]) {
     const canceledActions = [];
-    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => canceledActions.push('change'), async () => false), false);
+    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => canceledActions.push('change'), () => false), false);
     assert.deepEqual(canceledActions, [], `${moduleId} can cancel before transient results are discarded`);
 
     const approvedActions = [];
-    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => approvedActions.push('change'), async () => true), true);
+    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => approvedActions.push('change'), () => true), true);
     assert.deepEqual(approvedActions, ['change'], `${moduleId} changes module only once after approval`);
   }
 });
@@ -225,12 +225,21 @@ test('Media Center shell navigation waits for the current file and arms one befo
   assert.equal(prevented, false, 'the approved shell switch does not show a second browser confirmation');
   assert.equal(harness.actions.confirms, 1);
 
-  const expireApproval = [...harness.timers.values()].at(-1);
-  assert.equal(typeof expireApproval, 'function', 'the approval token expires if no immediate unload follows');
+  const expiryHarness = makeUploadGuardHarness();
+  assert.equal(await moduleMap.requestModuleChange(
+    MEDIA_CENTER,
+    expiryHarness.window,
+    () => { expiryHarness.actions.switched += 1; },
+  ), true);
+  const expireApproval = [...expiryHarness.timers.values()].at(-1);
+  assert.equal(typeof expireApproval, 'function', 'the approval token has a bounded lifetime');
   expireApproval();
-  prevented = false;
-  beforeunload({ preventDefault() { prevented = true; }, returnValue: undefined });
-  assert.equal(prevented, true, 'the one-shot bypass does not suppress later unload warnings for queued files');
+  let expiredPrevented = false;
+  expiryHarness.listeners.get('beforeunload')({
+    preventDefault() { expiredPrevented = true; },
+    returnValue: undefined,
+  });
+  assert.equal(expiredPrevented, true, 'an expired bypass restores warnings for queued files');
 });
 
 test('canceling a Media Center shell change leaves the upload and active module untouched', async () => {
@@ -346,11 +355,17 @@ test('Wiki shell lifecycle protects dirty edits and consumes exactly one approve
   assert.equal(approvedUnload.prevented, false, 'the approved shell switch suppresses the immediate unload prompt');
   assert.equal(allowedHarness.actions.confirms, 1, 'the one-shot bypass prevents a second prompt');
 
-  const expireApproval = [...allowedHarness.timers.values()].at(-1);
+  const expiredHarness = makeWikiLifecycleHarness({ confirm: true });
+  assert.equal(await moduleMap.requestModuleChange(
+    WIKI,
+    expiredHarness.window,
+    () => {},
+  ), true);
+  const expireApproval = [...expiredHarness.timers.values()].at(-1);
   assert.equal(typeof expireApproval, 'function');
   expireApproval();
   const laterUnload = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };
-  beforeunload(laterUnload);
+  expiredHarness.listeners.get('beforeunload')(laterUnload);
   assert.equal(laterUnload.prevented, true, 'the bypass expires and cannot hide later dirty state');
 });
 
