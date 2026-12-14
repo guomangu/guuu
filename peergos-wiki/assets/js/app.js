@@ -141,7 +141,9 @@
     let totalBytes = 0;
     let cancelled = false;
     try {
-      const decoder = new TextDecoder('utf-8');
+      // Strict decoding prevents silently replacing malformed note bytes with U+FFFD.
+      // decode() throws for bad sequences and the catch below cancels the response.
+      const decoder = new TextDecoder('utf-8', { fatal: true });
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
