@@ -6,6 +6,28 @@
       ? settings.confirm
       : (typeof window.confirm === 'function' ? window.confirm.bind(window) : () => false);
     const onError = typeof settings.onError === 'function' ? settings.onError : () => {};
+    let shellUnloadApproved = false;
+    let shellUnloadTimer = null;
+
+    function clearShellUnloadApproval() {
+      shellUnloadApproved = false;
+      if (shellUnloadTimer !== null) window.clearTimeout(shellUnloadTimer);
+      shellUnloadTimer = null;
+    }
+
+    function approveOneShellUnload() {
+      clearShellUnloadApproval();
+      shellUnloadApproved = true;
+      shellUnloadTimer = window.setTimeout(clearShellUnloadApproval, 1500);
+    }
+
+    function consumeShellUnloadApproval() {
+      if (!shellUnloadApproved) return false;
+      // The timer is retained to expire harmlessly; the bypass itself is
+      // consumed synchronously and cannot suppress a later unload event.
+      shellUnloadApproved = false;
+      return true;
+    }
 
     function inspect() {
       const queue = getQueue();
@@ -75,7 +97,26 @@
       return true;
     }
 
-    return Object.freeze({ requestLeave, shouldWarnBeforeUnload });
+    async function navigateFromShell(action) {
+      if (typeof action !== 'function') return false;
+      let accepted = false;
+      try {
+        accepted = await requestLeave();
+      } catch (error) {
+        return false;
+      }
+      if (!accepted) return false;
+      approveOneShellUnload();
+      try {
+        action();
+        return true;
+      } catch (error) {
+        clearShellUnloadApproval();
+        return false;
+      }
+    }
+
+    return Object.freeze({ requestLeave, shouldWarnBeforeUnload, navigateFromShell, consumeShellUnloadApproval });
   }
 
   window.MediaCenterNavigationGuard = Object.freeze({ createUploadNavigationGuard });
@@ -175,6 +216,7 @@
       return;
     }
     const guard = window.MediaCenterUploadNavigation;
+    if (guard && typeof guard.consumeShellUnloadApproval === 'function' && guard.consumeShellUnloadApproval()) return;
     if (!guard || typeof guard.shouldWarnBeforeUnload !== 'function' || !guard.shouldWarnBeforeUnload()) return;
     event.preventDefault();
     event.returnValue = '';
