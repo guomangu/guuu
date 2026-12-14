@@ -4,6 +4,36 @@ Cette base prépare une installation auto-hébergée de Peergos derrière un pro
 TLS. Elle ne contient pas de secrets et ne configure aucun domaine, bucket ou
 serveur réel.
 
+## Diagnostic S3 isolé
+
+Un diagnostic exploratoire ne doit jamais réutiliser le dossier de données
+Peergos d'une instance existante. Il faut créer un `data-dir` temporaire privé
+(mode `0700`) et y générer une configuration dédiée en mode `0600`; vérifier
+que le chemin résolu reste dans ce dossier temporaire avant de lancer Peergos.
+Ne monter ni `peergos-data`, ni un autre volume contenant une base, des
+snapshots ou des WAL existants. Ne pas modifier la configuration de l'instance
+persistante pour préparer cet essai.
+
+Lancer uniquement une instance de diagnostic portant un nom neuf et des ports
+libres vérifiés, sans arrêter ou remplacer les services qui les occupent. Ne
+pas lancer Caddy, Compose, ni publier de ports sur une interface publique pour
+ce contrôle. Les valeurs d'accès S3 doivent provenir d'une source locale
+protégée; ne jamais les placer en arguments, les afficher, les copier dans les
+journaux ou les inclure dans un rapport. Après le contrôle, arrêter
+gracieusement le seul conteneur créé pour l'essai et retirer les copies
+temporaires de secrets.
+
+Un démarrage HTTP local et des journaux expurgés peuvent établir que la version
+Peergos démarre et initialise son client S3. Ils ne prouvent pas qu'une lecture
+ou une écriture d'objet fonctionne. Un contrôle d'accès au bucket doit rester
+limité à une vérification d'existence (par exemple `HeadBucket`), sans énumérer
+les objets. Un round-trip exige un bucket/préfixe de test identifié, des
+identifiants de test aux privilèges minimaux et une autorisation explicite
+pour écrire puis relire un objet synthétique. Sans ces prérequis, ne pas
+envoyer de `PUT`, `POST` ou `DELETE`, ne pas créer de grant Peergos, et déclarer
+la preuve du chemin S3 en lecture/écriture bloquée. Ne jamais utiliser un média
+utilisateur pour ce contrôle.
+
 ## Avant l’installation
 
 1. Choisir et vérifier des références complètes et immuables pour les images
