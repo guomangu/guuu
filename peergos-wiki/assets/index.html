@@ -42,7 +42,7 @@
         <aside class="sidebar" aria-label="Navigation dans les notes">
           <label for="search">Rechercher une note</label>
           <input id="search" class="field" type="search" placeholder="Filtrer les fichiers…">
-          <div class="folder-tools"><button id="refresh" class="text-button" type="button">Actualiser</button><span id="file-count">0 note</span></div>
+          <div class="folder-tools"><button id="refresh" class="text-button" type="button">Actualiser</button><span id="file-count" role="status" aria-live="polite" aria-atomic="true">Aucune note</span></div>
           <ul id="file-list" class="file-list"><li class="empty">Aucun dossier ouvert.</li></ul>
           <nav id="file-pagination" class="file-pagination" aria-label="Pagination des notes" hidden>
             <button id="previous-page" class="text-button" type="button" aria-label="Page précédente" aria-controls="file-list" disabled>Précédent</button>

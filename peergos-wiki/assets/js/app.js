@@ -123,7 +123,12 @@
     const list = $('#file-list'); list.replaceChildren();
     const filter = $('#search').value.trim().toLocaleLowerCase();
     const visible = state.files.filter((file) => file.title.toLocaleLowerCase().includes(filter));
-    $('#file-count').textContent = `${state.files.length} note${state.files.length === 1 ? '' : 's'}`;
+    const fileCount = $('#file-count');
+    const formattedTotal = state.files.length.toLocaleString('fr-FR');
+    if (!state.files.length) fileCount.textContent = 'Aucune note';
+    else if (!filter) fileCount.textContent = `${formattedTotal} note${state.files.length === 1 ? '' : 's'}`;
+    else if (!visible.length) fileCount.textContent = `Aucun résultat sur ${formattedTotal} note${state.files.length === 1 ? '' : 's'}`;
+    else fileCount.textContent = `${visible.length.toLocaleString('fr-FR')} résultat${visible.length === 1 ? '' : 's'} sur ${formattedTotal} note${state.files.length === 1 ? '' : 's'}`;
     const pagination = $('#file-pagination');
     const pageCount = Math.ceil(visible.length / FILES_PER_PAGE);
     state.filePage = Math.max(1, Math.min(state.filePage, pageCount || 1));
