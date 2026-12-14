@@ -8,7 +8,11 @@
     clientReady: false,
     grants: [],
     items: [],
+    catalogCoversActiveGrants: false,
+    legacyProgressOwnersByPath: new Map(),
     progress: { items: {} },
+    progressScopeCache: new Map(),
+    progressIdentityUnavailable: false,
     progressReady: false,
     progressSaveBlocked: false,
     progressPendingSnapshot: null,
@@ -268,8 +272,96 @@
   }
 
   function progressData(item) {
-    const key = item.mediaPath || item.relativePath;
-    return key && state.progress && state.progress.items ? state.progress.items[key] : null;
+    const key = getProgressStorageKey(item);
+    if (key && state.progress?.items && Object.prototype.hasOwnProperty.call(state.progress.items, key)) {
+      return state.progress.items[key];
+    }
+    const path = mediaPath(item);
+    return path && legacyProgressIsUnambiguous(item, path) && state.progress?.items
+      ? state.progress.items[path] || null
+      : null;
+  }
+
+  function collectPlayableItems(items) {
+    const result = [];
+    const seen = new Set();
+    const visit = (item) => {
+      if (!item || typeof item !== 'object' || seen.has(item)) return;
+      seen.add(item);
+      if (item.grantId && mediaPath(item)) result.push(item);
+      if (Array.isArray(item.children)) item.children.forEach(visit);
+      if (Array.isArray(item.episodes)) item.episodes.forEach(visit);
+      if (Array.isArray(item.seasons)) {
+        item.seasons.forEach((season) => {
+          if (Array.isArray(season?.episodes)) season.episodes.forEach(visit);
+        });
+      }
+    };
+    if (Array.isArray(items)) items.forEach(visit);
+    return result;
+  }
+
+  async function getProgressScope(grantId) {
+    if (typeof grantId !== 'string' || !grantId) return null;
+    if (state.progressScopeCache.has(grantId)) {
+      return await state.progressScopeCache.get(grantId);
+    }
+
+    const promise = (async () => {
+      const cryptoApi = window.crypto;
+      if (!cryptoApi?.subtle || typeof cryptoApi.subtle.digest !== 'function' || typeof TextEncoder !== 'function') return null;
+      const input = new TextEncoder().encode(`guuu-media-progress-v2\u0000${grantId}`);
+      const digest = new Uint8Array(await cryptoApi.subtle.digest('SHA-256', input));
+      return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    })();
+    state.progressScopeCache.set(grantId, promise);
+    try {
+      const scope = await promise;
+      state.progressScopeCache.set(grantId, scope);
+      return scope;
+    } catch (error) {
+      state.progressScopeCache.set(grantId, null);
+      return null;
+    }
+  }
+
+  async function prepareProgressKeys(items) {
+    const playableItems = collectPlayableItems(items);
+    const grants = new Set(playableItems.map((item) => item.grantId));
+    const ownersByPath = new Map();
+    for (const item of playableItems) {
+      const path = mediaPath(item);
+      if (!ownersByPath.has(path)) ownersByPath.set(path, new Set());
+      ownersByPath.get(path).add(item.grantId);
+    }
+    state.legacyProgressOwnersByPath = ownersByPath;
+    let available = true;
+    // Keep the work sequential and limited to short grant identifiers. No media bytes are read or hashed.
+    for (const grantId of grants) {
+      if (!await getProgressScope(grantId)) available = false;
+    }
+    state.progressIdentityUnavailable = !available;
+    updateProgressWarning();
+    return available;
+  }
+
+  function getProgressStorageKey(item) {
+    const path = mediaPath(item);
+    const grantId = item && item.grantId;
+    if (!path || typeof grantId !== 'string' || !grantId) return null;
+    const scope = state.progressScopeCache.get(grantId);
+    if (typeof scope !== 'string' || !/^[a-f0-9]{64}$/.test(scope)) return null;
+    return `v2:${scope}:${path}`;
+  }
+
+  function legacyProgressIsUnambiguous(item, path) {
+    if (!item?.grantId) return false;
+    const activeIds = new Set(activeGrants().map((grant) => grant.grantId));
+    if (!activeIds.has(item.grantId)) return false;
+    const matchingGrants = state.legacyProgressOwnersByPath.get(path);
+    if (!matchingGrants) return false;
+    if (matchingGrants.size !== 1 || !matchingGrants.has(item.grantId)) return false;
+    return activeIds.size === 1 || state.catalogCoversActiveGrants;
   }
 
   function extensionOf(path) {
@@ -909,9 +1001,15 @@
     if (!banner) return;
     const message = $('#progress-state-message');
     const retry = $('#retry-progress-state');
-    const visible = !state.progressReady || state.progressSaveBlocked;
+    const visible = !state.progressReady || state.progressSaveBlocked || state.progressIdentityUnavailable;
     banner.hidden = !visible;
     if (!visible) return;
+    if (state.progressIdentityUnavailable) {
+      if (message) message.textContent = 'Certaines clés de reprise isolées ne peuvent pas être créées dans ce navigateur. La lecture reste disponible, mais la progression ne sera pas enregistrée pour les dossiers concernés.';
+      if (retry) retry.hidden = true;
+      return;
+    }
+    if (retry) retry.hidden = false;
     if (state.progressSaveBlocked) {
       if (state.progressRetryReadError) {
         if (message) message.textContent = 'La progression distante n’a pas pu être relue avant la nouvelle tentative. Aucun nouvel envoi n’a été fait; vos changements restent en attente. Réessayez la vérification.';
@@ -970,8 +1068,7 @@
 
   function reconcileActivePlayerProgress() {
     if (!state.activeMedia) return;
-    const key = mediaPath(state.activeMedia);
-    const saved = key && state.progress.items && state.progress.items[key];
+    const saved = progressData(state.activeMedia);
     if (!saved || saved.completed || !Number.isFinite(saved.positionSeconds)) return;
     const player = $('#video-player').hidden ? $('#audio-player') : $('#video-player');
     if (!player || !Number.isFinite(player.duration) || saved.positionSeconds >= player.duration - 5) return;
@@ -1061,8 +1158,13 @@
 
   function persistProgress(item, player, completed = false) {
     if (!item || !player || !state.client || typeof state.client.writeData !== 'function') return Promise.resolve(false);
-    const key = mediaPath(item);
-    if (!key || !Number.isFinite(player.currentTime)) return Promise.resolve(false);
+    const key = getProgressStorageKey(item);
+    if (!key) {
+      state.progressIdentityUnavailable = true;
+      updateProgressWarning();
+      return Promise.resolve(false);
+    }
+    if (!Number.isFinite(player.currentTime)) return Promise.resolve(false);
     const entry = {
       positionSeconds: completed ? 0 : Math.floor(player.currentTime),
       durationSeconds: Number.isFinite(player.duration) ? Math.floor(player.duration) : 0,
@@ -1082,7 +1184,7 @@
   function captureActiveProgress() {
     if (!state.activeMedia) return;
     const player = $('#video-player').hidden ? $('#audio-player') : $('#video-player');
-    const key = mediaPath(state.activeMedia);
+    const key = getProgressStorageKey(state.activeMedia);
     const pending = key && state.progressPendingLocal.get(key);
     const completed = Boolean(player.ended || (pending && pending.completed && player.ended !== false));
     persistProgress(state.activeMedia, player, completed);
@@ -1169,8 +1271,7 @@
     }
     showPlayerMessage('Chargement du média…');
     player.onloadedmetadata = () => {
-      const key = mediaPath(item);
-      const saved = state.progress.items && state.progress.items[key];
+      const saved = progressData(item);
       if (state.progressReady && saved && saved.positionSeconds > 0 && saved.durationSeconds && saved.positionSeconds < saved.durationSeconds - 5) player.currentTime = saved.positionSeconds;
       $('#player-message').hidden = true;
       hideCodecFallback();
@@ -1215,12 +1316,18 @@
       const validIds = new Set(activeGrants().map((grant) => grant.grantId));
       // Cache entries are only useful while their own folder capability is still active.
       state.items = cachedItems.filter((item) => item && item.grantId && validIds.has(item.grantId));
+      // A cached grant list can be stale or incomplete; only a fresh full scan
+      // proves coverage when more than one grant is active.
+      state.catalogCoversActiveGrants = false;
+      await prepareProgressKeys(state.items);
       return state.items.length > 0;
     } catch (error) {
       // Keep the last complete catalogue visible after a transient or oversized
       // cache response, but never retain records for grants that are no longer active.
       const validIds = new Set(activeGrants().map((grant) => grant.grantId));
       state.items = state.items.filter((item) => item && validIds.has(item.grantId));
+      state.catalogCoversActiveGrants = false;
+      await prepareProgressKeys(state.items);
       return state.items.length > 0;
     }
   }
@@ -1246,6 +1353,7 @@
         return;
       }
       state.grants = [...state.grants.filter((entry) => entry.grantId !== grant.grantId), grant];
+      state.catalogCoversActiveGrants = false;
       updateGrantSummary();
       await scanLibrary();
     } catch (error) {
@@ -1343,6 +1451,8 @@
       showStatus('Scan de vos dossiers accordés…', 'loading');
       const result = await window.MediaScanner.scan(state.client, grants);
       state.items = Array.isArray(result) ? result : Array.isArray(result?.items) ? result.items : [];
+      await prepareProgressKeys(state.items);
+      state.catalogCoversActiveGrants = activeGrants().every((grant) => grants.some((scanned) => scanned.grantId === grant.grantId));
       renderHome();
       renderLibrary();
       if (!state.progressReady) await loadProgress();
@@ -2189,8 +2299,8 @@
       renderUploadQueue();
       state.grants = Array.isArray(result?.grants) ? result.grants : [];
       await refreshGrants();
-      await loadProgress();
       await loadCatalogCache();
+      await loadProgress();
       renderHome();
       renderLibrary();
       if (!activeGrants().length) showStatus('Choisissez un dossier média pour commencer. Peergos vous demandera votre accord.', 'info');
