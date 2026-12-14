@@ -1611,6 +1611,89 @@ test('Wiki does not let a completed PUT for note A alter note B opened meanwhile
   assert.equal(harness.elements.get('#save-note').disabled, false, 'Save is available again for the current writable note');
 });
 
+test('Wiki explains when Save for note B waits for the pending PUT of note A', async () => {
+  const putGate = deferred();
+  const harness = writableWikiHarness({
+    handleRequest(request) {
+      if (request.method === 'PUT' && request.url.endsWith('/a.md')) return putGate.promise;
+    },
+  });
+  await initializeWritableWiki(harness);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# A changé';
+  await editor.dispatch('input');
+  const savingA = harness.elements.get('#save-note').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === 'PUT'), 'A’s PUT has started');
+
+  await wikiNoteButton(harness, 'b.md').dispatch('click');
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(editor.value, '# b.md');
+  const saveButton = harness.elements.get('#save-note');
+  const saveMode = harness.elements.get('#save-mode');
+  const statusForB = harness.elements.get('#status').textContent;
+  assert.equal(saveButton.disabled, true, 'the page still serializes PUTs while A is being saved');
+  assert.equal(saveButton.getAttribute('aria-busy'), null, 'B’s Save button is not marked busy by A’s request');
+  assert.match(saveMode.textContent, /attente|précédent|autre note/i,
+    'B explains why Save is temporarily unavailable');
+  assert.equal(saveMode.getAttribute('role'), 'status', 'the save-state message is exposed as a status');
+  assert.equal(saveMode.getAttribute('aria-live'), 'polite', 'the save-state message is announced politely');
+
+  await saveButton.dispatch('click');
+  assert.equal(harness.requests.filter((request) => request.method === 'PUT').length, 1,
+    'a disabled Save button does not start a parallel PUT for B');
+
+  putGate.resolve(makeJsonResponse({}));
+  await savingA;
+
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(editor.value, '# b.md', 'A’s completion does not replace B’s text');
+  assert.equal(harness.elements.get('#status').textContent, statusForB, 'A’s completion does not overwrite B’s status');
+  assert.equal(saveButton.disabled, false, 'B can be saved after A’s PUT completes');
+  assert.equal(saveButton.getAttribute('aria-busy'), null);
+  assert.match(saveMode.textContent, /écriture autorisée/i, 'B’s normal save state is restored');
+});
+
+test('Wiki keeps note B dirty and preserves its status when note A PUT fails', async () => {
+  const putGate = deferred();
+  const harness = writableWikiHarness({
+    handleRequest(request) {
+      if (request.method === 'PUT' && request.url.endsWith('/a.md')) return putGate.promise;
+    },
+  });
+  await initializeWritableWiki(harness);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# A changé';
+  await editor.dispatch('input');
+  const savingA = harness.elements.get('#save-note').dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === 'PUT'), 'A’s PUT has started');
+
+  await wikiNoteButton(harness, 'b.md').dispatch('click');
+  const saveButton = harness.elements.get('#save-note');
+  const saveMode = harness.elements.get('#save-mode');
+  const statusForB = harness.elements.get('#status').textContent;
+  editor.value = '# Modification locale de B';
+  await editor.dispatch('input');
+  assert.equal(saveButton.disabled, true, 'the single in-flight PUT still blocks another write');
+  assert.match(saveMode.textContent, /attente|précédent|autre note/i,
+    'B still announces the previous save while its local edits are retained');
+  assert.match(saveMode.textContent, /modifications non enregistrées/i,
+    'the same state also reflects B’s unsaved edits');
+  assert.equal(saveButton.getAttribute('aria-busy'), null, 'the pending request for A is not attributed to B’s button');
+
+  putGate.reject(new Error('synthetic A PUT failure'));
+  await savingA;
+
+  assert.equal(harness.elements.get('#doc-title').textContent, 'b.md');
+  assert.equal(editor.value, '# Modification locale de B', 'A’s failure does not replace B’s editor text');
+  assert.equal(harness.elements.get('#status').textContent, statusForB, 'A’s failure does not overwrite B’s status');
+  assert.equal(saveButton.disabled, false, 'B can be saved after A’s failed request settles');
+  assert.equal(saveButton.getAttribute('aria-busy'), null);
+  assert.match(saveMode.textContent, /modifications non enregistrées/i,
+    'B remains dirty after A’s request fails');
+});
+
 test('Wiki prevents duplicate Save As POSTs and keeps edits made during the POST dirty', async () => {
   const postGate = deferred();
   const harness = writableWikiHarness({
