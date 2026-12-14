@@ -991,12 +991,12 @@ test('responsive timer sleeps while hidden do not count toward upload recovery',
         if (phase === 'visible-slow') {
           monotonicNow += requestedMs + 100;
           phase = 'hidden';
-          document.hidden = true;
-          document.visibilityState = 'hidden';
           void queue.pause();
           return;
         }
         if (phase === 'hidden') {
+          document.hidden = true;
+          document.visibilityState = 'hidden';
           monotonicNow += requestedMs;
           hiddenSleepMs += requestedMs;
           if (hiddenSleepMs >= 30_000) void queue.pause();
@@ -1102,7 +1102,7 @@ test('upload status describes timer lag as an indirect signal and disclaims glob
   assert.match(source, /timers?.{0,120}(?:onglet|document)(?: est| reste| devient)? masqu[eé]/i,
     'the UI explains that hidden-page timers are ignored by adaptation');
   assert.match(source, /ne mesure pas l’usage CPU global/i);
-  assert.match(source, /ne garantit aucun plafond/i);
+  assert.match(source, /ne garantit pas de vitesse de transfert/i);
 });
 
 test('upload chunks stay sequential and clamp configured chunk size to one MiB', async () => {
