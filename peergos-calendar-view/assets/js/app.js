@@ -14,8 +14,8 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   const SAVE_URL = `${API_BASE}/save/calendar.ics`;
   const byId = (id) => document.getElementById(id);
   const dialog = byId('event-dialog');
-  const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
-  const MAX_IMPORT_CHARS = MAX_IMPORT_BYTES;
+  const HARD_MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+  const MAX_IMPORT_CHARS = HARD_MAX_IMPORT_BYTES;
   const MAX_STORE_BYTES = 1024 * 1024;
   const MAX_PICKER_RESPONSE_BYTES = 64 * 1024;
   const MAX_EVENT_COUNT = 10000;
@@ -25,7 +25,6 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   const MAX_STREAM_CHUNKS = 8192;
   const MAX_TIMEZONE_COUNT = 100;
   const MAX_TIMEZONE_TOTAL_BYTES = 1024 * 1024;
-  const MAX_EXPORTED_ICS_BYTES = MAX_IMPORT_BYTES;
   const MAX_EVENT_COMPONENT_CHARS = 256 * 1024;
   const MAX_TIMEZONE_CHARS = 64 * 1024;
   const MAX_RECURRENCE_STEPS = 20000;
@@ -39,6 +38,14 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   let calendarDataReady = false;
   const timezoneCache = new Map();
   let refreshGeneration = 0;
+
+  function getImportByteLimit() {
+    const memoryGiB = Number(globalThis.navigator?.deviceMemory);
+    if (!Number.isFinite(memoryGiB) || memoryGiB <= 2) return 2 * 1024 * 1024;
+    if (memoryGiB <= 4) return 4 * 1024 * 1024;
+    if (memoryGiB <= 8) return 8 * 1024 * 1024;
+    return HARD_MAX_IMPORT_BYTES;
+  }
 
   function utf8ByteLength(value) {
     let bytes = 0;
@@ -61,7 +68,17 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     const raw = response?.headers?.get?.('Content-Length');
     if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return;
     const declared = Number(raw);
-    if (Number.isSafeInteger(declared) && declared > limit) throw new Error(`${label} dépasse la limite de taille autorisée.`);
+    if (Number.isSafeInteger(declared) && declared > limit) {
+      try {
+        const body = response?.body;
+        if (typeof body?.cancel === 'function') Promise.resolve(body.cancel()).catch(() => {});
+        else if (typeof body?.getReader === 'function') {
+          const reader = body.getReader();
+          Promise.resolve(reader.cancel()).catch(() => {});
+        }
+      } catch {}
+      throw new Error(`${label} dépasse la limite de taille autorisée.`);
+    }
   }
 
   async function readBoundedStream(stream, limit, label) {
@@ -235,7 +252,8 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
 
   function parseICS(text) {
     if (typeof window.ICAL === 'undefined') throw new Error('Le parseur iCalendar local n’est pas chargé.');
-    if (typeof text !== 'string' || text.length > MAX_IMPORT_CHARS || utf8ByteLength(text) > MAX_IMPORT_BYTES) throw new Error('Le fichier iCalendar dépasse la limite de taille autorisée.');
+    const importByteLimit = Math.min(HARD_MAX_IMPORT_BYTES, getImportByteLimit());
+    if (typeof text !== 'string' || text.length > MAX_IMPORT_CHARS || utf8ByteLength(text) > importByteLimit) throw new Error('Le fichier iCalendar dépasse la limite de taille autorisée pour le profil mémoire de cet appareil.');
     const root = new window.ICAL.Component(window.ICAL.parse(text));
     const timezoneById = new Map();
     const sourceZones = root.getAllSubcomponents('vtimezone');
@@ -732,7 +750,7 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     const encoded = '/' + segments.map((part) => encodeURIComponent(part)).join('/');
     const fileResponse = await fetch(`${API_BASE}${encoded}`, { credentials: 'same-origin' });
     if (!fileResponse.ok) throw new Error(`Lecture du fichier refusée (HTTP ${fileResponse.status}).`);
-    return readBoundedResponse(fileResponse, MAX_IMPORT_BYTES, 'Le fichier iCalendar');
+    return readBoundedResponse(fileResponse, getImportByteLimit(), 'Le fichier iCalendar');
   }
 
   async function importText(text) {
@@ -758,7 +776,8 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     try {
       if (!calendarDataReady) throw new Error('Le calendrier privé n’a pas été chargé correctement; aucun export ne sera envoyé.');
       const body = serializeICS(events);
-      if (utf8ByteLength(body) > MAX_EXPORTED_ICS_BYTES) throw new Error('L’export iCalendar dépasse la limite de 10 Mio. Réduisez le nombre ou la taille des événements.');
+      const exportByteLimit = Math.min(HARD_MAX_IMPORT_BYTES, getImportByteLimit());
+      if (utf8ByteLength(body) > exportByteLimit) throw new Error(`L’export iCalendar dépasse la limite de ${Math.floor(exportByteLimit / (1024 * 1024))} Mio du profil mémoire de cet appareil. Réduisez le nombre ou la taille des événements.`);
       const response = await fetch(SAVE_URL, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'text/calendar; charset=utf-8' }, body });
       if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
       status('Export iCalendar transmis au dialogue de sauvegarde Peergos.');
@@ -869,9 +888,10 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
       const file = event.target.files && event.target.files[0];
       if (!file) return;
       try {
-        if (Number.isFinite(file.size) && file.size > MAX_IMPORT_BYTES) throw new Error('Le fichier iCalendar dépasse la limite de taille autorisée.');
+        const importByteLimit = getImportByteLimit();
+        if (Number.isFinite(file.size) && file.size > importByteLimit) throw new Error('Le fichier iCalendar dépasse la limite de taille autorisée pour le profil mémoire de cet appareil.');
         if (typeof file.stream !== 'function') throw new Error('Le navigateur ne permet pas de lire ce fichier en flux limité.');
-        await importText(await readBoundedStream(file.stream(), MAX_IMPORT_BYTES, 'Le fichier iCalendar'));
+        await importText(await readBoundedStream(file.stream(), importByteLimit, 'Le fichier iCalendar'));
       }
       catch (error) { status(`Import impossible : ${error.message}`, 'error'); }
       finally { event.target.value = ''; }
