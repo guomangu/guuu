@@ -2450,3 +2450,33 @@ Le simulateur Preview impose 1 Mio et des écritures atomiques, mais ce plafond
 ne démontre pas la limite du store Peergos réel. Le décodage, le parsing ICS et
 le graphe construit par `JSON.parse()` consomment toujours de la mémoire au-delà
 des octets en transit. Voir [`QA_CYCLE96.md`](QA_CYCLE96.md).
+
+## Cycle 97 — progression privée et sélecteur du Comic Reader
+
+Le Comic Reader utilisait encore `Response.json()` sur le store privé et sur le
+picker. Ces méthodes consommaient les bodies complets avant qu’une limite
+applicative puisse s’appliquer.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [Documentation Peergos — Custom Apps](https://book.peergos.org/features/apps.html) | Les Custom Apps passent par des routes avec permissions; la documentation ne promet pas de plafond d’octets pour le store privé ni les réponses du picker. | Borne côté client, sans présenter les limites de la Preview comme un contrat Peergos réel. |
+| [MDN — `Response.json()`](https://developer.mozilla.org/en-US/docs/Web/API/Response/json) | `json()` lit le body jusqu’à sa fin puis parse le texte. | Ne pas appeler `json()` avant un contrôle de taille; consommer le body progressivement. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [`ReadableStream.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Un body Fetch est lisible en flux et peut être annulé. | Compter les octets réels et annuler au dépassement; `Content-Length` n’est qu’un précontrôle. |
+
+Priorité retenue **I=8, A=10, E=3, S=26,7**. Le store privé et le picker
+utilisent chacun une limite fixe de **1 Mio**, alignée sur le plafond déjà
+imposé au simulateur Preview, sans supposer un plafond de Peergos réel. Le
+lecteur accepte au plus **8 192 chunks**, **150 000 tokens**, une profondeur
+JSON de **16** pour la progression et de **4** pour le picker, et **10 000**
+entrées. Le chemin mesure au plus **2 048 unités UTF‑16** et doit être absolu,
+sans traversal, puis se terminer en `.cbz` ou `.zip`; la page de reprise reste
+entre 0 et **1 999**, en cohérence avec le plafond existant de 2 000 planches.
+Le store est lu en UTF‑8 strict. Seul un HTTP 404 représente un store absent;
+toute autre réponse invalide empêche les PUT. Les sauvegardes sont mesurées en
+UTF‑8 avant le réseau et jamais tronquées. Les listes picker invalides sont
+refusées avant l’ouverture d’un fichier. Les tests ciblés passent **38/38**,
+Phase 4 **297/297**, `tools/run_validation.py` **6/6 suites PASS**. Aucun code
+externe n’est repris. Le buffer assemblé, `TextDecoder`, `JSON.parse()` et les
+objets JavaScript consomment davantage que le seul Mio de données; les bornes
+ne constituent pas un quota du heap ou de la RAM. Voir
+[`QA_CYCLE97.md`](QA_CYCLE97.md).
