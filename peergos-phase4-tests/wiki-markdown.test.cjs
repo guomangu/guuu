@@ -292,7 +292,10 @@ test('Wiki bounds only the preview at 100,000 characters and keeps the editor an
   assert.equal(notice.getAttribute('role'), 'status');
   assert.match(notice.textContent, /texte complet reste disponible/i);
   assert.equal(editor.value, completeSource, 'rendering does not truncate the textarea source');
-  const visibleSource = tree(preview).filter((item) => item.nodeType === 3).map((item) => item.textContent).join('');
+  const visibleSource = preview.childNodes
+    .filter((item) => item.className !== 'preview-truncated')
+    .map((item) => item.textContent)
+    .join('');
   assert.equal(visibleSource.length, 100000, 'only the first 100,000 source characters are converted');
 
   await elements.get('#save-note').dispatch('click');
@@ -301,4 +304,54 @@ test('Wiki bounds only the preview at 100,000 characters and keeps the editor an
   assert.equal(save.body, completeSource, 'the saved request body preserves the full source, including text beyond the preview cap');
   assert.equal(editor.value, completeSource);
   assert.equal(appDocument.documentElement.lang, 'fr');
+});
+
+test('Wiki caps rendered lines and DOM nodes for newline-heavy notes', () => {
+  const { renderer } = rendererHarness();
+  assert.equal(renderer.maxLines, 2000);
+  assert.equal(renderer.maxNodes, 1200);
+  const target = node('div');
+  const source = '\n'.repeat(100000);
+
+  const stats = renderer.render(source, target);
+
+  assert.ok(stats.linesScanned <= renderer.maxLines, 'line parsing stops at the documented budget');
+  assert.ok(stats.nodesAppended <= renderer.maxNodes, 'the renderer never appends more than the total DOM node budget');
+  assert.equal(tree(target).length - 1, stats.nodesAppended, 'the reported DOM count matches the constructed tree');
+  assert.equal(stats.truncated, true);
+  const notice = tree(target).find((item) => item.nodeType === 1 && item.className === 'preview-truncated');
+  assert.ok(notice, 'line-budget exhaustion is visible');
+  assert.equal(notice.getAttribute('role'), 'status');
+  assert.match(notice.textContent, /limite|budget|aperçu/i);
+});
+
+test('Wiki caps inline token nodes and preserves the complete source on save', async () => {
+  const { renderer } = rendererHarness();
+  assert.equal(renderer.maxNodes, 1200);
+  const target = node('div');
+  const completeSource = '**x**'.repeat(26001);
+
+  const stats = renderer.render(completeSource, target);
+
+  assert.ok(stats.nodesAppended <= renderer.maxNodes, 'inline tokens share the global node budget');
+  assert.equal(tree(target).length - 1, stats.nodesAppended, 'the reported node count includes nested inline nodes');
+  assert.equal(stats.truncated, true);
+  const notice = tree(target).find((item) => item.nodeType === 1 && item.className === 'preview-truncated');
+  assert.ok(notice, 'inline-budget exhaustion is visible');
+  assert.equal(notice.getAttribute('role'), 'status');
+
+  const { documentListeners, elements, requests } = editorHarness();
+  await documentListeners.get('DOMContentLoaded')();
+  const editor = elements.get('#markdown');
+  editor.value = completeSource;
+  await editor.dispatch('input');
+  const editorPreview = elements.get('#preview');
+  assert.ok(tree(editorPreview).length - 1 <= renderer.maxNodes);
+  assert.equal(editor.value, completeSource, 'preview limits never modify textarea contents');
+
+  await elements.get('#save-note').dispatch('click');
+  const save = requests.find((request) => request.method === 'PUT');
+  assert.ok(save, 'the note continues through the existing save route');
+  assert.equal(save.body, completeSource, 'the complete note, including text outside the rendered preview, is saved');
+  assert.equal(editor.value, completeSource);
 });
