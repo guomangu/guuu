@@ -88,6 +88,10 @@ def build_suites(
             "Peergos manifest permission audit",
             (python_cmd, "-B", "tools/audit_peergos_permissions.py"),
         ),
+        Suite(
+            "Peergos Custom Apps installation bundle",
+            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_peergos_app_bundle"),
+        ),
     ]
 
     if include_ingestion:
