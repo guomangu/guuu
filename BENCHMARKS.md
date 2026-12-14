@@ -2353,3 +2353,17 @@ compactes occupe ~4,24 Mio sous le profil inconnu. Aucun code externe n’est
 repris. Limite restante : `JSON.stringify()` matérialise encore une chaîne
 temporaire avant comptage; le précontrôle n’en fait pas une garantie de RAM
 libre. Voir [`QA_CYCLE91.md`](QA_CYCLE91.md).
+
+## Cycle 92 — réponses API du scan Media Center
+
+`listGrants()`, les deux choix de grant et les listes de dossiers source ou
+destination utilisaient encore `Response.json()` non borné. Les limites du
+scanner s’appliquaient après que le navigateur avait déjà lu et désérialisé la
+réponse d’un dossier.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [Documentation Peergos — Custom Apps](https://book.peergos.org/features/apps.html) | Les grants sont représentés en tableau et une liste de dossier par `{files, subFolders}`; aucune limite d’octets ou pagination n’est garantie par le contrat documenté. | Borner chaque réponse côté client sans présumer d’un cap serveur; n’utiliser que des listes complètes, jamais tronquées. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [MDN — `ReadableStream.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream/cancel) | Un body fetch est un flux largement disponible qui peut être annulé. | Compter les octets reçus, annuler si le budget est dépassé et traiter Content-Length comme précontrôle seulement. |
+
+Priorité retenue **I=9, A=10, E=3, S=30**. Budgets grants 256/256/512/768/1024 Kio et hard cap 1 Mio; listes 4/4/8/12/16 Mio et hard cap 16 Mio, du profil `unknown` à `>8 Gio`. Les grants sont limités à 4 096 entrées, chaque réponse de dossier à 10 000 fichiers et 5 000 sous-dossiers, avec profondeur JSON 8 et 8 192 chunks au plus. `listFolder()` et `listUploadFolder()` refusent les réponses excessives en lecture stricte progressive. L’échec garde le catalogue précédent et ne sauvegarde aucun scan partiel. Aucun code externe n’est repris. Les limites `deviceMemory` restent advisory; aucun cap serveur Peergos n’est démontré. Voir [`QA_CYCLE92.md`](QA_CYCLE92.md).
