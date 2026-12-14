@@ -2536,3 +2536,32 @@ peuvent augmenter le pic heap au-delà du nombre d’octets reçu; ce n’est pa
 quota mémoire système. BrowserOS reste BLOQUÉE/NON EXÉCUTÉE après HTTP 521; aucun
 runtime Peergos, S3, grant réel, secret ou média utilisateur n’a été utilisé.
 Voir [`QA_CYCLE99.md`](QA_CYCLE99.md).
+
+## Cycle 100 — progression privée isolée par grant
+
+Le Media Center indexait `watch-progress.json` par chemin relatif. Deux dossiers
+accordés pouvaient contenir le même chemin et alors partager ou écraser leur
+checkpoint. La clé v2 utilise une empreinte SHA‑256 en mémoire du séparateur de
+domaine et de l’identifiant du grant, puis le chemin relatif. Elle ne contient
+ni l’identifiant brut ni une URL; les octets média ne sont jamais lus ou
+hachés. Le cache évite de recalculer la portée pendant la session. Les clés
+legacy peuvent alimenter l’UI uniquement si le propriétaire unique est
+démontré; en multi-grants il faut un scan complet atomique frais, jamais une
+liste d’identifiants provenant du cache. Les cas incomplets/ambigus échouent
+fermés.
+
+La source primaire [MDN — `SubtleCrypto.digest()`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/digest)
+décrit SHA‑256, l’exigence d’un contexte sécurisé et l’absence d’entrée en
+streaming. Le choix reste adapté ici car l’entrée est un identifiant court,
+calculé une fois par grant; il ne s’agit pas de hacher un fichier média. Aucun
+code externe, dépendance ou CDN n’est repris.
+
+Priorité retenue **I=8, A=10, E=4, S=20**. Phase 3 **209/209** et
+`tools/run_validation.py` **6/6 suites PASS**; node-check/diff-check PASS. Les
+audits backend/DB n’ont relevé aucune contrainte de schéma/route à changer : le
+preview conserve `{items:{...}}`, borne le JSON de progression à 1 Mio et
+effectue des écritures atomiques. BrowserOS passe sur un aperçu loopback
+synthétique pour la reprise legacy mono-grant; la double carte UI multi-grants
+n’est pas exposée par le mock et reste vérifiée par Phase 3. Aucun lecteur ni
+PUT de progression pendant la revue. Les détails de CORS, du scan synthétique,
+des limites et de la purge sont dans [`QA_CYCLE100.md`](QA_CYCLE100.md).

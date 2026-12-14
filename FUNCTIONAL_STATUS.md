@@ -18,6 +18,19 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 100 — progression Media Center isolée par grant :** clés v2 stables
+  par portée SHA‑256 en mémoire et chemin relatif; aucune URL ni grant ID brut
+  dans `watch-progress.json`. Legacy path-only visible uniquement si son
+  propriétaire est prouvé unique; un cache incomplet ne suffit pas en
+  multi-grants. Phase 3 **209/209**; `tools/run_validation.py` **6/6 suites
+  PASS**; node-check et diff-check PASS. Audits Preview/backend/DB sans
+  changement requis. BrowserOS **PASSÉE** sur preview synthétique loopback : la
+  rangée Reprendre affiche la fixture et le checkpoint legacy mono-grant; aucun
+  lecteur ni PUT de progression. Le mock n’expose qu’un grant, donc le rendu
+  visuel des deux cartes multi-grants reste couvert par les tests automatisés.
+  Preview et état temporaire arrêtés/purgés; aucun runtime Peergos, grant réel,
+  S3, secret ou média utilisateur. Voir [`QA_CYCLE100.md`](QA_CYCLE100.md).
+
 - **Cycle 99 — lectures texte Media Center bornées :** toutes les lectures
   via `PeergosClient.readFile()` utilisent maintenant un flux UTF‑8 strict à
   **4 Mio max**, avec compteur runtime, `Content-Length` en précontrôle seulement,
@@ -171,7 +184,15 @@ stockage réel.
 
 ### Dernière preuve BrowserOS documentée
 
-Le contrôle BrowserOS applicatif le plus récent est le Cycle 68 Media Center,
+La preuve BrowserOS la plus récente est le Cycle 100 Media Center sur
+`http://127.0.0.1:36033/` en preview synthétique loopback. Après scan de la
+fixture codec invalide, le snapshot et la capture montrent la rangée « Reprendre
+la lecture » avec le checkpoint legacy mono-grant. Aucun lecteur n’a été lancé;
+`watch-progress.json` est resté identique. Le scan a seulement enregistré le
+catalogue synthétique. Le préflight CORS API a répondu 204; les détails du
+montage, ses limites et sa purge figurent dans [`QA_CYCLE100.md`](QA_CYCLE100.md).
+
+La preuve BrowserOS antérieure au Cycle 100 est le Cycle 68 Media Center,
 sur l’onglet local unique 2 `http://127.0.0.1:18892/` en preview local. Le
 snapshot accessible confirme l’introduction à 30 % maximum de temps actif, avec
 l’adaptation event-loop décrite comme signal indirect et sans quota CPU,
