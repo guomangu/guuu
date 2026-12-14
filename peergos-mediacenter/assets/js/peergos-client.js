@@ -15,6 +15,8 @@
   const MAX_PRIVATE_JSON_DEPTH = 64;
   const MAX_PRIVATE_STREAM_CHUNKS = 8192;
   const MAX_PRIVATE_JSON_NODES = 500000;
+  const JSON_STRING_ASCII_SAFE = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/;
+  const JSON_STRING_SPECIALS = /["\\\u0000-\u001f\uD800-\uDFFF]/g;
   const API_JSON_HARD_CAPS = Object.freeze({ grants: 1 * MIB, listing: 16 * MIB });
   const API_JSON_CAPS = Object.freeze({
     grants: Object.freeze({ unknown: 256 * 1024, low: 256 * 1024, moderate: 512 * 1024, high: 768 * 1024, veryHigh: 1 * MIB }),
@@ -436,25 +438,136 @@
     if (state.nodes > MAX_PRIVATE_JSON_NODES) throw privateJsonUnsupported();
   }
 
-  function countJsonStringBytes(value, state) {
-    addPrivateJsonBytes(state, 1); // opening quote
-    for (let index = 0; index < value.length; index += 1) {
+  function countRawJsonStringRangeBytes(value, start, end, state, localBytes) {
+    let bytes = 0;
+    const remaining = state.limit - state.bytes - localBytes;
+    if (remaining < 0) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+
+    if (state.encoder && typeof state.encoder.encodeInto === "function") {
+      let offset = start;
+      while (offset < end) {
+        let chunkEnd = Math.min(end, offset + 8192);
+        if (chunkEnd < end) {
+          const last = value.charCodeAt(chunkEnd - 1);
+          const next = value.charCodeAt(chunkEnd);
+          if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) chunkEnd -= 1;
+        }
+        const segment = value.slice(offset, chunkEnd);
+        const encoded = state.encoder.encodeInto(segment, state.encoderBuffer);
+        if (encoded.read !== segment.length) throw privateJsonUnsupported();
+        bytes += encoded.written;
+        if (bytes > remaining) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+        offset = chunkEnd;
+      }
+      return bytes;
+    }
+
+    // Older engines without encodeInto use a bounded, local counter as a fallback.
+    let uncheckedCodeUnits = 0;
+    for (let index = start; index < end; index += 1) {
       const code = value.charCodeAt(index);
-      if (code === 0x22 || code === 0x5c) addPrivateJsonBytes(state, 2);
-      else if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) addPrivateJsonBytes(state, 2);
-      else if (code < 0x20) addPrivateJsonBytes(state, 6);
-      else if (code >= 0xd800 && code <= 0xdbff) {
+      if (code <= 0x7f) bytes += 1;
+      else if (code <= 0x7ff) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && index + 1 < end) {
+        const next = value.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          index += 1;
+          uncheckedCodeUnits += 2;
+        } else bytes += 3;
+      } else bytes += 3;
+      uncheckedCodeUnits += 1;
+      if (uncheckedCodeUnits >= 256) {
+        if (bytes > remaining) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+        uncheckedCodeUnits = 0;
+      }
+    }
+    if (bytes > remaining) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+    return bytes;
+  }
+
+  function countJsonStringBytes(value, state, isPropertyName = false) {
+    if (isPropertyName && state.propertyNameBytes.has(value)) {
+      addPrivateJsonBytes(state, state.propertyNameBytes.get(value));
+      return;
+    }
+    const bytesBefore = state.bytes;
+    const remaining = state.limit - state.bytes;
+    let localBytes = 2; // opening and closing quotes
+    if (localBytes > remaining) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+
+    if (JSON_STRING_ASCII_SAFE.test(value)) {
+      localBytes += value.length;
+      if (localBytes > remaining) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+      state.bytes += localBytes;
+      if (isPropertyName && state.propertyNameBytes.size < 256) state.propertyNameBytes.set(value, state.bytes - bytesBefore);
+      return;
+    }
+
+    if (value.length < 128) {
+      for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index);
+        if (code === 0x22 || code === 0x5c) localBytes += 2;
+        else if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) localBytes += 2;
+        else if (code < 0x20) localBytes += 6;
+        else if (code >= 0xd800 && code <= 0xdbff) {
+          const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            localBytes += 4;
+            index += 1;
+          } else localBytes += 6;
+        } else if (code >= 0xdc00 && code <= 0xdfff) localBytes += 6;
+        else if (code <= 0x7f) localBytes += 1;
+        else if (code <= 0x7ff) localBytes += 2;
+        else localBytes += 3;
+      }
+      if (localBytes > remaining) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+      state.bytes += localBytes;
+      if (isPropertyName && state.propertyNameBytes.size < 256) state.propertyNameBytes.set(value, state.bytes - bytesBefore);
+      return;
+    }
+
+    let rawStart = 0;
+    let uncheckedEscapes = 0;
+    JSON_STRING_SPECIALS.lastIndex = 0;
+    let match;
+    while ((match = JSON_STRING_SPECIALS.exec(value)) !== null) {
+      const index = match.index;
+      localBytes += countRawJsonStringRangeBytes(value, rawStart, index, state, localBytes);
+      const code = value.charCodeAt(index);
+      if (code >= 0xd800 && code <= 0xdbff) {
         const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
         if (next >= 0xdc00 && next <= 0xdfff) {
-          addPrivateJsonBytes(state, 4);
-          index += 1;
-        } else addPrivateJsonBytes(state, 6); // JSON.stringify escapes lone surrogates.
-      } else if (code >= 0xdc00 && code <= 0xdfff) addPrivateJsonBytes(state, 6);
-      else if (code <= 0x7f) addPrivateJsonBytes(state, 1);
-      else if (code <= 0x7ff) addPrivateJsonBytes(state, 2);
-      else addPrivateJsonBytes(state, 3);
+          localBytes += 4;
+          rawStart = index + 2;
+          JSON_STRING_SPECIALS.lastIndex = rawStart;
+          uncheckedEscapes += 2;
+        } else {
+          localBytes += 6; // JSON.stringify escapes lone surrogates.
+          rawStart = index + 1;
+          uncheckedEscapes += 1;
+        }
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        localBytes += 6; // JSON.stringify escapes lone surrogates.
+        rawStart = index + 1;
+        uncheckedEscapes += 1;
+      } else {
+        localBytes += code === 0x22 || code === 0x5c
+          || code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d
+          ? 2
+          : 6;
+        rawStart = index + 1;
+        uncheckedEscapes += 1;
+      }
+      if (uncheckedEscapes >= 256) {
+        if (localBytes > remaining) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+        uncheckedEscapes = 0;
+      }
     }
-    addPrivateJsonBytes(state, 1); // closing quote
+    localBytes += countRawJsonStringRangeBytes(value, rawStart, value.length, state, localBytes);
+    if (localBytes > remaining) throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+    state.bytes += localBytes;
+    if (isPropertyName && state.propertyNameBytes.size < 256) state.propertyNameBytes.set(value, state.bytes - bytesBefore);
   }
 
   function hasNativeConstructor(prototype, name) {
@@ -465,21 +578,30 @@
     return /\[native code\]/.test(Function.prototype.toString.call(constructor));
   }
 
-  function isPlainObjectPrototype(prototype) {
-    return prototype === null
-      || (Object.getPrototypeOf(prototype) === null && hasNativeConstructor(prototype, "Object"));
+  function isPlainObjectPrototype(prototype, state) {
+    if (prototype === null) return true;
+    if (state.plainObjectPrototypes.has(prototype)) return true;
+    const valid = Object.getPrototypeOf(prototype) === null && hasNativeConstructor(prototype, "Object");
+    if (valid) state.plainObjectPrototypes.add(prototype);
+    return valid;
   }
 
-  function isPlainArrayPrototype(prototype) {
-    if (!prototype || !hasNativeConstructor(prototype, "Array")) return false;
-    return isPlainObjectPrototype(Object.getPrototypeOf(prototype));
+  function isPlainArrayPrototype(prototype, state) {
+    if (!prototype) return false;
+    if (state.plainArrayPrototypes.has(prototype)) return true;
+    const valid = hasNativeConstructor(prototype, "Array")
+      && isPlainObjectPrototype(Object.getPrototypeOf(prototype), state);
+    if (valid) state.plainArrayPrototypes.add(prototype);
+    return valid;
   }
 
-  function assertNoPrivateToJson(value, prototype) {
+  function assertNoPrivateToJson(value, prototype, state) {
     if (Object.getOwnPropertyDescriptor(value, "toJSON")) throw privateJsonUnsupported();
-    if (prototype && Object.getOwnPropertyDescriptor(prototype, "toJSON")) throw privateJsonUnsupported();
-    const basePrototype = prototype && Object.getPrototypeOf(prototype);
+    if (!prototype || state.checkedToJsonPrototypes.has(prototype)) return;
+    if (Object.getOwnPropertyDescriptor(prototype, "toJSON")) throw privateJsonUnsupported();
+    const basePrototype = Object.getPrototypeOf(prototype);
     if (basePrototype && Object.getOwnPropertyDescriptor(basePrototype, "toJSON")) throw privateJsonUnsupported();
+    state.checkedToJsonPrototypes.add(prototype);
   }
 
   function countPrivateJsonValue(value, inArray, depth, state) {
@@ -510,10 +632,10 @@
 
     const prototype = Object.getPrototypeOf(value);
     const isArray = Array.isArray(value);
-    if (isArray ? !isPlainArrayPrototype(prototype) : !isPlainObjectPrototype(prototype)) {
+    if (isArray ? !isPlainArrayPrototype(prototype, state) : !isPlainObjectPrototype(prototype, state)) {
       throw privateJsonUnsupported();
     }
-    assertNoPrivateToJson(value, prototype);
+    assertNoPrivateToJson(value, prototype, state);
     state.ancestors.add(value);
     try {
       if (isArray) {
@@ -549,15 +671,15 @@
       for (const key in value) {
         // Own enumerable keys are visited before prototype keys by for-in; stopping here
         // avoids walking an inherited enumerable chain after our plain-prototype check.
-        if (!Object.prototype.hasOwnProperty.call(value, key)) break;
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
-        if (!descriptor || !descriptor.enumerable) continue;
+        if (!descriptor) break;
+        if (!descriptor.enumerable) continue;
         addPrivateJsonNode(state); // also bounds properties whose JSON value is omitted
         if (!Object.prototype.hasOwnProperty.call(descriptor, "value")) throw privateJsonUnsupported();
         const child = descriptor.value;
         if (child === undefined || typeof child === "function" || typeof child === "symbol") continue;
         if (written > 0) addPrivateJsonBytes(state, 1); // comma
-        countJsonStringBytes(key, state);
+        countJsonStringBytes(key, state, true);
         addPrivateJsonBytes(state, 1); // colon
         countPrivateJsonValue(child, false, depth + 1, state);
         written += 1;
@@ -570,6 +692,18 @@
   }
 
   function measurePrivateJsonWithinBudget(value, name, limit, endpoint) {
+    let encoder = null;
+    let encoderBuffer = null;
+    try {
+      const Encoder = root.TextEncoder || (typeof TextEncoder === "function" ? TextEncoder : null);
+      if (Encoder) {
+        encoder = new Encoder();
+        encoderBuffer = new Uint8Array(32768);
+      }
+    } catch (error) {
+      encoder = null;
+      encoderBuffer = null;
+    }
     const state = {
       name,
       endpoint,
@@ -578,6 +712,12 @@
       bytes: 0,
       nodes: 0,
       ancestors: new WeakSet(),
+      plainObjectPrototypes: new WeakSet(),
+      plainArrayPrototypes: new WeakSet(),
+      checkedToJsonPrototypes: new WeakSet(),
+      propertyNameBytes: new Map(),
+      encoder,
+      encoderBuffer,
     };
     if (!countPrivateJsonValue(value, false, 0, state)) throw privateJsonUnsupported();
     return state.bytes;
