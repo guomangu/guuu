@@ -42,6 +42,28 @@ function streamedResponse(chunks, headers = {}) {
   };
 }
 
+const PICKER_CAP_BYTES = 64 * 1024;
+
+function streamedJsonResponse(value, { contentLength = 'actual', chunkSize = 4096, rawBytes } = {}) {
+  const bytes = rawBytes === undefined
+    ? Buffer.from(typeof value === 'string' ? value : JSON.stringify(value), 'utf8')
+    : Buffer.from(rawBytes);
+  const chunks = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    chunks.push(Uint8Array.from(bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length))));
+  }
+  const headers = {};
+  if (contentLength === 'actual') headers['Content-Length'] = String(bytes.length);
+  else if (contentLength !== null) headers['Content-Length'] = String(contentLength);
+  const response = streamedResponse(chunks, headers);
+  response.metrics.jsonCalls = 0;
+  response.json = async () => {
+    response.metrics.jsonCalls += 1;
+    return JSON.parse(bytes.toString('utf8'));
+  };
+  return response;
+}
+
 function deferred() {
   let resolve;
   let reject;
@@ -159,9 +181,10 @@ function makePdfDocument() {
   };
 }
 
-function appHarness({ paths = [], deviceMemory = 1, fileResponse } = {}) {
+function appHarness({ paths = [], pickerResponses = [], deviceMemory = 1, fileResponse } = {}) {
   const document = makeDocument();
   const selectedPaths = [...paths];
+  const responseQueue = [...pickerResponses];
   const fetchCalls = [];
   const pdfMetrics = { loadCalls: 0, createCalls: 0, createHandler: async () => makePdfDocument() };
   const PDFLib = {
@@ -190,8 +213,9 @@ function appHarness({ paths = [], deviceMemory = 1, fileResponse } = {}) {
     fetchCalls.push({ url, method, body: request.body });
     if (method === 'PUT') return { ok: true, status: 201 };
     if (String(url).includes('/file-picker?extension=pdf')) {
+      if (responseQueue.length) return responseQueue.shift();
       const selected = selectedPaths.shift();
-      return { ok: true, status: 200, async json() { return selected ? [selected] : []; } };
+      return streamedJsonResponse(selected ? [selected] : []);
     }
     return fileResponse ? fileResponse(url) : streamedResponse([Uint8Array.of(1, 2, 3)]);
   };
@@ -260,6 +284,124 @@ test('PDF resource profiles bound known low/high hints and use a conservative un
     assert.equal(fallback.perFileBytes, 16 * MIB);
     assert.equal(fallback.aggregateBytes, 32 * MIB);
   }
+});
+
+test('bounded PDF picker reader accepts chunked UTF-8 through the exact 64 KiB cap', async () => {
+  const prefix = Buffer.from('["/documents/café.pdf"', 'utf8');
+  const suffix = Buffer.from(']', 'utf8');
+  const exactBytes = Buffer.concat([
+    prefix,
+    Buffer.alloc(PICKER_CAP_BYTES - prefix.length - suffix.length, 0x20),
+    suffix,
+  ]);
+  assert.equal(exactBytes.length, PICKER_CAP_BYTES);
+  const response = streamedJsonResponse(null, { contentLength: null, chunkSize: 97, rawBytes: exactBytes });
+
+  const selected = await PdfStudioResourceBudget.readPickerJson(response);
+
+  assert.deepEqual(selected, ['/documents/café.pdf']);
+  assert.equal(response.metrics.jsonCalls, 0, 'picker JSON is decoded from the bounded stream, never response.json()');
+  assert.equal(response.metrics.cancelCalls, 0, 'an exact-cap valid response is not cancelled');
+});
+
+test('bounded PDF picker reader rejects invalid UTF-8, malformed/deep JSON and token-heavy input', async (t) => {
+  const deepJson = `${'['.repeat(9)}"/documents/book.pdf"${']'.repeat(9)}`;
+  const manyTokens = `{${Array.from({ length: 70 }, (_, index) => `"key${index}":${index}`).join(',')}}`;
+  const cases = [
+    ['invalid UTF-8', streamedJsonResponse(null, { rawBytes: Uint8Array.of(0xc3, 0x28) })],
+    ['malformed JSON', streamedJsonResponse(null, { rawBytes: Buffer.from('[', 'utf8') })],
+    ['excessive JSON depth', streamedJsonResponse(deepJson)],
+    ['too many JSON tokens', streamedJsonResponse(manyTokens)],
+  ];
+
+  for (const [label, response] of cases) {
+    await t.test(label, async () => {
+      await assert.rejects(PdfStudioResourceBudget.readPickerJson(response));
+      assert.equal(response.metrics.jsonCalls, 0, `${label}: unbounded json() must not be used`);
+    });
+  }
+
+  await t.test('missing readable body', async () => {
+    const response = {
+      ok: true,
+      status: 200,
+      headers: { get() { return null; } },
+      body: null,
+      async json() { throw new Error('unbounded json must not run'); },
+    };
+    await assert.rejects(PdfStudioResourceBudget.readPickerJson(response));
+  });
+});
+
+test('bounded PDF picker reader prechecks declared oversize and counts bytes when Content-Length lies', async (t) => {
+  await t.test('overdeclared Content-Length is rejected before pulling', async () => {
+    const response = streamedJsonResponse(['/documents/one.pdf'], {
+      contentLength: PICKER_CAP_BYTES + 1,
+    });
+    await assert.rejects(PdfStudioResourceBudget.readPickerJson(response));
+    assert.equal(response.metrics.getReaderCalls, 0);
+    assert.equal(response.metrics.pulls, 0);
+    assert.ok(response.metrics.cancelCalls >= 1);
+  });
+
+  for (const contentLength of [null, 1]) {
+    await t.test(contentLength === null ? 'missing Content-Length' : 'underdeclared Content-Length', async () => {
+      const oversized = Buffer.concat([
+        Buffer.from('["/documents/one.pdf",', 'utf8'),
+        Buffer.alloc(PICKER_CAP_BYTES, 0x20),
+        Buffer.from('"/documents/two.pdf"]', 'utf8'),
+      ]);
+      const response = streamedJsonResponse(null, {
+        contentLength,
+        chunkSize: 8192,
+        rawBytes: oversized,
+      });
+      await assert.rejects(PdfStudioResourceBudget.readPickerJson(response));
+      assert.ok(response.metrics.cancelCalls >= 1, 'runtime byte counting cancels the over-limit body');
+      assert.ok(response.metrics.pulls <= Math.ceil(oversized.length / 8192), 'the reader stops at the chunk that crosses the cap');
+    });
+  }
+
+  await t.test('chunk storm is cancelled', async () => {
+    const response = streamedResponse([
+      ...Array.from({ length: 1025 }, () => new Uint8Array(0)),
+      Uint8Array.from(Buffer.from('[]')),
+    ]);
+    await assert.rejects(PdfStudioResourceBudget.readPickerJson(response));
+    assert.ok(response.metrics.cancelCalls >= 1);
+  });
+});
+
+test('PDF picker paths and cardinality fail before fetching while existing documents are preserved', async (t) => {
+  const invalidSelections = [
+    ['multiple paths', ['/documents/one.pdf', '/documents/two.pdf']],
+    ['traversal path', ['/documents/../private.pdf']],
+    ['wrong extension', ['/documents/video.mkv']],
+    ['overlong path', [`/${'x'.repeat(2048)}.pdf`]],
+  ];
+  for (const [label, selected] of invalidSelections) {
+    await t.test(label, async () => {
+      const existing = streamedJsonResponse(['/documents/current.pdf'], { contentLength: null, chunkSize: 2 });
+      const invalid = streamedJsonResponse(selected);
+      const harness = appHarness({ pickerResponses: [existing, invalid] });
+
+      await harness.addPdf();
+      const pdfRowsBefore = harness.elements.get('#pdf-list').children.length;
+      assert.equal(harness.pdfMetrics.loadCalls, 1);
+      await harness.addPdf();
+
+      assert.equal(harness.elements.get('#pdf-list').children.length, pdfRowsBefore, `${label}: loaded PDF list is preserved`);
+      assert.equal(harness.pdfMetrics.loadCalls, 1, `${label}: invalid selection is never parsed by PDFLib`);
+      assert.equal(harness.fetchCalls.filter((call) => call.url.includes('/documents/')).length, 1,
+        `${label}: no second file fetch follows invalid picker data`);
+      assert.equal(invalid.metrics.jsonCalls, 0);
+    });
+  }
+
+  const cancelled = appHarness({ pickerResponses: [streamedJsonResponse([])] });
+  await cancelled.addPdf();
+  assert.equal(cancelled.pdfMetrics.loadCalls, 0, 'empty picker response remains a normal cancellation');
+  assert.equal(cancelled.fetchCalls.filter((call) => call.url.includes('/documents/')).length, 0);
 });
 
 test('stream reader accepts exactly the cap and rejects one byte over while cancelling the stream', async () => {

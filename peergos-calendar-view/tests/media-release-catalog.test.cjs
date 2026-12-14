@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { pathToFileURL } = require('node:url');
 
 const calendarRoot = path.resolve(__dirname, '..');
 const appSource = fs.readFileSync(path.join(calendarRoot, 'assets/js/app.js'), 'utf8');
@@ -50,11 +51,76 @@ function streamResponse(text, contentLength = String(new TextEncoder().encode(te
   };
 }
 
+const PICKER_CAP_BYTES = 64 * 1024;
+
+function boundedJsonResponse(value, {
+  rawBytes,
+  contentLength = 'actual',
+  chunkSize = 4096,
+  emptyChunks = 0,
+  missingBody = false,
+} = {}) {
+  const bytes = rawBytes === undefined
+    ? new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value))
+    : Uint8Array.from(rawBytes);
+  const headers = new Map();
+  if (contentLength === 'actual') headers.set('content-length', String(bytes.byteLength));
+  else if (contentLength !== null) headers.set('content-length', String(contentLength));
+  const metrics = { pulls: 0, chunks: 0, bytes: 0, cancelCalls: 0, getReaderCalls: 0, jsonCalls: 0 };
+  let offset = 0;
+  let emptyChunksRemaining = emptyChunks;
+  const body = missingBody ? null : new ReadableStream({
+    pull(controller) {
+      metrics.pulls += 1;
+      if (emptyChunksRemaining > 0) {
+        emptyChunksRemaining -= 1;
+        metrics.chunks += 1;
+        controller.enqueue(new Uint8Array(0));
+        return;
+      }
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      const end = Math.min(bytes.byteLength, offset + chunkSize);
+      const chunk = bytes.slice(offset, end);
+      offset = end;
+      metrics.chunks += 1;
+      metrics.bytes += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+    cancel() { metrics.cancelCalls += 1; },
+  }, { highWaterMark: 0 });
+  if (body && typeof body.getReader === 'function') {
+    const originalGetReader = body.getReader.bind(body);
+    body.getReader = (...args) => {
+      metrics.getReaderCalls += 1;
+      return originalGetReader(...args);
+    };
+  }
+  return {
+    response: {
+      ok: true,
+      status: 200,
+      headers: { get: (name) => headers.get(String(name).toLowerCase()) ?? null },
+      body,
+      async json() {
+        metrics.jsonCalls += 1;
+        return JSON.parse(new TextDecoder().decode(bytes));
+      },
+    },
+    metrics,
+  };
+}
+
 async function parser() {
   return import('../assets/js/media-catalog.mjs');
 }
 
 async function client() {
+  if (process.env.GUUU_CALENDAR_MEDIA_CLIENT_SOURCE) {
+    return import(pathToFileURL(process.env.GUUU_CALENDAR_MEDIA_CLIENT_SOURCE).href);
+  }
   return import('../assets/js/media-catalog-client.mjs');
 }
 
@@ -162,7 +228,7 @@ test('le picker annulé ne déclenche aucune lecture de catalogue', async () => 
   const result = await loadSharedMediaCatalog('/peergos-api/v0', {
     fetchImpl: async (url, options) => {
       requests.push({ url, options });
-      return jsonResponse([]);
+      return streamResponse('[]');
     },
   });
 
@@ -179,7 +245,7 @@ test('lit le catalogue du grant choisi avec des GET same-origin encodés', async
   const result = await loadSharedMediaCatalog('/peergos-api/v0', {
     fetchImpl: async (url, options) => {
       requests.push({ url, options });
-      if (requests.length === 1) return jsonResponse([grant()]);
+      if (requests.length === 1) return streamResponse(JSON.stringify([grant()]));
       return streamResponse(catalogText);
     },
   });
@@ -208,12 +274,122 @@ test('refuse les listes multi-dossiers, grants obsolètes et chemins avec traver
       await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
         fetchImpl: async (url, options) => {
           requests.push({ url, options });
-          return jsonResponse(entry.response);
+          return streamResponse(JSON.stringify(entry.response));
         },
       }));
       assert.equal(requests.length, 1, 'must stop before reading a catalog');
     });
   }
+});
+
+test('le picker Agenda est lu par flux UTF-8 borné et accepte le dossier choisi sans Content-Length', async () => {
+  const { loadSharedMediaCatalog } = await client();
+  const picker = boundedJsonResponse([grant({ path: 'Médias partagés' })], {
+    contentLength: null,
+    chunkSize: 1,
+  });
+  const requests = [];
+  const result = await loadSharedMediaCatalog('/peergos-api/v0', {
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return requests.length === 1 ? picker.response : streamResponse('{"items":[]}');
+    },
+  });
+
+  assert.equal(result.cancelled, false);
+  assert.equal(result.folderLabel, 'Médias partagés');
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].url, /M%C3%A9dias%20partag%C3%A9s\/catalog\.json$/);
+  assert.equal(picker.metrics.jsonCalls, 0, 'grant JSON must not use Response.json()');
+  assert.ok(picker.metrics.chunks > 1, 'UTF-8 response is consumed across multiple chunks');
+});
+
+test('le picker Agenda fail-closed sur les octets, le JSON, la structure, les grants et les chemins', async (t) => {
+  const { loadSharedMediaCatalog } = await client();
+  const deepJson = `${'['.repeat(9)}${JSON.stringify([grant()])}${']'.repeat(9)}`;
+  const tokenHeavyGrant = { ...grant(), padding: Array.from({ length: 520 }, () => 1) };
+  const overlongPath = `Médias/${'x'.repeat(2048)}`;
+  const cases = [
+    ['UTF-8 invalide', boundedJsonResponse(null, { rawBytes: Uint8Array.of(0xc3, 0x28) })],
+    ['JSON incomplet', boundedJsonResponse('{')],
+    ['JSON trop profond', boundedJsonResponse(deepJson)],
+    ['trop de jetons JSON', boundedJsonResponse([tokenHeavyGrant])],
+    ['plusieurs dossiers', boundedJsonResponse([grant(), grant({ grantId: 'other' })])],
+    ['grant obsolète', boundedJsonResponse([grant({ stale: true })])],
+    ['traversée de dossier', boundedJsonResponse([grant({ path: 'Médias/../Privé' })])],
+    ['chemin trop long', boundedJsonResponse([grant({ path: overlongPath })])],
+    ['body absent', boundedJsonResponse([], { missingBody: true })],
+  ];
+
+  for (const [label, picker] of cases) {
+    await t.test(label, async () => {
+      const requests = [];
+      await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
+        fetchImpl: async (url, options) => {
+          requests.push({ url, options });
+          return picker.response;
+        },
+      }));
+      assert.equal(requests.length, 1, `${label}: invalid picker response must not trigger catalog.json GET`);
+      assert.equal(picker.metrics.jsonCalls, 0, `${label}: Response.json() is not used`);
+    });
+  }
+});
+
+test('le picker Agenda annule les réponses surdimensionnées même si Content-Length manque ou ment', async (t) => {
+  const { loadSharedMediaCatalog } = await client();
+
+  await t.test('Content-Length surestimé est préfiltré avant lecture', async () => {
+    const picker = boundedJsonResponse([grant()], { contentLength: PICKER_CAP_BYTES + 1 });
+    const requests = [];
+    await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
+      fetchImpl: async (url, options) => {
+        requests.push({ url, options });
+        return picker.response;
+      },
+    }));
+    assert.equal(requests.length, 1);
+    assert.equal(picker.metrics.getReaderCalls, 0);
+    assert.equal(picker.metrics.pulls, 0);
+    assert.ok(picker.metrics.cancelCalls >= 1);
+  });
+
+  for (const contentLength of [null, 1]) {
+    await t.test(contentLength === null ? 'Content-Length absent' : 'Content-Length sous-déclaré', async () => {
+      const hugeGrant = { ...grant(), padding: 'x'.repeat(PICKER_CAP_BYTES + 64) };
+      const picker = boundedJsonResponse([hugeGrant], {
+        contentLength,
+        chunkSize: 8192,
+      });
+      const requests = [];
+      await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
+        fetchImpl: async (url, options) => {
+          requests.push({ url, options });
+          return picker.response;
+        },
+      }));
+      assert.equal(requests.length, 1, 'oversized picker must not trigger catalog.json GET');
+      assert.ok(picker.metrics.cancelCalls >= 1, 'runtime byte counting cancels the oversized stream');
+      assert.ok(picker.metrics.bytes <= PICKER_CAP_BYTES + 8192, 'the reader stops shortly after crossing the cap');
+      assert.equal(picker.metrics.jsonCalls, 0);
+    });
+  }
+});
+
+test('le picker Agenda annule un flux composé de plus de 1024 blocs', async () => {
+  const { loadSharedMediaCatalog } = await client();
+  const picker = boundedJsonResponse([], { emptyChunks: 1025, contentLength: '2' });
+  const requests = [];
+  await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return picker.response;
+    },
+  }));
+  assert.equal(requests.length, 1, 'chunk storm must not trigger a catalog read');
+  assert.ok(picker.metrics.cancelCalls >= 1);
+  assert.ok(picker.metrics.chunks <= 1025);
+  assert.equal(picker.metrics.jsonCalls, 0);
 });
 
 test('signale un catalogue absent (404) sans tentative d’écriture', async () => {
@@ -222,7 +398,7 @@ test('signale un catalogue absent (404) sans tentative d’écriture', async () 
   await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
     fetchImpl: async (url, options) => {
       requests.push({ url, options });
-      return requests.length === 1 ? jsonResponse([grant()]) : jsonResponse(null, 404);
+      return requests.length === 1 ? streamResponse(JSON.stringify([grant()])) : jsonResponse(null, 404);
     },
   }), /catalog\.json/);
   assert.ok(requests.every(({ options }) => options.method === 'GET'));
@@ -234,7 +410,7 @@ test('rejette un JSON de catalogue mal formé', async () => {
   await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
     fetchImpl: async () => {
       requests += 1;
-      return requests === 1 ? jsonResponse([grant()]) : streamResponse('{"items":');
+      return requests === 1 ? streamResponse(JSON.stringify([grant()])) : streamResponse('{"items":');
     },
   }), /JSON invalide/);
 });
@@ -251,7 +427,7 @@ test('refuse Content-Length supérieur à la limite avant lecture du flux', asyn
   };
   await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
     maxBytes: 32,
-    fetchImpl: async () => (++requests === 1 ? jsonResponse([grant()]) : response),
+    fetchImpl: async () => (++requests === 1 ? streamResponse(JSON.stringify([grant()])) : response),
   }), /dépasse la limite/);
   assert.equal(cancelled, true);
 });
@@ -268,7 +444,7 @@ test('annule le flux si la taille réelle dépasse la limite', async () => {
   await assert.rejects(loadSharedMediaCatalog('/peergos-api/v0', {
     maxBytes: 16,
     fetchImpl: async () => (++requests === 1
-      ? jsonResponse([grant()])
+      ? streamResponse(JSON.stringify([grant()]))
       : { ok: true, status: 200, headers: { get: () => null }, body }),
   }), /dépasse la limite/);
   assert.equal(cancelled, true);
