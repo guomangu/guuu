@@ -2066,3 +2066,38 @@ Phase 4). BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : l’unique onglet de revue
 `https://guuu.fr/` a répondu HTTP 521. Aucun login ou changement de page
 supplémentaire. Voir [`QA_CYCLE81.md`](QA_CYCLE81.md) pour les commandes et les
 limites.
+
+## Cycle 82 — pagination de la bibliothèque Wiki
+
+### Audit et comparaison
+
+Le scan Wiki est borné à 4 000 notes, mais la vue de navigation créait un
+`<li>`, un bouton et un nœud texte pour chaque résultat simultanément, soit
+environ 12 000 nœuds de liste dans le cas maximal, avant de compter la page
+autour. La recherche seule ne réduisait pas ce coût si elle restait vide.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [web.dev — How large DOM sizes affect interactivity](https://web.dev/articles/dom-size-and-interactivity) | Les grands DOM nécessitent davantage de travail lors du rendu et des mises à jour, ce qui peut dégrader l’interactivité. | Réduire les éléments actifs rendus à la page demandée plutôt que compter uniquement sur une barre de défilement. Aucun seuil universel n’est déduit. |
+| [W3C Design System — Pagination](https://design-system.w3.org/components/pagination.html) | Le motif présente la pagination dans un conteneur de navigation et expose les actions page précédente/suivante. | Utiliser un `nav` nommé, des boutons natifs, un état de page annoncé et des actions désactivées aux limites; le site W3C est un motif de conception, pas une spécification normative. |
+
+La liste affiche **50 notes par page** (au plus 100 éléments `<li>`/`button`,
+avec les nœuds texte, dans le `<ul>`). Une navigation précédente/suivante
+native affiche un indicateur live et se désactive aux deux bornes. Le filtre
+s’applique toujours aux **4 000 résultats possibles** puis remet la page à 1;
+le compteur accessible indique à la fois le nombre filtré et le total, y
+compris lorsqu’il n’y a qu’une page ou aucun résultat. La note ouverte et ses
+données restent indépendantes de la page courante; aucune liste ou donnée
+Peergos n’est paginée côté serveur ni modifiée.
+
+Priorité retenue **I=8, A=10, E=3, S=26,7**. Aucun paquet ni code externe n’est
+ajouté. Le test ciblé Wiki passe **11/11**, dont un scan synthétique de 4 000
+notes et un `<ul>` strictement borné à **151 nœuds DOM** (parent compris); Phase
+4 passe **187/187** sur 12 fichiers. `tools/run_validation.py` passe **6/6
+suites** (P3 135, calendrier 23, Phase 4 187, Preview 61, Phase 5 sûre 27,
+audit de permissions 8; comptes distincts et le ciblé est inclus dans Phase
+4). `node --check` et `git diff --check` passent. La revue BrowserOS est
+**BLOQUÉE/NON EXÉCUTÉE** : l’unique onglet `guuu.fr` du Cycle 81 a retourné HTTP
+521; aucune nouvelle requête n’a été faite conformément à la consigne de ne
+pas réessayer. Voir [`QA_CYCLE82.md`](QA_CYCLE82.md) pour le rapport et les
+limites.
