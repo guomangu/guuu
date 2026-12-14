@@ -290,11 +290,22 @@ Les Custom Apps conservent leur API réelle same-origin à
 `/peergos-api/v0/` sur l’origine `guuu.fr`, assurée par le contexte Peergos et
 son Service Worker; ne pas les reconfigurer vers `api.guuu.fr`. Le second
 mapping ne fait que publier le même port Peergos `:8000` sur un autre port
-hôte. Il ne garantit pas que Peergos accepte le `Host` `api.guuu.fr`, ni que le
-DNS/VPN ou un proxy en amont route ce domaine à `10.8.0.4:3333`. Vérifier cet
-alias séparément avec des requêtes `GET`/`HEAD` non authentifiées vers une route
-publique, sans ouvrir de grant ni appeler de route de fichier; ne pas en
-déduire que les Custom Apps peuvent s’en servir.
+hôte; ce n’est pas un serveur API distinct. Le mapping ne prouve ni le
+routage DNS/VPN ni l’hôte transmis par le proxy. Vérifier ce domaine séparément
+avec des requêtes `GET`/`HEAD` non authentifiées vers une route publique, sans
+ouvrir de grant ni appeler de route de fichier; ne pas en déduire que les
+Custom Apps peuvent s’en servir.
+
+Le contrôle de production du 14 décembre 2026 a observé une requête qui
+atteignait Peergos avec `Host: 10.8.0.4:3333`; le serveur l’a refusée, car cet
+hôte ne figure pas dans sa liste autorisée. Avec `PEERGOS_DOMAIN=guuu.fr`,
+l’interface Peergos accepte le domaine public et ses sous-domaines, mais le
+proxy doit transmettre le `Host` public reçu (`guuu.fr` ou `api.guuu.fr`) au
+lieu de le remplacer par l’adresse et le port amont. Le mapping vers
+`10.8.0.4:8888` ou `10.8.0.4:3333` ne remplace pas cette exigence. Ne pas
+élargir l’allowlist Peergos à des hôtes arbitraires pour contourner ce refus.
+Ce constat concerne la vérification d’hôte de l’interface et ne valide pas les
+routes API Peergos sur le sous-domaine.
 
 Les ports P2P restent liés à `PUBLIC_BIND_HOST:PEERGOS_P2P_PUBLISHED_PORT` en
 TCP et UDP (défaut `0.0.0.0:4001`). Après un démarrage et des validations de

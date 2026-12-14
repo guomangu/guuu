@@ -18,6 +18,21 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 110 — routes de production et stockage S3 :** BrowserOS Neo était
+  disponible et a réutilisé un seul onglet. Après relance du VPN, un GET frais
+  avec cache-busting vers `guuu.fr` puis `api.guuu.fr` retourne **HTTP 521**.
+  Une page apex précédemment servie en cache indiquait 200, mais ses deux CSS
+  et 16 scripts, dont `peergos.js`, répondaient 521; l’écran était blanc, le
+  texte vide et aucun global Peergos n’était initialisé. Les GET locaux vers
+  `10.8.0.4:8888` et `:3333` expirent depuis l’environnement de validation,
+  malgré les listeners Podman et le serveur interne Peergos actif sur `:8000`.
+  Un log Peergos a rejeté `Host: 10.8.0.4:3333`; le proxy doit conserver le
+  domaine public. Round-trip S3 synthétique autorisé : versioning non activé,
+  PUT/GET réussis, SHA‑256 identique, objet supprimé et HEAD final absent.
+  Aucun compte, grant, upload utilisateur ou média réel n’a été utilisé. La
+  preuve S3 ne valide pas encore l’écriture via un compte Peergos. Voir
+  [`QA_CYCLE110.md`](QA_CYCLE110.md).
+
 - **Cycle 107 — prototype de flux Cast synthétique :** helper local hors
   produit qui lit un `ReadableStream` à la demande, avec chunks ≤256 Kio,
   file applicative déclarée ≤1 Mio, attente de contre-pression avant la lecture
