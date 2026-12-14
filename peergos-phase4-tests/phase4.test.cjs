@@ -482,6 +482,94 @@ function kanbanBoardPayloadAtBytes(targetBytes, cardCount = 900) {
 const calendarICAL = require(path.join(repoRoot, 'peergos-calendar-view/assets/vendor/ical.min.js')).default;
 const calendarColorModule = require(path.join(repoRoot, 'peergos-calendar-view/assets/js/event-color.mjs'));
 
+function calendarStreamResponse(body, {
+  status = 200,
+  headers = {},
+  chunkSize = 64 * 1024,
+  emptyChunksBeforeData = 0,
+  missingBody = false,
+} = {}) {
+  const bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body || []);
+  const normalizedHeaders = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), String(value)]));
+  const metrics = { cancelCalls: 0, chunks: 0, jsonCalls: 0, textCalls: 0, bytes: 0 };
+  let offset = 0;
+  let emptyChunks = emptyChunksBeforeData;
+  let cancelled = false;
+  const response = {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get(name) { return normalizedHeaders.get(String(name).toLowerCase()) ?? null; } },
+    body: missingBody ? null : {
+      getReader() {
+        return {
+          async read() {
+            if (cancelled) return { done: true };
+            if (emptyChunks > 0) {
+              emptyChunks -= 1;
+              metrics.chunks += 1;
+              return { done: false, value: new Uint8Array(0) };
+            }
+            if (offset >= bytes.length) return { done: true };
+            const end = Math.min(bytes.length, offset + chunkSize);
+            const value = new Uint8Array(bytes.subarray(offset, end));
+            offset = end;
+            metrics.chunks += 1;
+            metrics.bytes += value.byteLength;
+            return { done: false, value };
+          },
+          async cancel() {
+            cancelled = true;
+            metrics.cancelCalls += 1;
+          },
+        };
+      },
+    },
+    async json() {
+      metrics.jsonCalls += 1;
+      return JSON.parse(new TextDecoder().decode(bytes));
+    },
+    async text() {
+      metrics.textCalls += 1;
+      return new TextDecoder().decode(bytes);
+    },
+  };
+  return { response, metrics };
+}
+
+function calendarFile(body, options = {}) {
+  const source = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body || []);
+  const streamed = calendarStreamResponse(source, options);
+  return {
+    size: options.fileSize ?? source.byteLength,
+    stream() { return streamed.response.body; },
+    async text() {
+      streamed.metrics.textCalls += 1;
+      return source.toString('utf8');
+    },
+    metrics: streamed.metrics,
+  };
+}
+
+function calendarStoredEvent(id, overrides = {}) {
+  return {
+    id,
+    title: id,
+    start: '2026-03-10T10:00:00.000Z',
+    end: '2026-03-10T11:00:00.000Z',
+    allDay: false,
+    location: '',
+    description: '',
+    color: 'teal',
+    rrule: '',
+    icalStart: 'DTSTART:20260310T100000Z',
+    icalEnd: 'DTEND:20260310T110000Z',
+    icalDuration: '',
+    recurrenceProperties: [],
+    icalTimezones: [],
+    ...overrides,
+  };
+}
+
 function calendarMediaCatalogStub() {
   return {
     loadSharedMediaCatalog: async () => ({ events: [], accepted: 0, skipped: 0, truncated: false, folderLabel: '', cancelled: true }),
@@ -527,7 +615,71 @@ function calendarFixture({ uid, start, end, rrule, rdate, exdate, tzid, color, a
   ].join('\r\n');
 }
 
-function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) {
+function calendarICSWithPadding(targetBytes) {
+  const base = calendarFixture({
+    uid: 'boundary-event', start: '20260310T100000Z', end: '20260310T110000Z',
+  });
+  const ending = 'END:VCALENDAR\r\n';
+  const prefix = base.slice(0, -ending.length);
+  const suffix = '\r\nEND:VCALENDAR\r\n';
+  const property = 'X-PADDING:';
+  const paddingBytes = targetBytes - Buffer.byteLength(prefix + property + suffix, 'utf8');
+  assert.ok(paddingBytes >= 0, 'target ICS budget can contain the event fixture');
+  const result = `${prefix}${property}${'x'.repeat(paddingBytes)}${suffix}`;
+  assert.equal(Buffer.byteLength(result, 'utf8'), targetBytes, 'ICS fixture matches exact UTF-8 byte budget');
+  return result;
+}
+
+function calendarICSWithEvents(count, description = '') {
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0'];
+  for (let index = 0; index < count; index += 1) {
+    lines.push(
+      'BEGIN:VEVENT', `UID:count-${index}`, 'DTSTART:20260310T100000Z', 'DTEND:20260310T110000Z',
+      `SUMMARY:Event ${index}`,
+    );
+    if (description) lines.push(`DESCRIPTION:${description}`);
+    lines.push('END:VEVENT');
+  }
+  lines.push('END:VCALENDAR', '');
+  return lines.join('\r\n');
+}
+
+function calendarJSONAtByteLength(targetBytes) {
+  const prefix = '{"events":[],"timezones":[],"padding":"';
+  const suffix = '"}';
+  const paddingBytes = targetBytes - Buffer.byteLength(prefix + suffix, 'utf8');
+  assert.ok(paddingBytes >= 0, 'target JSON budget can contain the empty store fixture');
+  const result = `${prefix}${'x'.repeat(paddingBytes)}${suffix}`;
+  assert.equal(Buffer.byteLength(result, 'utf8'), targetBytes, 'JSON fixture matches exact UTF-8 byte budget');
+  return result;
+}
+
+function calendarJSONWithEvents(events) {
+  return JSON.stringify({ events, timezones: [] });
+}
+
+function calendarVisibleEvents(harness) {
+  return harness.calendars.flatMap((calendar) => calendar.eventSources.flat());
+}
+
+function calendarEditorHarness({
+  stored = { events: [], timezones: [] },
+  stateBody,
+  stateHeaders = {},
+  stateStatus = 200,
+  stateChunkSize = 64 * 1024,
+  stateEmptyChunksBeforeData = 0,
+  stateMissingBody = false,
+  dataPutStatus = 200,
+  deviceMemory = 16,
+  pickerBody = '[]',
+  pickerHeaders = {},
+  pickerStatus = 200,
+  pickerChunkSize = 64 * 1024,
+  fileBody = '',
+  fileHeaders = {},
+  fileChunkSize = 64 * 1024,
+} = {}) {
   const ids = [
     'event-dialog', 'status', 'dialog-title', 'event-id', 'event-title', 'event-all-day',
     'event-start', 'event-end', 'event-location', 'event-description', 'event-color',
@@ -592,6 +744,7 @@ function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) 
     addEventSource(events) { this.eventSources.push(events); }
   }
   const requests = [];
+  const responseMetrics = [];
   let data = JSON.parse(JSON.stringify(stored));
   let exportedICS = '';
   const dataUrl = '/peergos-api/v0/data/calendar.json';
@@ -600,15 +753,33 @@ function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) 
     const request = { url: String(url), method: options.method || 'GET', body: options.body, headers: options.headers || {} };
     requests.push(request);
     if (request.url === dataUrl && request.method === 'GET') {
-      return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(data)) };
+      const state = calendarStreamResponse(stateBody === undefined ? JSON.stringify(data) : stateBody, {
+        status: stateStatus,
+        headers: stateHeaders,
+        chunkSize: stateChunkSize,
+        emptyChunksBeforeData: stateEmptyChunksBeforeData,
+        missingBody: stateMissingBody,
+      });
+      responseMetrics.push(state.metrics);
+      return state.response;
     }
     if (request.url === dataUrl && request.method === 'PUT') {
-      data = JSON.parse(request.body);
-      return { ok: true, status: 200, json: async () => ({}) };
+      if (dataPutStatus >= 200 && dataPutStatus < 300) data = JSON.parse(request.body);
+      return { ok: dataPutStatus >= 200 && dataPutStatus < 300, status: dataPutStatus, json: async () => ({}) };
     }
     if (request.url === saveUrl && request.method === 'PUT') {
       exportedICS = String(request.body || '');
       return { ok: true, status: 200, json: async () => ({}) };
+    }
+    if (request.url.includes('/file-picker?extension=ics') && request.method === 'GET') {
+      const picker = calendarStreamResponse(pickerBody, { status: pickerStatus, headers: pickerHeaders, chunkSize: pickerChunkSize });
+      responseMetrics.push(picker.metrics);
+      return picker.response;
+    }
+    if (request.method === 'GET') {
+      const file = calendarStreamResponse(fileBody, { headers: fileHeaders, chunkSize: fileChunkSize });
+      responseMetrics.push(file.metrics);
+      return file.response;
     }
     return { ok: false, status: 404, json: async () => ({}) };
   }
@@ -635,7 +806,9 @@ function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) 
     URLSearchParams,
     crypto,
     fetch,
-    navigator: { language: 'fr' },
+    navigator: { language: 'fr', deviceMemory },
+    TextDecoder,
+    TextEncoder,
     setTimeout,
     console,
   }, { filename: process.env.GUUU_CALENDAR_APP_SOURCE || 'peergos-calendar-view/assets/js/app.js' });
@@ -651,7 +824,27 @@ function calendarEditorHarness({ stored = { events: [], timezones: [] } } = {}) 
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
   }
-  return { calendars, data: () => data, dialog, elements, exportedICS: () => exportedICS, initialize, requests, settleWrites };
+  async function waitForCalendarEvents(count, timeoutMs = 5000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (calendars[0]?.eventSources.flat().length === count) return;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    throw new Error(`Timed out waiting for ${count} calendar events; status: ${elements.get('status').textContent}`);
+  }
+  return {
+    calendars,
+    data: () => data,
+    dialog,
+    elements,
+    exportedICS: () => exportedICS,
+    initialize,
+    requests,
+    responseMetrics,
+    settleWrites,
+    status: () => elements.get('status').textContent,
+    waitForCalendarEvents,
+  };
 }
 
 function clipStudioHarness({
@@ -2849,12 +3042,13 @@ test('Agenda imports unknown ICS colors as the safe default and persists only al
   const harness = calendarEditorHarness();
   await harness.initialize();
   const input = harness.elements.get('import-file');
+  const importedFile = calendarFile(calendarFixture({
+    uid: 'unsafe-color', start: '20260310T100000Z', end: '20260310T110000Z',
+    color: 'teal;background:url(javascript:alert(1))',
+  }));
   await input.dispatch('change', {
     target: {
-      files: [{ text: async () => calendarFixture({
-        uid: 'unsafe-color', start: '20260310T100000Z', end: '20260310T110000Z',
-        color: 'teal;background:url(javascript:alert(1))',
-      }) }],
+      files: [importedFile],
     },
   });
   await harness.settleWrites();
@@ -2866,6 +3060,255 @@ test('Agenda imports unknown ICS colors as the safe default and persists only al
   const importWrite = harness.requests.filter((request) => request.url === '/peergos-api/v0/data/calendar.json' && request.method === 'PUT').at(-1);
   assert.deepEqual(JSON.parse(importWrite.body).events.map(({ color }) => color), [calendarColorModule.DEFAULT_EVENT_COLOR]);
   assert.doesNotMatch(JSON.stringify(saved), /javascript:|background:/i);
+  assert.equal(importedFile.metrics.textCalls, 0, 'local imports stream bytes instead of using an unbounded File.text() read');
+});
+
+test('Agenda reads an ICS exactly at the 10 MiB byte cap and rejects the next byte without partial import', async () => {
+  const maxImportBytes = 10 * 1024 * 1024;
+  const exactFile = calendarFile(calendarICSWithPadding(maxImportBytes));
+  const exact = calendarEditorHarness();
+  await exact.initialize();
+  await exact.elements.get('import-file').dispatch('change', { target: { files: [exactFile] } });
+  await exact.settleWrites();
+  assert.equal(exact.data().events.length, 1, 'a valid ICS at the exact byte cap is accepted');
+  assert.equal(exact.requests.filter((request) => request.method === 'PUT' && request.url.endsWith('/data/calendar.json')).length, 1);
+  assert.equal(exactFile.metrics.bytes, maxImportBytes);
+  assert.equal(exactFile.metrics.textCalls, 0);
+
+  const overFile = calendarFile(calendarICSWithPadding(maxImportBytes + 1), { fileSize: maxImportBytes });
+  const over = calendarEditorHarness({ stored: { events: [calendarStoredEvent('existing')], timezones: [] } });
+  await over.initialize();
+  const existingVisible = calendarVisibleEvents(over).map(({ id }) => id);
+  await over.elements.get('import-file').dispatch('change', { target: { files: [overFile] } });
+  await over.settleWrites();
+  assert.deepEqual(over.data().events.map(({ id }) => id), ['existing'], 'oversized import keeps persisted state intact');
+  assert.deepEqual(calendarVisibleEvents(over).map(({ id }) => id), existingVisible, 'oversized import keeps displayed events intact');
+  assert.equal(over.requests.filter((request) => request.method === 'PUT' && request.url.endsWith('/data/calendar.json')).length, 0,
+    'no private write is attempted after the streaming byte cap is crossed');
+  assert.ok(overFile.metrics.cancelCalls >= 1, 'the oversized file stream is canceled');
+  assert.match(over.status(), /limite|taille|volumine|dépasse/i);
+});
+
+test('Agenda adapts its ICS boundary to the reported low-memory profile', async () => {
+  const profileLimit = 2 * 1024 * 1024;
+  const exact = calendarEditorHarness({ deviceMemory: 2 });
+  await exact.initialize();
+  const acceptedFile = calendarFile(calendarICSWithPadding(profileLimit));
+  await exact.elements.get('import-file').dispatch('change', { target: { files: [acceptedFile] } });
+  await exact.settleWrites();
+  assert.equal(exact.data().events.length, 1, 'a low-memory profile still accepts its exact adaptive boundary');
+
+  const over = calendarEditorHarness({ deviceMemory: 2 });
+  await over.initialize();
+  const rejectedFile = calendarFile(calendarICSWithPadding(profileLimit + 1), { fileSize: profileLimit });
+  await over.elements.get('import-file').dispatch('change', { target: { files: [rejectedFile] } });
+  await over.settleWrites();
+  assert.equal(over.data().events.length, 0, 'the low-memory profile rejects one byte over its cap');
+  assert.equal(over.requests.filter((request) => request.method === 'PUT').length, 0);
+  assert.ok(rejectedFile.metrics.cancelCalls >= 1);
+});
+
+test('Agenda bounds private JSON by actual UTF-8 bytes, including missing and inaccurate Content-Length', async () => {
+  const maxStoreBytes = 1024 * 1024;
+  const exactBody = calendarJSONAtByteLength(maxStoreBytes);
+  const exact = calendarEditorHarness({ stateBody: exactBody });
+  await exact.initialize();
+  assert.doesNotMatch(exact.status(), /Chargement du calendrier impossible/);
+  assert.equal(exact.responseMetrics[0].bytes, maxStoreBytes, 'an exact-cap store body is completely read');
+  assert.equal(exact.responseMetrics[0].jsonCalls, 0, 'the response is never consumed with response.json()');
+  assert.equal(exact.responseMetrics[0].textCalls, 0, 'the response is never consumed with response.text()');
+
+  for (const [label, headers] of [
+    ['without Content-Length', {}],
+    ['with an understated Content-Length', { 'Content-Length': '1' }],
+  ]) {
+    const body = calendarJSONAtByteLength(maxStoreBytes + 1);
+    const harness = calendarEditorHarness({ stateBody: body, stateHeaders: headers });
+    await harness.initialize();
+    assert.match(harness.status(), /Chargement du calendrier impossible/,
+      `${label}: actual streamed bytes enforce the store cap`);
+    assert.equal(harness.responseMetrics[0].jsonCalls, 0);
+    assert.equal(harness.responseMetrics[0].textCalls, 0);
+    assert.ok(harness.responseMetrics[0].cancelCalls >= 1, `${label}: an over-limit stream is canceled`);
+    assert.equal(calendarVisibleEvents(harness).length, 0, `${label}: the failed load does not partially publish events`);
+    assert.equal(harness.requests.filter((request) => request.method === 'PUT').length, 0, `${label}: a failed load is never saved`);
+  }
+
+  const overestimated = calendarEditorHarness({
+    stateBody: '{"events":[],"timezones":[]}',
+    stateHeaders: { 'Content-Length': String(maxStoreBytes + 1) },
+  });
+  await overestimated.initialize();
+  assert.match(overestimated.status(), /Chargement du calendrier impossible/,
+    'an oversized Content-Length is rejected as a precheck');
+  assert.equal(overestimated.responseMetrics[0].bytes, 0, 'the body is not read after an oversized Content-Length precheck');
+  assert.equal(overestimated.responseMetrics[0].jsonCalls, 0);
+  assert.equal(overestimated.requests.filter((request) => request.method === 'PUT').length, 0);
+});
+
+test('Agenda rejects invalid UTF-8, malformed or deeply nested JSON, absent streams, and chunk storms', async () => {
+  let deep = null;
+  for (let depth = 0; depth < 66; depth += 1) deep = { child: deep };
+  const cases = [
+    ['invalid UTF-8', { stateBody: Uint8Array.from([0x7b, 0x22, 0x78, 0x22, 0x3a, 0xff, 0x7d]) }],
+    ['invalid JSON', { stateBody: '{"events":[}' }],
+    ['JSON deeper than the bounded parser permits', {
+      stateBody: calendarJSONWithEvents([calendarStoredEvent('deep', { arbitrary: deep })]),
+    }],
+    ['missing response stream', { stateBody: '{"events":[],"timezones":[]}', stateMissingBody: true }],
+    ['excessive empty chunks', {
+      stateBody: '{"events":[],"timezones":[]}', stateEmptyChunksBeforeData: 8193,
+    }],
+  ];
+  for (const [label, options] of cases) {
+    const harness = calendarEditorHarness(options);
+    await harness.initialize();
+    assert.match(harness.status(), /Chargement du calendrier impossible/, `${label}: the store is rejected`);
+    assert.equal(calendarVisibleEvents(harness).length, 0, `${label}: no partial events are published`);
+    assert.equal(harness.requests.filter((request) => request.method === 'PUT').length, 0, `${label}: no save is attempted`);
+    if (label === 'invalid UTF-8' || label === 'JSON deeper than the bounded parser permits' || label === 'invalid JSON') {
+      assert.equal(harness.responseMetrics[0].jsonCalls, 0, `${label}: response.json() is not used`);
+      assert.equal(harness.responseMetrics[0].textCalls, 0, `${label}: response.text() is not used`);
+    }
+    if (label === 'excessive empty chunks') assert.ok(harness.responseMetrics[0].cancelCalls >= 1, 'chunk storm is canceled');
+  }
+
+  const invalidLoad = calendarEditorHarness({ stateBody: '{"events":[}' });
+  await invalidLoad.initialize();
+  invalidLoad.elements.get('new-event').dispatch('click');
+  invalidLoad.elements.get('event-title').value = 'Ne pas enregistrer';
+  invalidLoad.elements.get('event-start').value = '2026-03-10T10:00';
+  invalidLoad.elements.get('event-end').value = '2026-03-10T11:00';
+  invalidLoad.elements.get('event-form').dispatch('submit');
+  await invalidLoad.settleWrites();
+  assert.equal(invalidLoad.requests.filter((request) => request.method === 'PUT').length, 0,
+    'user actions after a failed state load cannot issue a write');
+  assert.match(invalidLoad.status(), /n’a pas été chargé|Chargement du calendrier impossible/);
+});
+
+test('Agenda accepts 10,000 stored events and rejects 10,001 without publishing a prefix', async () => {
+  const events = (count) => Array.from({ length: count }, (_, index) => ({
+    id: `event-${index}`,
+    start: '2026-03-10T10:00:00.000Z',
+    end: '2026-03-10T11:00:00.000Z',
+  }));
+  const accepted = calendarEditorHarness({ stateBody: calendarJSONWithEvents(events(10000)) });
+  await accepted.initialize();
+  await accepted.waitForCalendarEvents(10000);
+  assert.equal(calendarVisibleEvents(accepted).length, 10000, 'the documented event count boundary is inclusive');
+  assert.equal(accepted.requests.filter((request) => request.method === 'PUT').length, 0);
+
+  const rejected = calendarEditorHarness({ stateBody: calendarJSONWithEvents(events(10001)) });
+  await rejected.initialize();
+  assert.match(rejected.status(), /Chargement du calendrier impossible/);
+  assert.equal(calendarVisibleEvents(rejected).length, 0, 'event 10,001 does not leave a partially loaded calendar');
+  assert.equal(rejected.requests.filter((request) => request.method === 'PUT').length, 0);
+});
+
+test('Agenda import over the total event cap is atomic and keeps previously loaded events', async () => {
+  const harness = calendarEditorHarness({ stored: { events: [calendarStoredEvent('existing')], timezones: [] } });
+  await harness.initialize();
+  const before = calendarVisibleEvents(harness).map(({ id }) => id);
+  const file = calendarFile(calendarICSWithEvents(10001));
+  await harness.elements.get('import-file').dispatch('change', { target: { files: [file] } });
+  await harness.settleWrites();
+  assert.deepEqual(harness.data().events.map(({ id }) => id), ['existing']);
+  assert.deepEqual(calendarVisibleEvents(harness).map(({ id }) => id), before);
+  assert.equal(harness.requests.filter((request) => request.method === 'PUT' && request.url.endsWith('/data/calendar.json')).length, 0);
+  assert.match(harness.status(), /limite|événement|évènement|volumine|dépasse/i);
+});
+
+test('Agenda keeps loaded and visible events unchanged when a bounded import PUT fails', async () => {
+  const harness = calendarEditorHarness({
+    stored: { events: [calendarStoredEvent('existing')], timezones: [] },
+    dataPutStatus: 503,
+  });
+  await harness.initialize();
+  const storedBefore = harness.data().events.map(({ id }) => id);
+  const visibleBefore = calendarVisibleEvents(harness).map(({ id }) => id);
+  const file = calendarFile(calendarFixture({
+    uid: 'not-committed', start: '20260310T120000Z', end: '20260310T130000Z',
+  }));
+  await harness.elements.get('import-file').dispatch('change', { target: { files: [file] } });
+  await harness.settleWrites();
+  assert.equal(harness.requests.filter((request) => request.method === 'PUT' && request.url.endsWith('/data/calendar.json')).length, 1,
+    'the valid-size candidate reaches the storage endpoint');
+  assert.deepEqual(harness.data().events.map(({ id }) => id), storedBefore, 'a failed PUT leaves the stored document untouched');
+  assert.deepEqual(calendarVisibleEvents(harness).map(({ id }) => id), visibleBefore, 'a failed PUT does not publish an in-memory prefix');
+  assert.match(harness.status(), /Enregistrement impossible|HTTP 503/i);
+});
+
+test('Agenda rejects an oversized private store write before PUT and preserves the visible calendar', async () => {
+  const description = 'd'.repeat(16 * 1024);
+  const file = calendarFile(calendarICSWithEvents(64, description));
+  const harness = calendarEditorHarness();
+  await harness.initialize();
+  await harness.elements.get('import-file').dispatch('change', { target: { files: [file] } });
+  await harness.settleWrites();
+  assert.equal(harness.data().events.length, 0, 'the stored document is unchanged');
+  assert.equal(calendarVisibleEvents(harness).length, 0, 'the visible calendar does not receive a partial import');
+  assert.equal(harness.requests.filter((request) => request.method === 'PUT' && request.url.endsWith('/data/calendar.json')).length, 0,
+    'serialized state over the one-MiB store limit is rejected before fetch');
+  assert.match(harness.status(), /limite|taille|volumine|dépasse/i);
+  assert.equal(file.metrics.textCalls, 0);
+});
+
+test('Agenda rejects oversized ICS export before calling the Peergos save endpoint', async () => {
+  const events = Array.from({ length: 42 }, (_, index) => calendarStoredEvent(`export-${index}`, {
+    title: ','.repeat(4096),
+    location: ','.repeat(4096),
+    description: ','.repeat(16 * 1024),
+  }));
+  const json = calendarJSONWithEvents(events);
+  assert.ok(Buffer.byteLength(json) < 1024 * 1024, 'loaded JSON fixture remains below its one-MiB input cap');
+  const harness = calendarEditorHarness({ stateBody: json, deviceMemory: 2 });
+  await harness.initialize();
+  assert.equal(calendarVisibleEvents(harness).length, 42, 'bounded input state is loaded before export');
+  await harness.elements.get('export-ics').dispatch('click');
+  await harness.settleWrites();
+  assert.equal(harness.requests.filter((request) => request.url.endsWith('/save/calendar.ics') && request.method === 'PUT').length, 0,
+    'an expanded ICS body above the output cap is rejected before network I/O');
+  assert.equal(harness.exportedICS(), '', 'no truncated or oversized body reaches the save handler');
+  assert.match(harness.status(), /limite|taille|volumine|dépasse/i);
+});
+
+test('Agenda bounds the Peergos picker response and uses streamed ICS bytes despite Content-Length errors', async () => {
+  const pickerBody = JSON.stringify([`/${'a'.repeat(64 * 1024)}.ics`]);
+  assert.ok(Buffer.byteLength(pickerBody) > 64 * 1024);
+  const oversizedPicker = calendarEditorHarness({ pickerBody, pickerHeaders: { 'Content-Length': String(Buffer.byteLength(pickerBody)) } });
+  await oversizedPicker.initialize();
+  await oversizedPicker.elements.get('import-drive').dispatch('click');
+  assert.match(oversizedPicker.status(), /limite|taille|volumine|dépasse/i);
+  assert.equal(oversizedPicker.responseMetrics[1].jsonCalls, 0, 'picker JSON is read only through its bounded stream');
+  assert.equal(oversizedPicker.responseMetrics[1].textCalls, 0);
+  assert.equal(oversizedPicker.requests.filter((request) => request.url !== '/peergos-api/v0/data/calendar.json').length, 1,
+    'an oversized picker reply does not trigger a file fetch');
+
+  const maxImportBytes = 10 * 1024 * 1024;
+  const underreportedBody = calendarICSWithPadding(maxImportBytes + 1);
+  const underreported = calendarEditorHarness({
+    pickerBody: '["/calendar.ics"]',
+    fileBody: underreportedBody,
+    fileHeaders: { 'Content-Length': '1' },
+    fileChunkSize: 64 * 1024,
+  });
+  await underreported.initialize();
+  await underreported.elements.get('import-drive').dispatch('click');
+  assert.equal(underreported.requests.filter((request) => request.method === 'PUT').length, 0,
+    'an understated Content-Length cannot bypass the actual byte counter');
+  assert.ok(underreported.responseMetrics.at(-1).cancelCalls >= 1, 'over-limit streamed Peergos file is canceled');
+  assert.equal(underreported.responseMetrics.at(-1).textCalls, 0);
+
+  const overestimated = calendarEditorHarness({
+    pickerBody: '["/calendar.ics"]',
+    fileBody: calendarFixture({ uid: 'short-file', start: '20260310T100000Z', end: '20260310T110000Z' }),
+    fileHeaders: { 'Content-Length': String(maxImportBytes + 1) },
+  });
+  await overestimated.initialize();
+  await overestimated.elements.get('import-drive').dispatch('click');
+  assert.equal(overestimated.requests.filter((request) => request.method === 'PUT').length, 0,
+    'an oversized declared length is rejected before parsing or persistence');
+  assert.equal(overestimated.responseMetrics.at(-1).bytes, 0, 'declared size is checked before consuming file bytes');
 });
 
 test('Calendar serializes all-day events as date-only and timed events as UTC iCalendar values', () => {
