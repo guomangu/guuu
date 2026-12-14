@@ -14,6 +14,7 @@
   });
   const MAX_PRIVATE_JSON_DEPTH = 64;
   const MAX_PRIVATE_STREAM_CHUNKS = 8192;
+  const MAX_PRIVATE_JSON_NODES = 500000;
   const API_JSON_HARD_CAPS = Object.freeze({ grants: 1 * MIB, listing: 16 * MIB });
   const API_JSON_CAPS = Object.freeze({
     grants: Object.freeze({ unknown: 256 * 1024, low: 256 * 1024, moderate: 512 * 1024, high: 768 * 1024, veryHigh: 1 * MIB }),
@@ -417,6 +418,168 @@
     return bytes;
   }
 
+  function privateJsonUnsupported() {
+    const error = new TypeError("Private app data contains a value not supported by bounded JSON serialization");
+    error.code = "PRIVATE_DATA_UNSUPPORTED_VALUE";
+    return error;
+  }
+
+  function addPrivateJsonBytes(state, amount) {
+    if (amount > state.limit - state.bytes) {
+      throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+    }
+    state.bytes += amount;
+  }
+
+  function addPrivateJsonNode(state) {
+    state.nodes += 1;
+    if (state.nodes > MAX_PRIVATE_JSON_NODES) throw privateJsonUnsupported();
+  }
+
+  function countJsonStringBytes(value, state) {
+    addPrivateJsonBytes(state, 1); // opening quote
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index);
+      if (code === 0x22 || code === 0x5c) addPrivateJsonBytes(state, 2);
+      else if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) addPrivateJsonBytes(state, 2);
+      else if (code < 0x20) addPrivateJsonBytes(state, 6);
+      else if (code >= 0xd800 && code <= 0xdbff) {
+        const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          addPrivateJsonBytes(state, 4);
+          index += 1;
+        } else addPrivateJsonBytes(state, 6); // JSON.stringify escapes lone surrogates.
+      } else if (code >= 0xdc00 && code <= 0xdfff) addPrivateJsonBytes(state, 6);
+      else if (code <= 0x7f) addPrivateJsonBytes(state, 1);
+      else if (code <= 0x7ff) addPrivateJsonBytes(state, 2);
+      else addPrivateJsonBytes(state, 3);
+    }
+    addPrivateJsonBytes(state, 1); // closing quote
+  }
+
+  function hasNativeConstructor(prototype, name) {
+    if (!prototype) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, "constructor");
+    const constructor = descriptor && descriptor.value;
+    if (typeof constructor !== "function" || constructor.name !== name) return false;
+    return /\[native code\]/.test(Function.prototype.toString.call(constructor));
+  }
+
+  function isPlainObjectPrototype(prototype) {
+    return prototype === null
+      || (Object.getPrototypeOf(prototype) === null && hasNativeConstructor(prototype, "Object"));
+  }
+
+  function isPlainArrayPrototype(prototype) {
+    if (!prototype || !hasNativeConstructor(prototype, "Array")) return false;
+    return isPlainObjectPrototype(Object.getPrototypeOf(prototype));
+  }
+
+  function assertNoPrivateToJson(value, prototype) {
+    if (Object.getOwnPropertyDescriptor(value, "toJSON")) throw privateJsonUnsupported();
+    if (prototype && Object.getOwnPropertyDescriptor(prototype, "toJSON")) throw privateJsonUnsupported();
+    const basePrototype = prototype && Object.getPrototypeOf(prototype);
+    if (basePrototype && Object.getOwnPropertyDescriptor(basePrototype, "toJSON")) throw privateJsonUnsupported();
+  }
+
+  function countPrivateJsonValue(value, inArray, depth, state) {
+    addPrivateJsonNode(state);
+    if (value === null) {
+      addPrivateJsonBytes(state, 4);
+      return true;
+    }
+    if (typeof value === "string") {
+      countJsonStringBytes(value, state);
+      return true;
+    }
+    if (typeof value === "boolean") {
+      addPrivateJsonBytes(state, value ? 4 : 5);
+      return true;
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) addPrivateJsonBytes(state, 4); // null
+      else addPrivateJsonBytes(state, Object.is(value, -0) ? 1 : Number.prototype.toString.call(value).length);
+      return true;
+    }
+    if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+      if (inArray) addPrivateJsonBytes(state, 4); // null
+      return inArray;
+    }
+    if (typeof value === "bigint" || typeof value !== "object") throw privateJsonUnsupported();
+    if (depth + 1 > state.maxDepth || state.ancestors.has(value)) throw privateJsonUnsupported();
+
+    const prototype = Object.getPrototypeOf(value);
+    const isArray = Array.isArray(value);
+    if (isArray ? !isPlainArrayPrototype(prototype) : !isPlainObjectPrototype(prototype)) {
+      throw privateJsonUnsupported();
+    }
+    assertNoPrivateToJson(value, prototype);
+    state.ancestors.add(value);
+    try {
+      if (isArray) {
+        const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+        if (!lengthDescriptor || !Object.prototype.hasOwnProperty.call(lengthDescriptor, "value")
+          || !Number.isSafeInteger(lengthDescriptor.value) || lengthDescriptor.value < 0) {
+          throw privateJsonUnsupported();
+        }
+        const length = lengthDescriptor.value;
+        // Every array element needs at least one byte, plus commas and brackets.
+        if (length > Math.floor((state.limit - state.bytes - 2) / 2)) {
+          throw privateDataTooLarge(state.name, state.limit, 0, state.endpoint);
+        }
+        addPrivateJsonBytes(state, 1); // [
+        for (let index = 0; index < length; index += 1) {
+          if (index > 0) addPrivateJsonBytes(state, 1); // comma
+          const key = String(index);
+          const descriptor = Object.getOwnPropertyDescriptor(value, key);
+          if (descriptor) {
+            if (!Object.prototype.hasOwnProperty.call(descriptor, "value")) throw privateJsonUnsupported();
+            countPrivateJsonValue(descriptor.value, true, depth + 1, state);
+          } else {
+            if (key in value) throw privateJsonUnsupported(); // inherited array entries would be observable to JSON.stringify.
+            countPrivateJsonValue(undefined, true, depth + 1, state);
+          }
+        }
+        addPrivateJsonBytes(state, 1); // ]
+        return true;
+      }
+
+      addPrivateJsonBytes(state, 1); // {
+      let written = 0;
+      for (const key in value) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor || !descriptor.enumerable) continue;
+        if (!Object.prototype.hasOwnProperty.call(descriptor, "value")) throw privateJsonUnsupported();
+        const child = descriptor.value;
+        if (child === undefined || typeof child === "function" || typeof child === "symbol") continue;
+        if (written > 0) addPrivateJsonBytes(state, 1); // comma
+        countJsonStringBytes(key, state);
+        addPrivateJsonBytes(state, 1); // colon
+        countPrivateJsonValue(child, false, depth + 1, state);
+        written += 1;
+      }
+      addPrivateJsonBytes(state, 1); // }
+      return true;
+    } finally {
+      state.ancestors.delete(value);
+    }
+  }
+
+  function measurePrivateJsonWithinBudget(value, name, limit, endpoint) {
+    const state = {
+      name,
+      endpoint,
+      limit,
+      maxDepth: MAX_PRIVATE_JSON_DEPTH,
+      bytes: 0,
+      nodes: 0,
+      ancestors: new WeakSet(),
+    };
+    if (!countPrivateJsonValue(value, false, 0, state)) throw privateJsonUnsupported();
+    return state.bytes;
+  }
+
   function grantUrl(grantId, relativePath) {
     if (typeof grantId !== "string" || !grantId.trim() || grantId === "." || grantId === ".." || /[\\/\u0000-\u001f\u007f]/.test(grantId)) {
       throw new TypeError("Invalid Peergos grant id");
@@ -586,32 +749,40 @@
   async function writeData(name, value) {
     const endpoint = dataUrl(name);
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("Private app data must be an object");
-    if (name === "catalog.json" && !Array.isArray(value.items)) throw new TypeError("Catalogue data must contain an items array");
-    if (name === "watch-progress.json" && (!value.items || typeof value.items !== "object" || Array.isArray(value.items))) {
+    const itemsDescriptor = Object.getOwnPropertyDescriptor(value, "items");
+    if (!itemsDescriptor || !itemsDescriptor.enumerable || !Object.prototype.hasOwnProperty.call(itemsDescriptor, "value")) {
+      throw privateJsonUnsupported();
+    }
+    const items = itemsDescriptor.value;
+    if (name === "catalog.json" && !Array.isArray(items)) throw new TypeError("Catalogue data must contain an items array");
+    if (name === "watch-progress.json" && (!items || typeof items !== "object" || Array.isArray(items))) {
       throw new TypeError("Playback progress must contain an items object");
     }
-    if (name === "catalog.json" && value.items.length > 10000) {
+    if (name === "catalog.json" && items.length > 10000) {
       throw new PeergosApiError("The saved media catalogue contains more entries than the scanner supports.", 0, endpoint, "INVALID_PRIVATE_DATA");
     }
     if (name === "watch-progress.json") {
       let progressCount = 0;
-      for (const key in value.items) {
-        if (Object.prototype.hasOwnProperty.call(value.items, key)) progressCount += 1;
+      for (const key in items) {
+        if (Object.prototype.hasOwnProperty.call(items, key)) progressCount += 1;
         if (progressCount > 10000) {
           throw new PeergosApiError("The saved playback history contains more entries than the Media Center supports.", 0, endpoint, "INVALID_PRIVATE_DATA");
         }
       }
     }
+    const limit = getDataBudget(name);
+    measurePrivateJsonWithinBudget(value, name, limit, endpoint);
     let serialized;
     try {
-      // JSON.stringify may allocate the serialized string before the byte check;
-      // the check avoids a second full-size UTF-8 buffer and prevents any PUT over budget.
-      serialized = JSON.stringify(value);
+      // The bounded preflight counted the exact UTF-8 representation without creating the JSON string.
+      // Only a payload already known to fit is now materialized, preserving the existing wire format.
+      serialized = (root.JSON || JSON).stringify(value);
     } catch (error) {
       throw new TypeError("Private app data could not be serialized as JSON");
     }
     if (typeof serialized !== "string") throw new TypeError("Private app data could not be serialized as JSON");
-    const limit = getDataBudget(name);
+    // Keep a final exact check for unexpected engine/proxy behavior; ordinary payloads have already
+    // passed the bounded preflight, so this path never allocates a large rejected JSON string.
     if (utf8ByteLength(serialized, limit) > limit) {
       throw privateDataTooLarge(name, limit, 0, endpoint);
     }
