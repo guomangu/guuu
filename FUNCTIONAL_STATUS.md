@@ -18,6 +18,21 @@ Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
 
+- **Cycle 96 — Agenda, imports et store privés bornés :** import local et fichier
+  choisi dans Peergos lus par flux UTF‑8 strict; profils ICS de 2/4/8/10 Mio
+  selon le hint `deviceMemory`, hard cap 10 Mio, précontrôle Content-Length,
+  compteur réel et annulation, 8 192 chunks au plus. Réponses du picker limitées
+  à 64 Kio; store privé limité à 1 Mio, profondeur JSON 64, 200 000 tokens,
+  10 000 événements, 64 Kio par événement et 100 fuseaux/1 Mio cumulés. PUT,
+  import et suppression préparent un candidat puis ne publient l’état visible
+  qu’après succès; un chargement invalide bloque les écritures. Export ICS est
+  plafonné au profil, sans troncature. Phase4 ciblée **106/106**; catalogue
+  Agenda **23/23**; `tools/run_validation.py` **6/6 suites PASS**; node-check et
+  `git diff --check` PASS. Audit Preview/DB sans changement serveur ou schéma;
+  Preview borne le JSON à 1 Mio, sans garantir le store Peergos réel. BrowserOS
+  **BLOQUÉE/NON EXÉCUTÉE** après HTTP 521 antérieur, aucune navigation. Aucun
+  service, runtime, grant réel, S3, secret ou média touché. Voir
+  [`QA_CYCLE96.md`](QA_CYCLE96.md).
 - **Cycle 95 — Kanban, lecture et sauvegarde de tableaux bornées :** fichiers
   `.kanban` et `boards.json` sont lus via flux UTF‑8 strict, plafonds
   `deviceMemory` advisory de 4/4/8/12/16 Mio (hard cap 16 Mio), compte réel,

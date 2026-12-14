@@ -2421,3 +2421,32 @@ empêche toute requête réseau au-delà du budget. Les erreurs de chargement
 gardent la sauvegarde bloquée plutôt que d’écraser la source avec un tableau
 vide. Les chaînes de parsing et le graphe `JSON.parse()` restent hors de toute
 garantie de mémoire disponible. Voir [`QA_CYCLE95.md`](QA_CYCLE95.md).
+
+## Cycle 96 — importations ICS et store privé de l’Agenda
+
+L’import Peergos utilisait `Response.text()` avant de vérifier le plafond de
+10 Mio; le store `calendar.json` utilisait `Response.json()` sans borne. Les
+fichiers locaux passaient également par `File.text()`. La validation du nombre
+d’événements arrivait après la lecture intégrale, et l’import ajoutait les
+événements à l’état avant de connaître le résultat du PUT.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [Documentation Peergos — Custom Apps](https://book.peergos.org/features/apps.html) | Le store privé est exposé par GET/PUT, mais le contrat documenté ne promet ni taille maximale ni streaming. | Le client borne ses propres transferts et ne suppose pas de cap/runtime serveur. |
+| [MDN — `Response.body`](https://developer.mozilla.org/en-US/docs/Web/API/Response/body), [`ReadableStreamDefaultReader.cancel()`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStreamDefaultReader/cancel) | Fetch expose les corps lisibles en flux; le reader peut être annulé. | Compter les octets reçus et interrompre au dépassement; Content-Length reste un précontrôle. |
+| [MDN — `Navigator.deviceMemory`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory) | Valeur totale approximative et limitée en prise en charge; elle ne mesure pas la mémoire disponible. | Choisir un budget advisory avec profil inconnu prudent; hard cap de 10 Mio et aucune garantie de RAM libre. |
+
+Priorité retenue **I=9, A=10, E=4, S=22,5**. Les réponses et fichiers ICS
+sont lus en UTF‑8 strict, avec profils de 2/4/8/10 Mio et hard cap 10 Mio;
+chaque réponse compte les octets réellement lus, accepte au plus 8 192 chunks
+et est annulée au dépassement. Le picker JSON est limité à 64 Kio. Le store privé
+est plafonné à 1 Mio, profondeur 64, 200 000 tokens structurels, 10 000
+événements et 64 Kio par record. Les fuseaux sont limités à 100 et 1 Mio au
+total. Les écritures préflightent chaque événement puis vérifient la taille
+exacte; aucun PUT/export n’est émis si le budget est dépassé. Les événements et
+fuseaux candidats ne remplacent l’état visible qu’après un PUT réussi; les
+erreurs de chargement bloquent toute sauvegarde. Aucun code externe n’est repris.
+Le simulateur Preview impose 1 Mio et des écritures atomiques, mais ce plafond
+ne démontre pas la limite du store Peergos réel. Le décodage, le parsing ICS et
+le graphe construit par `JSON.parse()` consomment toujours de la mémoire au-delà
+des octets en transit. Voir [`QA_CYCLE96.md`](QA_CYCLE96.md).
