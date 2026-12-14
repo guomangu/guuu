@@ -7,7 +7,8 @@
   const state = {
     grants: [], files: [], current: null, dirty: false, directFolder: null, filePage: 1, scanBusy: false,
     openRequestId: 0, pendingOpenId: 0, openController: null,
-    documentVersion: 0, editVersion: 0, saveCurrentBusy: false, saveCurrentDocumentVersion: null, saveAsBusy: false,
+    documentVersion: 0, editVersion: 0, saveCurrentBusy: false, saveCurrentDocumentVersion: null,
+    saveCurrentPending: null, saveAsBusy: false, saveAsPending: null, backgroundSaveHistory: [],
   };
   const SCAN_CONTROL_SELECTORS = Object.freeze(['#choose-folder', '#write-folder', '#refresh']);
   let scanControlDisabledStates = [];
@@ -95,6 +96,54 @@
 
   function setStatus(message, kind = 'info') {
     const node = $('#status'); node.textContent = message; node.dataset.kind = kind;
+  }
+
+  function renderBackgroundSaveFeedback() {
+    const node = $('#background-save-feedback');
+    if (!node) return;
+    node.textContent = state.backgroundSaveHistory.map((item) => item.message).join(' ');
+    const latest = state.backgroundSaveHistory[state.backgroundSaveHistory.length - 1];
+    if (latest) node.dataset.kind = latest.kind;
+  }
+
+  function rememberBackgroundWrite(record) {
+    if (!record.background) {
+      record.background = true;
+      record.kind = 'info';
+      record.message = `La sauvegarde de « ${record.label} » continue en arrière-plan.`;
+      state.backgroundSaveHistory.push(record);
+    }
+    const completed = state.backgroundSaveHistory.filter((item) => item.state !== 'pending');
+    while (completed.length > 3) {
+      const oldest = completed.shift();
+      state.backgroundSaveHistory.splice(state.backgroundSaveHistory.indexOf(oldest), 1);
+    }
+    renderBackgroundSaveFeedback();
+  }
+
+  function announcePendingBackgroundWrites() {
+    [state.saveCurrentPending, state.saveAsPending].forEach((record) => {
+      if (record && state.documentVersion !== record.documentVersion) rememberBackgroundWrite(record);
+    });
+  }
+
+  function finishBackgroundWrite(record, error = null) {
+    if (!record || state.documentVersion === record.documentVersion) return false;
+    rememberBackgroundWrite(record);
+    const failed = error !== null && error !== undefined;
+    record.state = failed ? 'error' : 'success';
+    record.kind = failed ? 'error' : 'success';
+    record.message = failed
+      ? `La sauvegarde en arrière-plan de « ${record.label} » a échoué. ${error.message || 'Erreur inconnue.'}`
+      : `La sauvegarde en arrière-plan de « ${record.label} » a réussi.`;
+    renderBackgroundSaveFeedback();
+    return true;
+  }
+
+  function captureDocumentLabel(file = state.current) {
+    return file && typeof file.title === 'string' && file.title.trim()
+      ? file.title.trim().replace(/\s+/g, ' ')
+      : 'Brouillon sans titre';
   }
 
   function beginWikiScan() {
@@ -757,9 +806,6 @@
           ? 'Enregistrement en cours; les modifications plus récentes restent à enregistrer.'
           : 'Enregistrement…';
       }
-      return state.dirty
-        ? 'Une sauvegarde précédente est en cours; les modifications de cette note restent à enregistrer.'
-        : 'Une sauvegarde précédente est en cours; vous pourrez enregistrer cette note ensuite.';
     }
     if (!state.current) return 'Brouillon local';
     if (state.dirty) return canSave(state.current) ? 'Modifications non enregistrées' : 'Brouillon local';
@@ -782,6 +828,17 @@
       saveButton.removeAttribute('aria-busy');
     }
     saveMode.textContent = currentSaveMode();
+  }
+
+  function syncSaveCurrentButtonState() {
+    const saveButton = $('#save-note');
+    if (!saveButton) return;
+    saveButton.disabled = saveButtonShouldBeDisabled();
+    if (state.saveCurrentBusy && state.saveCurrentDocumentVersion === state.documentVersion) {
+      saveButton.setAttribute('aria-busy', 'true');
+    } else {
+      saveButton.removeAttribute('aria-busy');
+    }
   }
 
   function updateDirty() {
@@ -819,6 +876,7 @@
       state.current = { ...file };
       state.documentVersion += 1;
       state.editVersion += 1;
+      announcePendingBackgroundWrites();
       state.dirty = false;
       $('#doc-title').textContent = file.title;
       $('#markdown').disabled = false;
@@ -846,16 +904,28 @@
       assertNoteWithinBudget(body);
     } catch (error) { setStatus(error.message || 'La note dépasse la limite de taille.', 'error'); return; }
     const snapshot = captureEditorSnapshot(body);
+    const pendingWrite = {
+      documentVersion: snapshot.documentVersion,
+      label: captureDocumentLabel(file),
+      state: 'pending',
+      background: false,
+      message: '',
+      kind: 'info',
+    };
     const url = file.mode === 'grant' ? grantUrl(file.grantId, file.relativePath) : directUrl(file.directPath);
     const saveButton = $('#save-note');
     let savedSnapshot = false;
     state.saveCurrentBusy = true;
     state.saveCurrentDocumentVersion = snapshot.documentVersion;
+    state.saveCurrentPending = pendingWrite;
     syncSaveCurrentControl();
     setStatus('Enregistrement de la note en cours.');
     try {
       await response(url, { method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body });
-      if (state.documentVersion !== snapshot.documentVersion) return;
+      if (state.documentVersion !== snapshot.documentVersion) {
+        finishBackgroundWrite(pendingWrite);
+        return;
+      }
       if (snapshotMatchesEditor(snapshot)) {
         state.dirty = false;
         savedSnapshot = true;
@@ -871,11 +941,16 @@
       if (state.documentVersion === snapshot.documentVersion) {
         setStatus(error.message || 'L’enregistrement a échoué.', 'error');
         $('#save-mode').textContent = currentSaveModeAfterCurrentWrite();
+      } else {
+        finishBackgroundWrite(pendingWrite, error);
       }
     } finally {
       state.saveCurrentBusy = false;
       state.saveCurrentDocumentVersion = null;
-      if (state.documentVersion === snapshot.documentVersion && savedSnapshot) {
+      state.saveCurrentPending = null;
+      if (state.documentVersion !== snapshot.documentVersion) {
+        syncSaveCurrentButtonState();
+      } else if (savedSnapshot) {
         saveButton.removeAttribute('aria-busy');
         saveButton.disabled = true;
       } else {
@@ -896,6 +971,7 @@
     try { assertNoteWithinBudget(body); }
     catch (error) { setStatus(error.message || 'La note dépasse la limite de taille.', 'error'); return; }
     const snapshot = captureEditorSnapshot(body);
+    const sourceLabel = captureDocumentLabel();
     const saveAsButton = $('#save-as');
     state.saveAsBusy = true;
     saveAsButton.disabled = true;
@@ -904,8 +980,20 @@
       const name = cleanFileName(window.prompt('Nom du fichier Markdown à enregistrer :', state.current ? state.current.title : 'note.md') || '');
       if (!name) return;
       const filename = /\.(?:md|markdown)$/i.test(name) ? name : `${name}.md`;
+      const pendingWrite = {
+        documentVersion: snapshot.documentVersion,
+        label: `${sourceLabel} — ${filename}`,
+        state: 'pending',
+        background: false,
+        message: '',
+        kind: 'info',
+      };
+      state.saveAsPending = pendingWrite;
       await response(`${API}/save/${encodeURIComponent(filename)}`, { method: 'POST', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body });
-      if (state.documentVersion !== snapshot.documentVersion) return;
+      if (state.documentVersion !== snapshot.documentVersion) {
+        finishBackgroundWrite(pendingWrite);
+        return;
+      }
       if (snapshotMatchesEditor(snapshot)) {
         state.dirty = false;
         $('#save-note').disabled = true;
@@ -920,7 +1008,9 @@
       }
     } catch (error) {
       if (state.documentVersion === snapshot.documentVersion) setStatus(error.message || 'La sauvegarde Peergos a échoué.', 'error');
+      else finishBackgroundWrite(state.saveAsPending, error);
     } finally {
+      state.saveAsPending = null;
       state.saveAsBusy = false;
       saveAsButton.removeAttribute('aria-busy');
       saveAsButton.disabled = false;
@@ -932,6 +1022,7 @@
     invalidatePendingOpen();
     state.documentVersion += 1;
     state.editVersion += 1;
+    announcePendingBackgroundWrites();
     state.current = null; state.dirty = true;
     $('#doc-title').textContent = 'Nouvelle note'; $('#markdown').disabled = false; $('#markdown').value = '# Nouvelle note\n\n';
     $('#save-note').disabled = true; $('#save-mode').textContent = 'Brouillon'; renderPreview($('#markdown').value); renderFileList();
