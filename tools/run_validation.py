@@ -92,6 +92,10 @@ def build_suites(
             "Peergos Custom Apps installation bundle",
             (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_peergos_app_bundle"),
         ),
+        Suite(
+            "Unified Peergos Custom App suite bundle and preview",
+            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_peergos_suite"),
+        ),
     ]
 
     if include_ingestion:
