@@ -2379,6 +2379,7 @@ test('Resume row updates on Home return but stays untouched during hidden player
 
   harness.hooks.openPlayer(itemA);
   assert.equal(harness.hooks.state.activeView, 'player');
+  player.onplay();
   assert.equal(harness.intervalCallbacks.length, 1, 'player starts one periodic checkpoint timer');
   assert.equal(harness.intervalCallbacks[0].delay, 15000);
   player.currentTime = 30;
@@ -2390,7 +2391,8 @@ test('Resume row updates on Home return but stays untouched during hidden player
   assert.equal(continueRenders(), 0, 'progress persistence does not render a hidden Resume row');
 
   player.currentTime = 45;
-  await harness.intervalCallbacks[0].callback();
+  harness.intervalCallbacks[0].callback();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(writes.length, 2, 'the periodic checkpoint sends one progress PUT and no extra render-triggered PUT');
   assert.equal(writes[1].name, 'watch-progress.json');
   assert.equal(writes[1].snapshot.items[keyA].positionSeconds, 45);
@@ -2407,11 +2409,13 @@ test('Resume row updates on Home return but stays untouched during hidden player
   assert.equal(writes.length, 2, 'rendering the Resume row does not send an extra progress PUT');
 
   harness.hooks.openPlayer(itemA);
+  player.onplay();
   player.currentTime = player.duration;
   player.ended = true;
   await player.onended();
-  assert.equal(writes.length, 3, 'completion sends one progress PUT');
-  assert.equal(writes[2].snapshot.items[keyA].completed, true);
+  for (let turn = 0; turn < 10 && writes.length < 4; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(writes.length, 4, 'reopening a started item captures its prior checkpoint, then completion sends one more PUT');
+  assert.equal(writes[3].snapshot.items[keyA].completed, true);
   assert.deepEqual(rowTitles(), ['Film A', 'Film B'], 'the hidden row remains unchanged until Home is shown');
   assert.equal(continueRenders(), 1);
 
@@ -2421,7 +2425,7 @@ test('Resume row updates on Home return but stays untouched during hidden player
   assert.equal(recentRenders(), 0);
   assert.equal(seriesRenders(), 0);
   assert.equal(musicRenders(), 0);
-  assert.equal(writes.length, 3, 'the targeted completion refresh sends no extra PUT');
+  assert.equal(writes.length, 4, 'the targeted completion refresh sends no extra PUT');
 });
 
 test('Player Back restores the view that launched playback instead of a stale selected item', async (t) => {
@@ -3876,28 +3880,51 @@ test('player errors stop progress polling without overwriting the saved position
   assert.ok(handler, 'player error handler must be present');
 
   const savedProgress = { items: { 'preview-readonly/Film.mkv': { positionSeconds: 73, durationSeconds: 120, completed: false } } };
-  const state = { progress: savedProgress, progressTimer: 41 };
+  const state = { progress: savedProgress, progressTimer: 41, activeView: 'player' };
   const player = { error: { code: 4 }, currentTime: 0 };
   const clearedTimers = [];
   let persistCalls = 0;
+  const playerMessages = [];
+  let fallbackCalls = 0;
+  let hideFallbackCalls = 0;
+  let currentSession = true;
   const context = {
     state,
     player,
+    isCurrentPlayerSession() { return currentSession; },
     window: {
       clearInterval(timer) { clearedTimers.push(timer); },
       MediaCenterPlayback: { errorDetails: () => ({ message: 'Codec non pris en charge.', showFallback: true }) },
     },
-    showPlayerMessage() {},
-    showCodecFallback() {},
-    hideCodecFallback() {},
+    showPlayerMessage(message) { playerMessages.push(message); },
+    showCodecFallback() { fallbackCalls += 1; },
+    hideCodecFallback() { hideFallbackCalls += 1; },
     persistProgress() { persistCalls += 1; state.progress = { items: {} }; },
   };
 
-  vm.runInNewContext(`(() => {${handler[1]}})()`, context);
+  const runHandler = () => vm.runInNewContext(`(() => {${handler[1]}})()`, context);
+  runHandler();
   assert.deepEqual(clearedTimers, [41], 'the periodic persistence interval must stop on playback error');
   assert.equal(state.progressTimer, null, 'the stopped interval handle must be cleared');
   assert.equal(state.progress.items['preview-readonly/Film.mkv'].positionSeconds, 73, 'an error at time zero must preserve the previous saved position');
   assert.equal(persistCalls, 0, 'the error handler must not persist a reset position');
+
+  state.progressTimer = 52;
+  currentSession = false;
+  runHandler();
+  assert.deepEqual(clearedTimers, [41], 'an old item error cannot clear the current player timer');
+  assert.equal(state.progressTimer, 52);
+  assert.equal(playerMessages.length, 1, 'a stale error cannot replace the current player notice');
+  assert.equal(fallbackCalls, 1, 'a stale error cannot open the codec fallback');
+  assert.equal(hideFallbackCalls, 0);
+
+  currentSession = true;
+  state.activeView = 'home';
+  runHandler();
+  assert.deepEqual(clearedTimers, [41], 'an off-screen player error cannot clear polling state');
+  assert.equal(state.progressTimer, 52);
+  assert.equal(playerMessages.length, 1, 'an off-screen player error is ignored');
+  assert.equal(fallbackCalls, 1);
 });
 
 test('fallback controls are named, announced, manually copyable, and keep native HTML5 playback', () => {
@@ -4246,6 +4273,7 @@ test('Media Center loadedmetadata and delayed reconciliation use the selected gr
   assert.equal(typeof video.onloadedmetadata, 'function');
   video.onloadedmetadata();
   assert.equal(video.currentTime, 66, 'loadedmetadata restores the same grant-scoped checkpoint');
+  video.onplay();
 
   video.currentTime = 41;
   hooks.state.activeMedia = itemA;
@@ -4425,6 +4453,7 @@ test('Media Center retry treats replayed active playback as incomplete after an 
   let reads = 0;
   const puts = [];
   hooks.state.client = {
+    fileUrl(grantId, path) { return `/peergos-api/v0/folder/${grantId}/${path}`; },
     async readData() {
       reads += 1;
       if (reads === 1) throw new Error('temporary outage');
@@ -4432,6 +4461,11 @@ test('Media Center retry treats replayed active playback as incomplete after an 
     },
     async writeData(name, value) { puts.push({ name, value: progressSnapshot(value) }); },
   };
+
+  hooks.openPlayer(currentItem);
+  player.onplay();
+  player.currentTime = 120;
+  player.ended = true;
 
   assert.equal(await hooks.loadProgress(), false);
   hooks.state.activeMedia = currentItem;
@@ -4843,6 +4877,7 @@ function pageElementAttribute(openingTag, name) {
 function loadCatalogSaveHarness(options = {}) {
   const elements = new Map();
   const documentListeners = new Map();
+  const windowListeners = new Map();
   const focusState = { activeElement: null };
   const getElement = (selector) => {
     if (!elements.has(selector)) {
@@ -4941,7 +4976,11 @@ function loadCatalogSaveHarness(options = {}) {
     PEERGOS_API_BASE: '/peergos-api/v0',
     crypto: webcrypto,
     location: { href: 'https://guuu.test/', search: '' },
-    addEventListener() {},
+    addEventListener(type, callback) {
+      const callbacks = windowListeners.get(type) || [];
+      callbacks.push(callback);
+      windowListeners.set(type, callbacks);
+    },
     clearInterval() {},
     clearTimeout() {},
     setInterval(callback, delay) {
@@ -5052,6 +5091,10 @@ function loadCatalogSaveHarness(options = {}) {
       for (const callback of documentListeners.get(type) || []) callback(dispatched);
       return dispatched;
     },
+    async dispatchWindowEvent(type, event = {}) {
+      const dispatched = { ...event, type, target: window };
+      return Promise.all((windowListeners.get(type) || []).map((callback) => callback(dispatched)));
+    },
     sortButtons,
     homeNavButton,
     intervalCallbacks,
@@ -5064,6 +5107,221 @@ function loadCatalogSaveHarness(options = {}) {
     scannedItems,
   };
 }
+
+async function createPlaybackStartHarness({ type = 'movie', savedPositionSeconds = 42 } = {}) {
+  const mediaPath = type === 'music' ? 'Music/synthetic-track.m4a' : 'Films/synthetic-film.mp4';
+  const item = {
+    id: `autoplay-${type}`,
+    type,
+    title: `Synthetic ${type}`,
+    grantId: 'synthetic-grant',
+    relativePath: mediaPath,
+    mediaPath,
+  };
+  const harness = loadCatalogSaveHarness({ playerControls: true, captureIntervals: true });
+  const { hooks } = harness;
+  hooks.state.items = [item];
+  hooks.state.grants = [{ grantId: item.grantId, stale: false }];
+  hooks.state.catalogCoversActiveGrants = true;
+  await hooks.prepareProgressKeys([item]);
+  const key = hooks.getProgressStorageKey(item);
+  hooks.state.progressReady = true;
+  hooks.state.progress = {
+    items: savedPositionSeconds === null ? {} : {
+      [key]: { positionSeconds: savedPositionSeconds, durationSeconds: 120, updatedAt: 123, completed: false },
+    },
+  };
+  const writes = [];
+  hooks.state.client = {
+    fileUrl(grantId, path) { return `/peergos-api/v0/folder/${grantId}/${path}`; },
+    async writeData(name, snapshot) {
+      writes.push({ name, snapshot: catalogSnapshot(snapshot) });
+      return 200;
+    },
+  };
+  hooks.bindEvents();
+  hooks.openPlayer(item);
+  const player = harness.getElement(type === 'music' ? '#audio-player' : '#video-player');
+  return { harness, item, key, player, writes, message: harness.getElement('#player-message') };
+}
+
+function deferredPlaybackResult() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function playbackError(name, message = name) {
+  return Object.assign(new Error(message), { name });
+}
+
+function settlePlaybackPromise() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+test('Media Center explains a blocked automatic start for video and audio without zero checkpoints', async (t) => {
+  for (const type of ['movie', 'music']) {
+    await t.test(type, async () => {
+      const { harness, item, key, player, writes, message } = await createPlaybackStartHarness({ type });
+      const attempt = deferredPlaybackResult();
+      player.play = () => attempt.promise;
+      player.onloadedmetadata();
+      attempt.reject(playbackError('NotAllowedError'));
+      await settlePlaybackPromise();
+
+      assert.equal(message.hidden, false, 'the visible player status asks the user to start playback');
+      assert.match(message.textContent, /Appuyez sur Lecture dans le lecteur/i);
+      assert.equal(harness.hooks.state.playerPlaybackStarted, false, 'a rejected play promise is not treated as playback');
+      assert.equal(harness.intervalCallbacks.length, 0, 'progress polling is not scheduled before a real play event');
+
+      player.currentTime = 24;
+      await player.onpause();
+      player.ontimeupdate();
+      await harness.dispatchWindowEvent('pagehide');
+      await settlePlaybackPromise();
+
+      assert.equal(writes.length, 0, 'pause, timeupdate and pagehide at a finite playback position before onplay do not issue a progress PUT');
+      assert.equal(harness.hooks.state.progress.items[key].positionSeconds, 42, 'the prior bookmark is preserved instead of replaced by zero');
+      assert.equal(harness.hooks.state.progress.items[key].completed, false);
+      assert.equal(harness.hooks.state.activeMedia, item);
+      player.currentTime = 0;
+      await player.onpause();
+      await harness.dispatchWindowEvent('pagehide');
+      assert.equal(writes.length, 0, 'a zero-position event also cannot write a checkpoint before real playback');
+      assert.equal(harness.hooks.state.progress.items[key].positionSeconds, 42);
+    });
+  }
+});
+
+test('Media Center ignores AbortError and stale play rejections after a media change or navigation', async (t) => {
+  await t.test('AbortError after a pre-play pause changes no status or checkpoint', async () => {
+    const { harness, key, player, writes, message } = await createPlaybackStartHarness();
+    const attempt = deferredPlaybackResult();
+    player.play = () => attempt.promise;
+    player.onloadedmetadata();
+    const messageBeforeAbort = { text: message.textContent, hidden: message.hidden };
+    player.currentTime = 24;
+    await player.onpause();
+    attempt.reject(playbackError('AbortError'));
+    await settlePlaybackPromise();
+
+    assert.deepEqual({ text: message.textContent, hidden: message.hidden }, messageBeforeAbort, 'AbortError is not reported as an autoplay failure');
+    assert.equal(writes.length, 0, 'a pause before the real play event is not persisted');
+    assert.equal(harness.hooks.state.progress.items[key].positionSeconds, 42);
+  });
+
+  await t.test('late NotAllowedError after switching to another item is ignored', async () => {
+    const { harness, player, writes, message } = await createPlaybackStartHarness();
+    const oldAttempt = deferredPlaybackResult();
+    player.play = () => oldAttempt.promise;
+    player.onloadedmetadata();
+
+    const nextItem = {
+      id: 'autoplay-next', type: 'movie', title: 'Second video', grantId: 'synthetic-grant',
+      relativePath: 'Films/second.mp4', mediaPath: 'Films/second.mp4',
+    };
+    harness.hooks.openPlayer(nextItem);
+    const currentMessage = { text: message.textContent, hidden: message.hidden };
+    oldAttempt.reject(playbackError('NotAllowedError'));
+    await settlePlaybackPromise();
+
+    assert.equal(harness.hooks.state.activeMedia, nextItem);
+    assert.deepEqual({ text: message.textContent, hidden: message.hidden }, currentMessage, 'an old rejection cannot replace the next item’s status');
+    assert.doesNotMatch(message.textContent, /Appuyez sur Lecture/i);
+    assert.equal(writes.length, 0, 'switching away from an unstarted item does not save its zero position');
+  });
+
+  await t.test('late NotAllowedError after leaving Player is ignored', async () => {
+    const { harness, player, writes, message } = await createPlaybackStartHarness();
+    const attempt = deferredPlaybackResult();
+    player.play = () => attempt.promise;
+    player.onloadedmetadata();
+    harness.hooks.setView('home');
+    const currentMessage = { text: message.textContent, hidden: message.hidden };
+    attempt.reject(playbackError('NotAllowedError'));
+    await settlePlaybackPromise();
+
+    assert.equal(harness.hooks.state.activeView, 'home');
+    assert.deepEqual({ text: message.textContent, hidden: message.hidden }, currentMessage, 'an off-screen player rejection does not announce a stale prompt');
+    assert.equal(writes.length, 0);
+  });
+});
+
+test('Media Center only starts progress persistence on the real play event and supports play() without a Promise', async (t) => {
+  await t.test('real onplay clears the refusal message and enables normal pause saves', async () => {
+    const { harness, key, player, writes, message } = await createPlaybackStartHarness();
+    let playCalls = 0;
+    player.play = () => {
+      playCalls += 1;
+      return Promise.reject(playbackError('NotAllowedError'));
+    };
+    player.onloadedmetadata();
+    await settlePlaybackPromise();
+    assert.match(message.textContent, /Appuyez sur Lecture dans le lecteur/i);
+    assert.equal(playCalls, 1, 'the application does not retry play() automatically');
+    assert.equal(writes.length, 0);
+
+    player.onplay();
+    assert.equal(message.hidden, true, 'the real play event clears the refusal notice');
+    assert.equal(harness.hooks.state.playerPlaybackStarted, true);
+    assert.equal(harness.intervalCallbacks.length, 1, 'progress polling begins only after onplay');
+    player.currentTime = 58;
+    await player.onpause();
+    assert.equal(writes.length, 1, 'normal progress is saved after real playback starts');
+    assert.equal(writes[0].name, 'watch-progress.json');
+    assert.equal(writes[0].snapshot.items[key].positionSeconds, 58);
+  });
+
+  await t.test('legacy play() returning undefined does not throw or show a false refusal', async () => {
+    const { harness, player, writes, message } = await createPlaybackStartHarness({ savedPositionSeconds: null });
+    let playCalls = 0;
+    player.play = () => { playCalls += 1; return undefined; };
+    assert.doesNotThrow(() => player.onloadedmetadata());
+    await settlePlaybackPromise();
+    assert.equal(playCalls, 1);
+    assert.doesNotMatch(message.textContent, /Appuyez sur Lecture/i);
+    assert.equal(harness.hooks.state.playerPlaybackStarted, false, 'undefined play() is not itself proof of playback');
+    assert.equal(harness.intervalCallbacks.length, 0);
+    assert.equal(writes.length, 0);
+    player.onplay();
+    assert.equal(message.hidden, true, 'the native play event still activates the older-browser path');
+  });
+});
+
+test('Media Center keeps codec fallback handling and ignores an old item error', async () => {
+  const { harness, player, message, writes } = await createPlaybackStartHarness();
+  const oldOnError = player.onerror;
+
+  const nextItem = {
+    id: 'codec-next', type: 'movie', title: 'Current video', grantId: 'synthetic-grant',
+    relativePath: 'Films/current.mp4', mediaPath: 'Films/current.mp4',
+  };
+  harness.hooks.openPlayer(nextItem);
+  const currentPlayer = harness.getElement('#video-player');
+  currentPlayer.play = () => Promise.resolve();
+  currentPlayer.onloadedmetadata();
+  currentPlayer.onplay();
+  const currentTimer = harness.hooks.state.progressTimer;
+
+  currentPlayer.play = () => Promise.reject(playbackError('NotAllowedError'));
+  currentPlayer.onloadedmetadata();
+  await settlePlaybackPromise();
+  assert.match(message.textContent, /Appuyez sur Lecture dans le lecteur/i);
+  const writeCountBeforeStaleError = writes.length;
+  currentPlayer.error = { code: 4 };
+  oldOnError();
+  assert.match(message.textContent, /Appuyez sur Lecture dans le lecteur/i, 'a stale codec error cannot replace the current refusal notice');
+  assert.equal(harness.hooks.state.progressTimer, currentTimer, 'a stale onerror cannot clear the current player timer');
+  assert.equal(writes.length, writeCountBeforeStaleError, 'a stale codec error cannot write progress');
+
+  currentPlayer.onerror();
+  assert.equal(message.textContent, harness.window.MediaCenterPlayback.errorDetails(4).message, 'a current codec error keeps the existing browser-specific message');
+  assert.equal(harness.getElement('#codec-fallback').hidden, false, 'a current codec error still opens the existing fallback');
+});
 
 function catalogSnapshot(value) {
   return JSON.parse(JSON.stringify(value));
