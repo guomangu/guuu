@@ -105,3 +105,4 @@
 .preview pre code { display: block; width: max-content; min-width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; white-space: pre; }
 .preview .preview-truncated { border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; color: var(--muted); font-size: .82rem; }
 .file-pagination{display:flex;align-items:center;justify-content:space-between;gap:6px;border-top:1px solid var(--line);padding:6px 0;font-size:.72rem;color:var(--muted)}.file-pagination[hidden]{display:none}.file-pagination button{padding:6px 4px;white-space:nowrap}.file-pagination button:disabled{opacity:.45;cursor:not-allowed}.file-pagination button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.file-pagination [role=status]{min-width:0;text-align:center}
+.background-save-feedback:empty{margin:0;padding:0;border:0;font-size:0;line-height:0}
