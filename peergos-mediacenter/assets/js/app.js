@@ -39,6 +39,8 @@
     selected: null,
     seasonBySeries: new Map(),
     activeMedia: null,
+    playerSessionId: 0,
+    playerPlaybackStarted: false,
     fuseMountRoot: '',
     fuseStorageNotice: '',
     sort: 'recent',
@@ -1182,7 +1184,7 @@
   }
 
   function captureActiveProgress() {
-    if (!state.activeMedia) return;
+    if (!state.activeMedia || !state.playerPlaybackStarted) return;
     const player = $('#video-player').hidden ? $('#audio-player') : $('#video-player');
     const key = getProgressStorageKey(state.activeMedia);
     const pending = key && state.progressPendingLocal.get(key);
@@ -1236,6 +1238,14 @@
     const path = mediaPath(item);
     const url = safeFileUrl(item, path);
     if (!url) { showStatus('Ce média ne dispose pas d’une URL de lecture dans le dossier accordé.', 'error'); return; }
+    if (state.activeMedia && state.playerPlaybackStarted) captureActiveProgress();
+    if (state.progressTimer !== null) {
+      window.clearInterval(state.progressTimer);
+      state.progressTimer = null;
+    }
+    const playerSessionId = ++state.playerSessionId;
+    state.playerPlaybackStarted = false;
+    let playbackStarted = false;
     state.playerReturnView = state.activeView === 'player' ? state.playerReturnView : state.activeView;
     state.activeMedia = item;
     $('#player-title').textContent = mediaTitle(item);
@@ -1270,16 +1280,31 @@
       });
     }
     showPlayerMessage('Chargement du média…');
+    const isCurrentPlayerSession = () => (
+      state.playerSessionId === playerSessionId
+      && state.activeMedia === item
+      && player === (video.hidden ? audio : video)
+    );
+    const showPlayRejection = (error) => {
+      if (
+        !error
+        || error.name !== 'NotAllowedError'
+        || !isCurrentPlayerSession()
+        || state.activeView !== 'player'
+      ) return;
+      showPlayerMessage('Appuyez sur Lecture dans le lecteur pour démarrer la lecture.');
+    };
     player.onloadedmetadata = () => {
+      if (!isCurrentPlayerSession()) return;
       const saved = progressData(item);
       if (state.progressReady && saved && saved.positionSeconds > 0 && saved.durationSeconds && saved.positionSeconds < saved.durationSeconds - 5) player.currentTime = saved.positionSeconds;
       $('#player-message').hidden = true;
       hideCodecFallback();
       try {
         const playResult = player.play();
-        if (playResult && typeof playResult.catch === 'function') playResult.catch(() => {});
+        if (playResult && typeof playResult.catch === 'function') playResult.catch(showPlayRejection);
       } catch (error) {
-        console.info('Le navigateur attend une action de lecture explicite.', error);
+        showPlayRejection(error);
       }
     };
     player.onerror = () => {
@@ -1293,17 +1318,30 @@
       if (details.showFallback) showCodecFallback();
       else hideCodecFallback();
     };
-    player.onplay = () => { $('#player-message').hidden = true; hideCodecFallback(); };
-    player.onpause = () => persistProgress(item, player);
-    player.onended = () => persistProgress(item, player, true);
+    player.onplay = () => {
+      if (!isCurrentPlayerSession()) return;
+      playbackStarted = true;
+      state.playerPlaybackStarted = true;
+      $('#player-message').hidden = true;
+      hideCodecFallback();
+      if (state.progressTimer === null) {
+        state.progressTimer = window.setInterval(() => {
+          if (isCurrentPlayerSession() && playbackStarted) persistProgress(item, player);
+        }, 15000);
+      }
+    };
+    player.onpause = () => {
+      if (isCurrentPlayerSession() && playbackStarted) persistProgress(item, player);
+    };
+    player.onended = () => {
+      if (isCurrentPlayerSession() && playbackStarted) persistProgress(item, player, true);
+    };
     player.ontimeupdate = () => {
-      if (player.currentTime > 0 && (!state.lastSavedAt || Date.now() - state.lastSavedAt >= 15000)) {
+      if (isCurrentPlayerSession() && playbackStarted && player.currentTime > 0 && (!state.lastSavedAt || Date.now() - state.lastSavedAt >= 15000)) {
         state.lastSavedAt = Date.now();
         persistProgress(item, player);
       }
     };
-    clearInterval(state.progressTimer);
-    state.progressTimer = window.setInterval(() => persistProgress(item, player), 15000);
     setView('player');
     focusViewStart('player');
     player.src = url;
@@ -2276,7 +2314,9 @@
       if (event.key === 'Escape' && state.activeView === 'details') returnFromDetails();
     });
     window.addEventListener('pagehide', () => {
-      if (state.activeMedia) persistProgress(state.activeMedia, $('#video-player').hidden ? $('#audio-player') : $('#video-player'));
+      if (state.activeMedia && state.playerPlaybackStarted) {
+        persistProgress(state.activeMedia, $('#video-player').hidden ? $('#audio-player') : $('#video-player'));
+      }
     });
   }
 
