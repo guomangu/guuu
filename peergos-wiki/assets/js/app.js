@@ -4,7 +4,8 @@
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const $ = (selector) => document.querySelector(selector);
-  const state = { grants: [], files: [], current: null, dirty: false, directFolder: null };
+  const state = { grants: [], files: [], current: null, dirty: false, directFolder: null, filePage: 1 };
+  const FILES_PER_PAGE = 50;
   const MAX_PREVIEW_CHARACTERS = 100000;
   const MAX_PREVIEW_LINES = 2000;
   const MAX_PREVIEW_NODES = 1200;
@@ -123,13 +124,44 @@
     const filter = $('#search').value.trim().toLocaleLowerCase();
     const visible = state.files.filter((file) => file.title.toLocaleLowerCase().includes(filter));
     $('#file-count').textContent = `${state.files.length} note${state.files.length === 1 ? '' : 's'}`;
-    if (!visible.length) { const empty = document.createElement('li'); empty.className = 'empty'; empty.textContent = state.files.length ? 'Aucun résultat.' : 'Aucune note Markdown trouvée.'; list.append(empty); return; }
-    visible.forEach((file) => {
+    const pagination = $('#file-pagination');
+    const pageCount = Math.ceil(visible.length / FILES_PER_PAGE);
+    state.filePage = Math.max(1, Math.min(state.filePage, pageCount || 1));
+    const previous = $('#previous-page');
+    const next = $('#next-page');
+    const pageIndicator = $('#page-indicator');
+    if (!visible.length) {
+      const empty = document.createElement('li'); empty.className = 'empty';
+      empty.textContent = state.files.length ? 'Aucun résultat.' : 'Aucune note Markdown trouvée.';
+      list.append(empty);
+      pagination.hidden = true;
+      pageIndicator.textContent = state.files.length ? 'Aucun résultat pour ce filtre.' : 'Aucune page de notes.';
+      previous.disabled = true; next.disabled = true;
+      return;
+    }
+    const start = (state.filePage - 1) * FILES_PER_PAGE;
+    const end = Math.min(start + FILES_PER_PAGE, visible.length);
+    visible.slice(start, end).forEach((file) => {
       const row = document.createElement('li'); row.className = 'file-entry';
       const button = document.createElement('button'); button.type = 'button'; button.textContent = file.title; button.title = file.title;
-      if (state.current && state.current.title === file.title && state.current.grantId === file.grantId && state.current.directPath === file.directPath) button.classList.add('active');
+      const isCurrent = state.current && state.current.mode === file.mode && state.current.title === file.title
+        && state.current.grantId === file.grantId
+        && (file.mode === 'grant' ? state.current.relativePath === file.relativePath : state.current.directPath === file.directPath);
+      if (isCurrent) { button.classList.add('active'); button.setAttribute('aria-current', 'true'); }
       button.addEventListener('click', () => openFile(file)); row.append(button); list.append(row);
     });
+    pagination.hidden = pageCount <= 1;
+    previous.disabled = state.filePage <= 1;
+    next.disabled = state.filePage >= pageCount;
+    pageIndicator.textContent = `Page ${state.filePage} sur ${pageCount} · notes ${start + 1} à ${end} sur ${visible.length}`;
+  }
+
+  function moveFilePage(delta) {
+    const filter = $('#search').value.trim().toLocaleLowerCase();
+    const matchingCount = state.files.filter((file) => file.title.toLocaleLowerCase().includes(filter)).length;
+    const pageCount = Math.ceil(matchingCount / FILES_PER_PAGE);
+    state.filePage = Math.max(1, Math.min(state.filePage + delta, pageCount || 1));
+    renderFileList();
   }
 
   function safeLinkUrl(value) {
@@ -390,7 +422,7 @@
     if (state.dirty && !window.confirm('Les modifications non enregistrées seront perdues. Continuer ?')) return;
     state.current = null; state.dirty = true;
     $('#doc-title').textContent = 'Nouvelle note'; $('#markdown').disabled = false; $('#markdown').value = '# Nouvelle note\n\n';
-    $('#save-note').disabled = true; $('#save-mode').textContent = 'Brouillon'; renderPreview($('#markdown').value);
+    $('#save-note').disabled = true; $('#save-mode').textContent = 'Brouillon'; renderPreview($('#markdown').value); renderFileList();
     setStatus('Brouillon local. Utilisez « Enregistrer sous… » ou accordez un dossier en écriture.');
   }
 
@@ -402,7 +434,7 @@
       state.grants = [...state.grants.filter((entry) => entry.grantId !== grant.grantId), grant];
       if (write && grant.write !== true) { setStatus('Le grant est en lecture seule. Le consentement d’écriture n’a pas été accordé.', 'error'); }
       const files = await scanGrant(grant);
-      state.files = files; renderFileList();
+      state.files = files; state.filePage = 1; renderFileList();
       setStatus(`${files.length} note(s) Markdown trouvée(s). ${grant.write === true ? 'Écriture autorisée par le grant.' : 'Lecture seule.'}`);
     } catch (error) { setStatus(error.message || 'Le sélecteur Peergos a échoué.', 'error'); }
   }
@@ -411,7 +443,7 @@
     try {
       state.grants = (await grants()).filter((grant) => grant.stale !== true);
       const results = await Promise.all(state.grants.map((grant) => scanGrant(grant).catch((error) => { console.warn('Grant ignoré', error); return []; })));
-      state.files = results.flat(); renderFileList();
+      state.files = results.flat(); state.filePage = 1; renderFileList();
       setStatus(`${state.files.length} note(s) indexée(s) dans les grants actifs.`);
     } catch (error) { setStatus(error.message || 'Impossible de charger les grants.', 'error'); }
   }
@@ -420,7 +452,7 @@
     absoluteSegments(path);
     if (markdownPath(path)) { await openFile({ mode: 'direct-file', directPath: path, title: path.split('/').pop() }); return; }
     state.directFolder = path;
-    state.files = await scanDirectFolder(path); renderFileList();
+    state.files = await scanDirectFolder(path); state.filePage = 1; renderFileList();
     setStatus('Dossier ouvert en lecture. Pour modifier un fichier, ouvrez-le depuis Peergos ou autorisez un grant d’écriture.');
   }
 
@@ -431,7 +463,9 @@
     $('#new-note').addEventListener('click', newNote);
     $('#save-note').addEventListener('click', saveCurrent);
     $('#save-as').addEventListener('click', saveAs);
-    $('#search').addEventListener('input', renderFileList);
+    $('#previous-page').addEventListener('click', () => moveFilePage(-1));
+    $('#next-page').addEventListener('click', () => moveFilePage(1));
+    $('#search').addEventListener('input', () => { state.filePage = 1; renderFileList(); });
     $('#markdown').addEventListener('input', () => { updateDirty(); renderPreview($('#markdown').value); });
     window.addEventListener('beforeunload', (event) => { if (state.dirty) { event.preventDefault(); event.returnValue = ''; } });
   }
