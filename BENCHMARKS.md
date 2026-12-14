@@ -2295,3 +2295,37 @@ BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** : aucun nouvel accès à `guuu.fr` apr
 HTTP 521 antérieur. Les tests réseau sont synthétiques; aucune session
 Peergos ni conséquence d’annulation dans son Service Worker réel n’a été
 vérifiée. Voir [`QA_CYCLE87.md`](QA_CYCLE87.md).
+
+## Cycle 88 — attente d’une sauvegarde Wiki précédente
+
+Le Cycle 87 sérialise les PUT sur une page pour éviter les écritures
+concurrentes. Quand l’enregistrement de la note A est encore en cours et que
+l’utilisateur ouvre B, le bouton d’enregistrement de B reste temporairement
+désactivé. L’interface indiquait auparavant « Écriture autorisée » et pouvait
+laisser `aria-busy` sur le bouton de B, sans expliquer ce délai.
+
+| Source primaire | Constat utilisé | Décision et limite |
+|---|---|---|
+| [W3C WAI-ARIA 1.2 — `status`](https://www.w3.org/TR/wai-aria-1.2/) | `status` est une région live pour un message d’information; elle annonce poliment sans déplacer le focus. | Donner à l’état de sauvegarde un rôle `status` et un `aria-live="polite"`, afin d’expliquer l’attente et les modifications non enregistrées. |
+| [W3C WCAG Technique ARIA22 — `role=status`](https://www.w3.org/WAI/WCAG21/Techniques/aria/ARIA22) | Les mises à jour annoncées comme statut sont perceptibles avec les technologies d’assistance sans que l’utilisateur doive déplacer le focus. | Présenter séparément l’attente d’un PUT antérieur et l’état dirty de B; la technique d’implémentation ne prouve pas une compatibilité avec tous les lecteurs d’écran. |
+
+Priorité retenue **I=6, A=10, E=2, S=(I×A)/E=30**. Le single-flight des PUT
+reste global à la page. Si le PUT vise une autre version du document, le mode
+de sauvegarde de B annonce qu’une sauvegarde précédente est en cours; le
+bouton de B n’hérite pas de `aria-busy`. Les modifications apportées à B
+pendant l’attente restent signalées comme non enregistrées. À la réussite ou
+à l’échec du PUT de A, le contrôle et le mode de B reviennent à l’état réel
+propre ou dirty de B; le callback de A ne remplace ni son contenu ni le statut
+de la note courante. Aucun backend, schéma ou stockage n’est modifié.
+
+Tests Wiki **43/43**; Phase 4 **219/219 sur 12 fichiers**;
+`tools/run_validation.py` **6/6 suites PASS** (les régressions sont incluses
+dans Phase 4). `node --check` sur l’application et le test Wiki, et
+`git diff --check` PASS.
+
+BrowserOS MCP était prêt (25 outils), mais `tabs list` n’a trouvé aucune page
+du projet déjà ouverte. Aucune navigation ni rechargement n’a été tenté;
+la revue BrowserOS est **BLOQUÉE/NON EXÉCUTÉE** après l’HTTP 521 antérieur.
+Les onglets utilisateur sans rapport sont restés intacts. Aucun Peergos réel,
+service, grant, S3, secret ou média utilisateur n’a été touché. Voir
+[`QA_CYCLE88.md`](QA_CYCLE88.md).
