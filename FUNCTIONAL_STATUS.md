@@ -12,11 +12,25 @@ Cette matrice compare les huit apps du dépôt au cahier des charges, aux handle
 
 Le serveur de preview statique est distinct du runtime Peergos et utilise lui aussi le port 8888. `.env.example` et [`INFRASTRUCTURE.md`](INFRASTRUCTURE.md) documentent qu'il faut arrêter l'un avant de démarrer l'autre; aucun service n'a été arrêté ou remplacé pour cette vérification.
 
-### Dernières preuves automatisées intégrées
+### Dernières preuves et constats intégrés
 
 Les comptes ci-dessous proviennent de rapports et d’exécutions distincts. Les
 comptes de suites ciblées ne s’additionnent pas avec un rerun agrégé lorsqu’ils
 se recouvrent.
+
+- **Cycle 106 — évaluation Cast multiplateforme :** décision documentaire
+  **NO-GO** pour implémenter ou activer le cast. WebRTC DataChannel reste un
+  candidat à un spike synthétique, sans preuve de pairing, lecture Peergos
+  progressive, seek/codecs ou compatibilité sur chaque receiver. Google Cast
+  exige un receiver distinct et ses messages point-à-point sont bornés à
+  64 KiB; Cast Connect est un parcours receiver natif Android TV. La doc Apple
+  consultée porte sur le sender AirPlay et ne prouve pas un receiver tvOS
+  générique. Samsung documente WebRTC dans le cas cloud-gaming Game Mode sur
+  2022+/M85, sans conclusion sur les autres modes ni DataChannel générique.
+  Aucun code, backend, schéma ou UI n’a changé; aucun test code, runtime, TV,
+  grant, S3, secret ou média utilisateur n’a été utilisé. Audits et critères de
+  reprise : [`QA_CYCLE106.md`](QA_CYCLE106.md) et
+  [`CAST_ARCHITECTURE_DECISION.md`](CAST_ARCHITECTURE_DECISION.md).
 
 - **Cycle 105 — audit du coût CPU du préflight JSON borné :** NO-GO pour
   retirer/affaiblir la validation avant sérialisation : un stringify avant le

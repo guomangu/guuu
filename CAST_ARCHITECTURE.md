@@ -8,6 +8,20 @@ E2EE par plateforme est la cible proposée, mais son implémentation est
 approuvé et de validation transport/plateformes. Les garde-fous ci-dessous
 restent en vigueur jusqu’à la levée de ces blocages.
 
+Le Cycle 106 confirme un **NO-GO pour l’implémentation actuelle**. WebRTC
+DataChannel reste un candidat de prototype, pas une architecture qualifiée :
+la négociation DTLS ne remplace pas l’approbation du receiver, la contre-
+pression ne plafonne pas seule tous les buffers et le support est encore
+inconnu pour chaque player visé. Les conclusions plateforme sont strictes :
+Google Cast utilise un receiver distinct et ses messages point-à-point sont
+limités à 64 KiB; Cast Connect nécessite une app native Android TV; la
+documentation AirPlay consultée décrit le sender, sans prouver un receiver
+tvOS générique; Samsung documente WebRTC dans les conditions Game Mode cloud
+gaming 2022+/M85, sans que cela prouve un receiver média DataChannel générique.
+Les détails, sources et critères de reprise figurent dans
+[`CAST_ARCHITECTURE_DECISION.md`](CAST_ARCHITECTURE_DECISION.md), et les audits
+indépendants dans les rapports Cycle 106.
+
 ## Décision
 
 Le cast complet vers Google Cast, Apple TV/AirPlay et Samsung TV est **bloqué** par la frontière d’accès de la Custom App Peergos.

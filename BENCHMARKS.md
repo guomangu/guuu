@@ -2690,3 +2690,30 @@ Phase 3 **235/235**, `tools/run_validation.py` **6/6 suites PASS**, node-check
 et diff-check PASS. Audits Preview/backend/DB : plafond Preview 1 Mio et
 écriture atomique, sans plafond équivalent prouvé pour Peergos runtime; aucun
 changement backend ou DB requis. Voir [`QA_CYCLE105.md`](QA_CYCLE105.md).
+
+## Cycle 106 — Évaluation documentaire du transport Cast
+
+Cycle d’architecture seulement; aucun débit, CPU, mémoire ou appareil n’a été
+mesuré. La documentation Google distingue le Web Receiver hébergé du Cast
+Connect natif Android TV; la page officielle [Media messages](https://developers.google.com/cast/docs/media/messages) confirme le plafond point-à-point de 64 KBytes, qui ne constitue pas un transport média. RFC 8831 définit les Data Channels
+SCTP/DTLS/ICE comme candidat de transport pair à pair; RFC 8827 laisse
+l’authentification de l’identité attendue à l’application/appairage. Le W3C
+`bufferedAmount` peut guider une contre-pression, mais ne mesure pas les buffers
+OS/réseau/matériel. Samsung documente WebRTC pour le seul cas des apps cloud
+gaming Game Mode (2022+/M85 et contraintes associées); ceci ne qualifie pas un
+receiver Tizen générique. La documentation Apple consultée couvre le sender
+AirPlay, pas un receiver tvOS générique. Aucune disponibilité n’est déclarée
+impossible lorsque les sources ne la tranchent pas : ces cas restent à
+vérifier par plateforme.
+
+Décision : **NO-GO pour tout code Cast ou changement backend/DB** jusqu’à
+réussite d’un prototype local synthétique mesurant les files/ressources,
+vérifiant l’identité, les rejeux, l’expiration, la lecture progressive,
+Range/seek et les codecs. Les deux appareils de référence ne sont pas utilisés.
+Le plan proposé et ses seuils initiaux sont dans
+[`AUDIT_CYCLE106_TESTS.md`](AUDIT_CYCLE106_TESTS.md); les références et la
+décision consolidée sont dans
+[`CAST_ARCHITECTURE_DECISION.md`](CAST_ARCHITECTURE_DECISION.md) et
+[`QA_CYCLE106.md`](QA_CYCLE106.md).
+
+Sources primaires : [Google Cast Web Receiver](https://developers.google.com/cast/docs/web_receiver), [Google Cast media messages](https://developers.google.com/cast/docs/media/messages), [Google Android TV Receiver](https://developers.google.com/cast/docs/android_tv_receiver/), [W3C WebRTC](https://www.w3.org/TR/webrtc/), [RFC 8831](https://www.rfc-editor.org/rfc/rfc8831.html), [RFC 8827](https://www.rfc-editor.org/rfc/rfc8827.html), [Samsung WebRTC cloud gaming](https://developer.samsung.com/smarttv/develop/guides/cloud_gaming/cg_implement_webapp.html), [Apple AirPlay sender](https://developer.apple.com/documentation/avfoundation/supporting-airplay-in-your-app).

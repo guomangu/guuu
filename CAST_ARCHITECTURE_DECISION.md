@@ -207,3 +207,92 @@ plateforme. Un seul bouton web ne suffit pas à établir ce support.
 - [Samsung Smart View — Getting Started](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/getting-started.html)
 - [Samsung Smart View — Sender Apps](https://developer.samsung.com/smarttv/develop/extension-libraries/smart-view-sdk/sender-apps.html)
 - [W3C — Remote Playback API](https://www.w3.org/TR/remote-playback/)
+
+## Cycle 106 — Comparatif Cast multiplateforme (14 décembre 2026)
+
+### Décision
+
+**NO-GO pour livrer un transport Cast ou activer une interface de diffusion.**
+WebRTC DataChannel est un candidat raisonnable pour un prototype synthétique
+source→receiver, mais le dépôt n’a pas prouvé l’appairage/authentification du
+receiver, la lecture progressive de `Response.body` Peergos, le seek, les
+codecs ni le support du transport sur chaque plateforme visée. Aucun service
+de signalisation, table de sessions, stockage Cast ou changement au lecteur ne
+se justifie avant ces preuves. La progression durable reste à la charge de la
+source dans `watch-progress.json`; l’état de session proposé reste en mémoire.
+
+### Capacités démontrées par les documents officiels
+
+| Cible | Faits documentés | Ce que ces faits ne démontrent pas |
+|---|---|---|
+| **Google Cast — Web Receiver** | Un receiver Web est une app HTML/JavaScript distincte sur la cible. Le Default Media Receiver évite l’enregistrement d’une app, mais la lecture usuelle demande une URL média. Les Custom/Styled Receivers demandent un App ID; le device doit être enregistré pour les essais avant publication. Les messages point-à-point personnalisés sont limités à 64 KBytes selon la page officielle Media messages. | L’URL Peergos actuelle est une capacité privée liée au contexte Custom App; Cast ne lui accorde pas d’autorisation. Les messages Cast ne sont pas un transport bulk. La compatibilité d’un canal média E2EE séparé n’est pas établie. |
+| **Android TV — Cast Connect** | Cast Connect fait d’une app native Android TV un receiver Cast. Le guide requiert l’intégration receiver/lifecycle et une media session; package et appareil de développement sont associés/enregistrés dans la console Cast. | Cast Connect n’est pas le Default/Web Receiver et n’établit pas à lui seul un transport P2P E2EE, l’accès au flux Peergos ou la compatibilité des codecs. |
+| **Apple TV / AirPlay** | La documentation AVFoundation d’AirPlay décrit le comportement du côté sender et le choix d’une route via le picker; le guide WebKit existant décrit le besoin d’une source lisible par l’AirPlay receiver pour les cas documentés. tvOS peut être distribué/testé par les circuits Apple documentés, dont TestFlight. | Les pages sender consultées ne démontrent pas un receiver tvOS générique, ni la prise en charge d’un WebRTC DataChannel pour ce produit. Cette capacité reste **non vérifiée**, pas déclarée impossible. AirPlay natif n’accorde pas au receiver le grant Peergos. |
+| **Samsung Tizen** | Samsung documente WebRTC pour le cas particulier du cloud gaming en Game Mode sur modèles 2022+ (Web Engine M85+), avec métadonnées de mode jeu et contraintes déclarées de pistes/résolution. La publication d’app TV passe par Seller Office. | Ces pages ne prouvent ni le support DataChannel pour un receiver média générique, ni WebRTC hors des conditions Game Mode documentées, ni la compatibilité des modèles de référence. Ces points restent **non vérifiés**. |
+
+### Candidat de transport et limites
+
+RFC 8831 décrit les Data Channels comme SCTP sur DTLS au-dessus d’ICE; le
+transport apporte confidentialité, intégrité et authentification de la source
+entre ses endpoints. Cela n’identifie pas, à lui seul, le téléviseur attendu :
+la signalisation et l’appairage doivent lier le pair approuvé à l’empreinte
+DTLS, par une vérification indépendante (par exemple SAS/empreinte), comme
+l’explique RFC 8827. Un relais TURN pourrait relayer le transport chiffré sans
+terminer DTLS, mais ne cache pas toutes les métadonnées réseau et ne doit
+jamais recevoir l’URL, le grant, le cookie, la clé média ou les octets en
+clair.
+
+Le W3C expose `RTCDataChannel.bufferedAmount` et `bufferedamountlow`, utiles
+pour appliquer une contre-pression applicative. Ce nombre exclut l’overhead et
+les buffers de l’OS, de la carte réseau ou du matériel; il ne constitue donc
+pas un plafond mémoire total. RFC 8831 recommande des messages d’au plus 16 KiB
+quand l’interleaving SCTP n’est pas négocié. La taille réellement négociée et
+les limites de chaque receiver devront être bornées et mesurées. Aucun de ces
+standards ne prouve que le player de chaque TV peut consommer directement le
+flux, effectuer un seek/Range sans assemblage complet ou conserver les plafonds
+CPU/RAM du projet.
+
+### Conditions de reprise
+
+1. **Prototype de protocole isolé :** deux pairs synthétiques et un média
+   généré, appairage à usage unique, empreinte vérifiée, mauvais fingerprint,
+   rejeu, expiration et annulation. Aucun octet source ne doit être lu avant
+   consentement et authentification réussis.
+2. **Flux borné :** blocs applicatifs configurés et plafonnés, attente sur
+   contre-pression, annulation de la lecture source et mesure du heap/RSS réel.
+   Un test de 16/64/256 MiB doit conserver une mémoire proportionnelle au budget
+   de file plutôt qu’à la taille totale du média.
+3. **Contrat Peergos synthétique :** remplacer ensuite le `ReadableStream`
+   simulé par une réponse locale qui reproduit `Response.body`, puis prouver
+   lecture progressive, erreurs, Range/seek et absence de grant/URL/clé dans
+   les messages, logs et stockages. Pas de compte ou grant Peergos réel.
+4. **Qualification logicielle séparée par plateforme :** documenter pour
+   Android TV/Cast, tvOS et Tizen les API et versions réellement utilisées,
+   le player, les codecs, les limites et la méthode de distribution. Les faits
+   Samsung ci-dessus restent limités à Game Mode; le receiver tvOS doit être
+   validé avant de l’annoncer.
+5. **Seuils de sécurité et ressources :** aucune fuite d’identifiants/secret,
+   zéro lecture avant autorisation, aucune sauvegarde de progression par le
+   receiver, pas de croissance non bornée, pas de transcodage silencieux et
+   fermeture/effacement de l’état éphémère à la fin de session.
+6. La qualification sur appareil réel appartient à une tranche séparée et
+   requiert une autorisation distincte. Les deux téléviseurs de référence
+   restent exclus tant qu’aucun accord de test matériel n’est donné.
+
+### Sources Cycle 106
+
+- [Google Cast — Web Receiver Overview](https://developers.google.com/cast/docs/web_receiver)
+- [Google Cast — Registration](https://developers.google.com/cast/docs/registration)
+- [Google Cast — Media messages and message-size limit](https://developers.google.com/cast/docs/media/messages)
+- [Google Cast — Custom Web Receiver core features](https://developers.google.com/cast/docs/web_receiver/core_features)
+- [Google Cast — Android TV Receiver Overview](https://developers.google.com/cast/docs/android_tv_receiver/)
+- [Google Cast — Android TV Receiver core features](https://developers.google.com/cast/docs/android_tv_receiver/core_features)
+- [Apple — Supporting AirPlay in your app](https://developer.apple.com/documentation/avfoundation/supporting-airplay-in-your-app)
+- [Apple — App Store Connect workflow and TestFlight](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-workflow/)
+- [Samsung — WebRTC cloud gaming on Tizen](https://developer.samsung.com/smarttv/develop/guides/cloud_gaming/cg_implement_webapp.html)
+- [Samsung — TV application publication](https://developer.samsung.com/tv-seller-office/application-publication-process.html)
+- [W3C — WebRTC Recommendation](https://www.w3.org/TR/webrtc/)
+- [IETF — RFC 8831, WebRTC Data Channels](https://www.rfc-editor.org/rfc/rfc8831.html)
+- [IETF — RFC 8827, WebRTC Security Architecture](https://www.rfc-editor.org/rfc/rfc8827.html)
+
+Les audits détaillés sont conservés dans [`AUDIT_CYCLE106_FRONTEND.md`](AUDIT_CYCLE106_FRONTEND.md), [`AUDIT_CYCLE106_BACKEND.md`](AUDIT_CYCLE106_BACKEND.md), [`AUDIT_CYCLE106_DB.md`](AUDIT_CYCLE106_DB.md) et [`AUDIT_CYCLE106_TESTS.md`](AUDIT_CYCLE106_TESTS.md). Aucun test produit, test runtime ou parcours BrowserOS n’a été exécuté dans ce cycle documentaire.
