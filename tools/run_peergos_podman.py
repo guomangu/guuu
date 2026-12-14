@@ -1012,15 +1012,46 @@ def _stop_safely(
     container_id: str,
 ) -> None:
     if not CONTAINER_ID_RE.fullmatch(container_id):
+        raise RunnerError("Refusing to stop Peergos without a valid immutable container ID.")
+    try:
+        command_runner(
+            ["podman", "stop", "--time", "10", container_id],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+            env=_safe_process_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        # A failed stop command is not evidence that the container remains
+        # running, so inspect its immutable ID below before deciding whether
+        # startup can safely report cleanup.
+        pass
+
+    try:
+        inspected = command_runner(
+            ["podman", "inspect", "--format", "{{.State.Running}}", container_id],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+            env=_safe_process_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise RunnerError("Could not verify that the Peergos container stopped; inspect its state before proceeding.") from None
+
+    if inspected.returncode != 0:
+        diagnostic = (getattr(inspected, "stderr", "") or "").lower()
+        if any(marker in diagnostic for marker in ("no such object", "no such container", "container not found")):
+            return
+        raise RunnerError("Could not verify that the Peergos container stopped; inspect its state before proceeding.")
+
+    state = getattr(inspected, "stdout", "").strip()
+    if state == "false":
         return
-    command_runner(
-        ["podman", "stop", "--time", "10", container_id],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=20,
-        env=_safe_process_environment(),
-    )
+    if state == "true":
+        raise RunnerError("The Peergos container is still running after stop; inspect its state before proceeding.")
+    raise RunnerError("Could not verify that the Peergos container stopped; inspect its state before proceeding.")
 
 
 def _controller_runtime_paths(container_id: str) -> tuple[str, Path, str]:
