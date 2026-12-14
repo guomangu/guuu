@@ -68,6 +68,9 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   const unknown = moduleMap.routeContext('?path=%2Falice%2Ffile.unknown');
   assert.equal(unknown.kind, 'unsupported');
   assert.deepEqual(unknown.modules, []);
+  const genericText = moduleMap.routeContext('?path=%2Falice%2Fnotes%2Fplain.txt');
+  assert.equal(genericText.kind, 'unsupported', 'generic Peergos text association does not guess the Markdown editor');
+  assert.deepEqual(genericText.modules, []);
 
   const context = moduleMap.routeContext(
     `?path=${encodeURIComponent('/alice/Media/a b#1.mp4')}&theme=dark&lang=fr&returnTo=https%3A%2F%2Fattacker.invalid%2F`
@@ -103,6 +106,8 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   assert.equal(fallbackUrl.searchParams.has('path'), false, 'unknown files cannot be opened through a guessed path');
   const protectedFallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, unknown, 'https://suite.example.test/'));
   assert.equal(protectedFallbackUrl.searchParams.has('path'), false);
+  const plainTextFallback = new URL(moduleMap.moduleUrl(MEDIA_CENTER, genericText, 'https://suite.example.test/'));
+  assert.equal(plainTextFallback.searchParams.has('path'), false, 'unknown text files are not leaked as an editor path');
 });
 
 test('shell asks the Media Center guard before changing its active module', async () => {
