@@ -14,7 +14,18 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   const SAVE_URL = `${API_BASE}/save/calendar.ics`;
   const byId = (id) => document.getElementById(id);
   const dialog = byId('event-dialog');
-  const MAX_IMPORT_CHARS = 10 * 1024 * 1024;
+  const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+  const MAX_IMPORT_CHARS = MAX_IMPORT_BYTES;
+  const MAX_STORE_BYTES = 1024 * 1024;
+  const MAX_PICKER_RESPONSE_BYTES = 64 * 1024;
+  const MAX_EVENT_COUNT = 10000;
+  const MAX_EVENT_RECORD_BYTES = 64 * 1024;
+  const MAX_JSON_DEPTH = 64;
+  const MAX_JSON_STRUCTURAL_TOKENS = 200000;
+  const MAX_STREAM_CHUNKS = 8192;
+  const MAX_TIMEZONE_COUNT = 100;
+  const MAX_TIMEZONE_TOTAL_BYTES = 1024 * 1024;
+  const MAX_EXPORTED_ICS_BYTES = MAX_IMPORT_BYTES;
   const MAX_EVENT_COMPONENT_CHARS = 256 * 1024;
   const MAX_TIMEZONE_CHARS = 64 * 1024;
   const MAX_RECURRENCE_STEPS = 20000;
@@ -25,8 +36,101 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   let events = [];
   let mediaEvents = [];
   let timezoneDefinitions = [];
+  let calendarDataReady = false;
   const timezoneCache = new Map();
   let refreshGeneration = 0;
+
+  function utf8ByteLength(value) {
+    let bytes = 0;
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+        const next = value.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          index += 1;
+        } else bytes += 3;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+
+  function checkContentLength(response, limit, label) {
+    const raw = response?.headers?.get?.('Content-Length');
+    if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return;
+    const declared = Number(raw);
+    if (Number.isSafeInteger(declared) && declared > limit) throw new Error(`${label} dépasse la limite de taille autorisée.`);
+  }
+
+  async function readBoundedStream(stream, limit, label) {
+    if (!stream || typeof stream.getReader !== 'function') throw new Error(`Le navigateur ne fournit pas de flux lisible pour ${label}.`);
+    if (typeof TextDecoder !== 'function') throw new Error('Le décodage UTF-8 strict n’est pas pris en charge par ce navigateur.');
+    const reader = stream.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const parts = [];
+    let bytes = 0;
+    let chunks = 0;
+    try {
+      while (true) {
+        const result = await reader.read();
+        if (result.done) break;
+        chunks += 1;
+        if (chunks > MAX_STREAM_CHUNKS) throw new Error(`${label} contient trop de blocs de données.`);
+        const chunk = result.value;
+        if (!ArrayBuffer.isView(chunk)) throw new Error(`Le flux de ${label} contient un bloc invalide.`);
+        bytes += chunk.byteLength;
+        if (bytes > limit) throw new Error(`${label} dépasse la limite de taille autorisée.`);
+        parts.push(decoder.decode(chunk, { stream: true }));
+      }
+      parts.push(decoder.decode());
+      return parts.join('');
+    } catch (error) {
+      try { Promise.resolve(reader.cancel(error)).catch(() => {}); } catch {}
+      if (error instanceof TypeError && /encoded data|encoding/i.test(error.message)) throw new Error(`${label} contient du texte UTF-8 invalide.`);
+      throw error;
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+  }
+
+  async function readBoundedResponse(response, limit, label) {
+    checkContentLength(response, limit, label);
+    return readBoundedStream(response?.body, limit, label);
+  }
+
+  function parseBoundedJSON(text, label) {
+    let depth = 0;
+    let structuralTokens = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = 0; index < text.length; index += 1) {
+      const character = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === '\\') escaped = true;
+        else if (character === '"') inString = false;
+        continue;
+      }
+      if (character === '"') inString = true;
+      else if (character === '{' || character === '[') {
+        depth += 1;
+        structuralTokens += 1;
+        if (depth > MAX_JSON_DEPTH) throw new Error(`${label} dépasse la profondeur JSON autorisée.`);
+      } else if (character === '}' || character === ']') {
+        depth -= 1;
+        structuralTokens += 1;
+        if (depth < 0) throw new Error(`${label} contient un JSON invalide.`);
+      } else if (character === ',' || character === ':') structuralTokens += 1;
+      if (structuralTokens > MAX_JSON_STRUCTURAL_TOKENS) throw new Error(`${label} contient trop d’éléments JSON.`);
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`${label} contient un JSON invalide.`);
+    }
+  }
 
   function status(message, kind = 'info', source = 'general') {
     const node = byId('status');
@@ -131,20 +235,25 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
 
   function parseICS(text) {
     if (typeof window.ICAL === 'undefined') throw new Error('Le parseur iCalendar local n’est pas chargé.');
-    if (typeof text !== 'string' || text.length > MAX_IMPORT_CHARS) throw new Error('Le fichier iCalendar dépasse la limite de taille autorisée.');
+    if (typeof text !== 'string' || text.length > MAX_IMPORT_CHARS || utf8ByteLength(text) > MAX_IMPORT_BYTES) throw new Error('Le fichier iCalendar dépasse la limite de taille autorisée.');
     const root = new window.ICAL.Component(window.ICAL.parse(text));
     const timezoneById = new Map();
     const sourceZones = root.getAllSubcomponents('vtimezone');
-    if (sourceZones.length > 100) throw new Error('Le calendrier contient trop de définitions de fuseau horaire.');
+    if (sourceZones.length > MAX_TIMEZONE_COUNT) throw new Error('Le calendrier contient trop de définitions de fuseau horaire.');
+    let sourceZoneBytes = 0;
     for (const component of sourceZones) {
       const zoneId = String(component.getFirstPropertyValue('tzid') || '');
       const zone = canonicalTimezone(component);
       const zoneText = zone.toString();
       if (!zoneId || !/^[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*$/.test(zoneId) || zoneText.length > MAX_TIMEZONE_CHARS) throw new Error('Le fichier contient une définition de fuseau horaire invalide ou trop volumineuse.');
+      sourceZoneBytes += utf8ByteLength(zoneText);
+      if (sourceZoneBytes > MAX_TIMEZONE_TOTAL_BYTES) throw new Error('Les fuseaux horaires du calendrier dépassent la limite de taille autorisée.');
       window.ICAL.TimezoneService.register(zone);
       timezoneById.set(zoneId, zoneText);
     }
-    const imported = root.getAllSubcomponents('vevent').map((component) => {
+    const sourceEvents = root.getAllSubcomponents('vevent');
+    if (sourceEvents.length > MAX_EVENT_COUNT) throw new Error('Le calendrier contient trop d’événements.');
+    const imported = sourceEvents.map((component) => {
       const event = new window.ICAL.Event(component);
       const start = event.startDate.toJSDate();
       const end = event.endDate.toJSDate();
@@ -179,7 +288,66 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
       };
     });
     imported.timezones = [...new Set(imported.flatMap((item) => item.icalTimezones))];
-    return imported;
+    const prepared = prepareEventList(imported, 'Le calendrier importé');
+    prepared.timezones = imported.timezones;
+    return prepared;
+  }
+
+  function boundedEventString(item, key, limit, required = false) {
+    const value = item[key] ?? '';
+    if (typeof value !== 'string' || value.length > limit || (required && !value)) throw new Error(`Le champ ${key} d’un événement est invalide ou trop volumineux.`);
+    return value;
+  }
+
+  function prepareEventList(source, label = 'Le calendrier') {
+    if (!Array.isArray(source)) throw new Error(`${label} contient une liste d’événements invalide.`);
+    if (source.length > MAX_EVENT_COUNT) throw new Error(`${label} contient trop d’événements.`);
+    const prepared = source.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`${label} contient un événement invalide.`);
+      const recurrenceProperties = item.recurrenceProperties === undefined ? [] : item.recurrenceProperties;
+      const eventTimezones = item.icalTimezones === undefined ? [] : item.icalTimezones;
+      if (!Array.isArray(recurrenceProperties) || recurrenceProperties.length > 100 || recurrenceProperties.some((property) => typeof property !== 'string' || property.length > 4096) || recurrenceProperties.join('').length > MAX_EVENT_COMPONENT_CHARS) {
+        throw new Error(`${label} contient des règles de récurrence invalides ou trop volumineuses.`);
+      }
+      if (!Array.isArray(eventTimezones) || eventTimezones.length > 20 || eventTimezones.some((zone) => typeof zone !== 'string' || zone.length > MAX_TIMEZONE_CHARS)) {
+        throw new Error(`${label} contient des fuseaux horaires invalides ou trop volumineux.`);
+      }
+      const rrule = boundedEventString(item, 'rrule', 512);
+      if (rrule) safeRRule(rrule);
+      const record = {
+        id: boundedEventString(item, 'id', 256, true),
+        title: boundedEventString(item, 'title', 4096),
+        start: boundedEventString(item, 'start', 128, true),
+        end: boundedEventString(item, 'end', 128, true),
+        allDay: Boolean(item.allDay),
+        location: boundedEventString(item, 'location', 4096),
+        description: boundedEventString(item, 'description', 16384),
+        color: normalizeEventColor(item.color),
+        rrule,
+        icalStart: boundedEventString(item, 'icalStart', 4096),
+        icalEnd: boundedEventString(item, 'icalEnd', 4096),
+        icalDuration: boundedEventString(item, 'icalDuration', 4096),
+        recurrenceProperties: [...recurrenceProperties],
+        icalTimezones: [...eventTimezones]
+      };
+      const recordBytes = utf8ByteLength(JSON.stringify(record));
+      if (recordBytes > MAX_EVENT_RECORD_BYTES) throw new Error(`${label} contient un événement trop volumineux.`);
+      return record;
+    });
+    return prepared;
+  }
+
+  function prepareTimezoneList(source, label = 'Le calendrier') {
+    if (source === undefined) return [];
+    if (!Array.isArray(source) || source.length > MAX_TIMEZONE_COUNT) throw new Error(`${label} contient trop de définitions de fuseau horaire.`);
+    let totalBytes = 0;
+    const prepared = source.map((zone) => {
+      if (typeof zone !== 'string' || zone.length > MAX_TIMEZONE_CHARS) throw new Error(`${label} contient une définition de fuseau horaire invalide ou trop volumineuse.`);
+      totalBytes += utf8ByteLength(zone);
+      if (totalBytes > MAX_TIMEZONE_TOTAL_BYTES) throw new Error(`${label} dépasse la limite de stockage des fuseaux horaires.`);
+      return zone;
+    });
+    return prepared;
   }
 
   function parsedProperty(line, expectedName) {
@@ -414,16 +582,29 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     }
   }
 
-  async function persist() {
+  async function persist(nextEvents = events, nextTimezones = timezoneDefinitions, successMessage = 'Événements enregistrés dans les données privées de l’application.') {
     try {
+      if (!calendarDataReady) throw new Error('Le calendrier privé n’a pas été chargé correctement; aucun enregistrement ne sera envoyé.');
+      const preparedEvents = prepareEventList(nextEvents);
+      const sourceTimezones = prepareTimezoneList(nextTimezones);
+      const preparedTimezones = prepareTimezoneList(canonicalTimezones(preparedEvents, sourceTimezones).map((zone) => zone.toString()));
+      let estimatedBytes = utf8ByteLength(JSON.stringify(preparedTimezones)) + 256;
+      for (const item of preparedEvents) {
+        estimatedBytes += utf8ByteLength(JSON.stringify(item)) + 1;
+        if (estimatedBytes > MAX_STORE_BYTES) throw new Error('Le calendrier dépasse la limite de 1 Mio du stockage privé. Réduisez le nombre ou la taille des événements.');
+      }
+      const body = JSON.stringify({ events: preparedEvents, timezones: preparedTimezones, updatedAt: Date.now() });
+      if (utf8ByteLength(body) > MAX_STORE_BYTES) throw new Error('Le calendrier dépasse la limite de 1 Mio du stockage privé. Réduisez le nombre ou la taille des événements.');
       const response = await fetch(DATA_URL, {
         method: 'PUT',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ events: events.map((item) => ({ ...item, color: normalizeEventColor(item.color) })), timezones: canonicalTimezones(events, timezoneDefinitions).map((zone) => zone.toString()), updatedAt: Date.now() })
+        body
       });
       if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
-      status('Événements enregistrés dans les données privées de l’application.');
+      events = preparedEvents;
+      timezoneDefinitions = preparedTimezones;
+      status(successMessage);
       refreshCalendar();
       return true;
     } catch (error) {
@@ -435,15 +616,22 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   async function load() {
     try {
       const response = await fetch(DATA_URL, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-      if (response.status === 404) return;
+      if (response.status === 404) {
+        calendarDataReady = true;
+        return;
+      }
       if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
-      const value = await response.json();
-      if (!value || !Array.isArray(value.events)) throw new Error('Le calendrier privé a un format invalide.');
-      events = value.events
-        .filter((item) => item && typeof item.id === 'string' && typeof item.start === 'string' && typeof item.end === 'string')
-        .map((item) => ({ ...item, color: normalizeEventColor(item.color) }));
-      timezoneDefinitions = Array.isArray(value.timezones) ? value.timezones.filter((zone) => typeof zone === 'string' && zone.length <= MAX_TIMEZONE_CHARS).slice(0, 100) : [];
+      const text = await readBoundedResponse(response, MAX_STORE_BYTES, 'Le calendrier privé');
+      const value = parseBoundedJSON(text, 'Le calendrier privé');
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.events)) throw new Error('Le calendrier privé a un format invalide.');
+      const nextEvents = prepareEventList(value.events, 'Le calendrier privé');
+      const nextTimezones = prepareTimezoneList(value.timezones, 'Le calendrier privé');
+      canonicalTimezones(nextEvents, nextTimezones);
+      events = nextEvents;
+      timezoneDefinitions = nextTimezones;
+      calendarDataReady = true;
     } catch (error) {
+      calendarDataReady = false;
       status(`Chargement du calendrier impossible : ${error.message}`, 'error');
     }
   }
@@ -478,7 +666,7 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     byId('event-title').focus();
   }
 
-  function submitEditor(formEvent) {
+  async function submitEditor(formEvent) {
     formEvent.preventDefault();
     const id = byId('event-id').value || crypto.randomUUID();
     const allDay = byId('event-all-day').checked;
@@ -522,17 +710,19 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     const recurrenceState = recurrenceForSelection(existing, recurrence);
     item.recurrenceProperties = recurrenceState.recurrenceProperties;
     item.rrule = recurrenceState.rrule;
-    if (index >= 0) events[index] = item;
-    else events.push(item);
-    dialog.close();
-    persist();
+    const nextEvents = [...events];
+    if (index >= 0) nextEvents[index] = item;
+    else nextEvents.push(item);
+    if (await persist(nextEvents, timezoneDefinitions)) dialog.close();
   }
 
   async function readPickedICS() {
     const response = await fetch(PICKER_URL, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     if (!response.ok) throw new Error(`Le sélecteur Peergos a répondu HTTP ${response.status}.`);
-    const paths = await response.json();
+    const pickerText = await readBoundedResponse(response, MAX_PICKER_RESPONSE_BYTES, 'La réponse du sélecteur Peergos');
+    const paths = parseBoundedJSON(pickerText, 'La réponse du sélecteur Peergos');
     if (!Array.isArray(paths)) throw new Error('Réponse inattendue du sélecteur Peergos.');
+    if (paths.length > 1000) throw new Error('Le sélecteur Peergos a retourné trop de chemins.');
     if (!paths.length) return '';
     if (typeof paths[0] !== 'string' || !paths[0].startsWith('/') || paths[0].startsWith('//')) throw new Error('Le chemin retourné par Peergos est invalide.');
     let segments;
@@ -542,7 +732,7 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     const encoded = '/' + segments.map((part) => encodeURIComponent(part)).join('/');
     const fileResponse = await fetch(`${API_BASE}${encoded}`, { credentials: 'same-origin' });
     if (!fileResponse.ok) throw new Error(`Lecture du fichier refusée (HTTP ${fileResponse.status}).`);
-    return fileResponse.text();
+    return readBoundedResponse(fileResponse, MAX_IMPORT_BYTES, 'Le fichier iCalendar');
   }
 
   async function importText(text) {
@@ -555,18 +745,21 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
       seen.add(item.id);
       newItems.push(item);
     }
-    timezoneDefinitions = canonicalTimezones([...events, ...newItems], [...timezoneDefinitions, ...newItems.flatMap((item) => item.icalTimezones || [])]).map((zone) => zone.toString());
-    let imported = 0;
-    for (const item of newItems) {
-      events.push({ ...item, icalTimezones: [] });
-      imported += 1;
+    if (!newItems.length) {
+      status('Aucun nouvel événement à ajouter : les identifiants existent déjà dans le calendrier.');
+      return;
     }
-    if (await persist()) status(`${imported} événement(s) ajouté(s) depuis le fichier iCalendar.`);
+    const nextEvents = prepareEventList([...events, ...newItems.map((item) => ({ ...item, icalTimezones: [] }))], 'Le calendrier après import');
+    const nextTimezones = prepareTimezoneList(canonicalTimezones(nextEvents, [...timezoneDefinitions, ...incoming.timezones]).map((zone) => zone.toString()), 'Le calendrier après import');
+    await persist(nextEvents, nextTimezones, `${newItems.length} événement(s) ajouté(s) depuis le fichier iCalendar.`);
   }
 
   async function exportICS() {
     try {
-      const response = await fetch(SAVE_URL, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'text/calendar; charset=utf-8' }, body: serializeICS(events) });
+      if (!calendarDataReady) throw new Error('Le calendrier privé n’a pas été chargé correctement; aucun export ne sera envoyé.');
+      const body = serializeICS(events);
+      if (utf8ByteLength(body) > MAX_EXPORTED_ICS_BYTES) throw new Error('L’export iCalendar dépasse la limite de 10 Mio. Réduisez le nombre ou la taille des événements.');
+      const response = await fetch(SAVE_URL, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'text/calendar; charset=utf-8' }, body });
       if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
       status('Export iCalendar transmis au dialogue de sauvegarde Peergos.');
     } catch (error) {
@@ -663,9 +856,8 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     byId('cancel-event').addEventListener('click', () => dialog.close());
     byId('close-dialog').addEventListener('click', () => dialog.close());
     byId('delete-event').addEventListener('click', async () => {
-      events = events.filter((item) => item.id !== byId('event-id').value);
-      dialog.close();
-      await persist();
+      const nextEvents = events.filter((item) => item.id !== byId('event-id').value);
+      if (await persist(nextEvents, timezoneDefinitions)) dialog.close();
     });
     byId('export-ics').addEventListener('click', exportICS);
     byId('load-media-catalog').addEventListener('click', loadMediaCatalog);
@@ -676,7 +868,11 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     byId('import-file').addEventListener('change', async (event) => {
       const file = event.target.files && event.target.files[0];
       if (!file) return;
-      try { await importText(await file.text()); }
+      try {
+        if (Number.isFinite(file.size) && file.size > MAX_IMPORT_BYTES) throw new Error('Le fichier iCalendar dépasse la limite de taille autorisée.');
+        if (typeof file.stream !== 'function') throw new Error('Le navigateur ne permet pas de lire ce fichier en flux limité.');
+        await importText(await readBoundedStream(file.stream(), MAX_IMPORT_BYTES, 'Le fichier iCalendar'));
+      }
       catch (error) { status(`Import impossible : ${error.message}`, 'error'); }
       finally { event.target.value = ''; }
     });
