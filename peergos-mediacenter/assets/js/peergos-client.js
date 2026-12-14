@@ -14,6 +14,16 @@
   });
   const MAX_PRIVATE_JSON_DEPTH = 64;
   const MAX_PRIVATE_STREAM_CHUNKS = 8192;
+  const API_JSON_HARD_CAPS = Object.freeze({ grants: 1 * MIB, listing: 16 * MIB });
+  const API_JSON_CAPS = Object.freeze({
+    grants: Object.freeze({ unknown: 256 * 1024, low: 256 * 1024, moderate: 512 * 1024, high: 768 * 1024, veryHigh: 1 * MIB }),
+    listing: Object.freeze({ unknown: 4 * MIB, low: 4 * MIB, moderate: 8 * MIB, high: 12 * MIB, veryHigh: 16 * MIB }),
+  });
+  const MAX_API_JSON_DEPTH = 8;
+  const MAX_API_GRANTS = 4096;
+  const MAX_API_FOLDER_FILES = 10000;
+  const MAX_API_FOLDER_SUBFOLDERS = 5000;
+  const MAX_API_FOLDER_ENTRIES = MAX_API_FOLDER_FILES + MAX_API_FOLDER_SUBFOLDERS;
 
   class PeergosApiError extends Error {
     constructor(message, status, endpoint, code) {
@@ -76,17 +86,10 @@
   async function expectOk(url, options) {
     const response = await request(url, options);
     if (!response.ok) {
+      cancelResponseBody(response);
       throw new PeergosApiError("Peergos returned HTTP " + response.status + " for this request.", response.status, url);
     }
     return response;
-  }
-
-  async function jsonResponse(response, endpoint) {
-    try {
-      return await response.json();
-    } catch (error) {
-      throw new PeergosApiError("Peergos returned an invalid JSON response.", response.status, endpoint);
-    }
   }
 
   function getDataBudget(name) {
@@ -100,6 +103,19 @@
         : memoryGiB <= 4 ? "moderate"
           : memoryGiB <= 8 ? "high" : "veryHigh";
     return Math.min(PRIVATE_DATA_CAPS[name][profile], PRIVATE_DATA_HARD_CAP_BYTES);
+  }
+
+  function getApiResponseBudget(kind, memoryGiB) {
+    if (!Object.prototype.hasOwnProperty.call(API_JSON_CAPS, kind)) throw new TypeError("Unsupported Peergos API response kind");
+    const observedMemory = memoryGiB === undefined
+      ? (root.navigator && Number.isFinite(root.navigator.deviceMemory) ? root.navigator.deviceMemory : null)
+      : (Number.isFinite(memoryGiB) ? memoryGiB : null);
+    const profile = observedMemory === null
+      ? "unknown"
+      : observedMemory <= 2 ? "low"
+        : observedMemory <= 4 ? "moderate"
+          : observedMemory <= 8 ? "high" : "veryHigh";
+    return Math.min(API_JSON_CAPS[kind][profile], API_JSON_HARD_CAPS[kind]);
   }
 
   function cancelResponseBody(response) {
@@ -132,7 +148,7 @@
     return Number.isSafeInteger(value) ? value : null;
   }
 
-  function assertPrivateJsonDepth(text, maxDepth, status, endpoint) {
+  function assertJsonDepth(text, maxDepth, fail) {
     let depth = 0;
     let inString = false;
     let escaped = false;
@@ -148,22 +164,23 @@
       else if (character === 0x7b || character === 0x5b) {
         depth += 1;
         if (depth > maxDepth) {
-          throw new PeergosApiError("Peergos returned private app data nested beyond the supported safety limit.", status, endpoint, "INVALID_PRIVATE_DATA");
+          throw fail("tooDeep");
         }
       } else if (character === 0x7d || character === 0x5d) depth -= 1;
     }
   }
 
-  async function boundedPrivateJsonResponse(response, name, endpoint) {
-    const limit = getDataBudget(name);
+  async function boundedJsonResponse(response, endpoint, options) {
+    const limit = options.limit;
+    const fail = (kind) => options.error(kind, limit, response.status, endpoint);
     const declaredLength = contentLength(response);
     if (declaredLength !== null && declaredLength > limit) {
       cancelResponseBody(response);
-      throw privateDataTooLarge(name, limit, response.status, endpoint);
+      throw fail("tooLarge");
     }
     if (!response.body || typeof response.body.getReader !== "function" || typeof root.TextDecoder !== "function") {
       cancelResponseBody(response);
-      throw new PeergosApiError("Peergos returned private app data without a readable byte stream.", response.status, endpoint, "PRIVATE_DATA_STREAM_UNAVAILABLE");
+      throw fail("streamUnavailable");
     }
 
     let reader;
@@ -171,7 +188,7 @@
       reader = response.body.getReader();
     } catch (error) {
       cancelResponseBody(response);
-      throw new PeergosApiError("Peergos returned private app data without a readable byte stream.", response.status, endpoint, "PRIVATE_DATA_STREAM_UNAVAILABLE");
+      throw fail("streamUnavailable");
     }
 
     const decoder = new root.TextDecoder("utf-8", { fatal: true });
@@ -179,7 +196,13 @@
     let byteCount = 0;
     let chunkCount = 0;
     let streamComplete = false;
+    let cancellationRequested = false;
     let text;
+    const cancelReader = async () => {
+      if (cancellationRequested) return;
+      cancellationRequested = true;
+      try { await reader.cancel(); } catch (error) { /* best effort */ }
+    };
     try {
       while (true) {
         const part = await reader.read();
@@ -189,50 +212,136 @@
         }
         chunkCount += 1;
         if (chunkCount > MAX_PRIVATE_STREAM_CHUNKS) {
-          try { await reader.cancel(); } catch (error) { /* best effort */ }
-          throw new PeergosApiError("Peergos returned private app data in too many tiny stream chunks.", response.status, endpoint, "PRIVATE_DATA_STREAM_TOO_FRAGMENTED");
+          await cancelReader();
+          throw fail("tooFragmented");
         }
         const chunk = part.value;
         if (!chunk || !ArrayBuffer.isView(chunk) || typeof chunk.byteLength !== "number") {
-          throw new PeergosApiError("Peergos returned an invalid private app data stream.", response.status, endpoint, "INVALID_PRIVATE_DATA");
+          throw fail("invalidStream");
         }
         if (chunk.byteLength > limit - byteCount) {
-          try { await reader.cancel(); } catch (error) { /* best effort */ }
-          throw privateDataTooLarge(name, limit, response.status, endpoint);
+          await cancelReader();
+          throw fail("tooLarge");
         }
         byteCount += chunk.byteLength;
         try {
           const decoded = decoder.decode(chunk, { stream: true });
           if (decoded) chunks.push(decoded);
         } catch (error) {
-          throw new PeergosApiError("Peergos returned invalid UTF-8 for private app data.", response.status, endpoint, "INVALID_PRIVATE_DATA");
+          throw fail("invalidUtf8");
         }
       }
       let tail;
       try {
         tail = decoder.decode();
       } catch (error) {
-        throw new PeergosApiError("Peergos returned incomplete UTF-8 for private app data.", response.status, endpoint, "INVALID_PRIVATE_DATA");
+        throw fail("incompleteUtf8");
       }
       if (tail) chunks.push(tail);
       text = chunks.join("");
       chunks = null;
-      assertPrivateJsonDepth(text, MAX_PRIVATE_JSON_DEPTH, response.status, endpoint);
+      assertJsonDepth(text, options.maxDepth, fail);
       try {
         return JSON.parse(text);
       } catch (error) {
-        throw new PeergosApiError("Peergos returned invalid JSON for private app data.", response.status, endpoint, "INVALID_PRIVATE_DATA");
+        throw fail("invalidJson");
       }
     } catch (error) {
       if (!streamComplete) {
-        try { await reader.cancel(); } catch (cancelError) { /* best effort */ }
+        await cancelReader();
       }
       if (chunks) chunks.length = 0;
       if (error instanceof PeergosApiError) throw error;
-      throw new PeergosApiError("Peergos private app data could not be read completely.", response.status, endpoint, "PRIVATE_DATA_READ_FAILED");
+      throw fail("readFailed");
     } finally {
       try { reader.releaseLock(); } catch (error) { /* a failed stream may not release cleanly */ }
     }
+  }
+
+  function privateDataResponseError(name, kind, limit, status, endpoint) {
+    const messages = {
+      streamUnavailable: "Peergos returned private app data without a readable byte stream.",
+      tooFragmented: "Peergos returned private app data in too many tiny stream chunks.",
+      invalidStream: "Peergos returned an invalid private app data stream.",
+      invalidUtf8: "Peergos returned invalid UTF-8 for private app data.",
+      incompleteUtf8: "Peergos returned incomplete UTF-8 for private app data.",
+      tooDeep: "Peergos returned private app data nested beyond the supported safety limit.",
+      invalidJson: "Peergos returned invalid JSON for private app data.",
+      readFailed: "Peergos private app data could not be read completely.",
+    };
+    if (kind === "tooLarge") return privateDataTooLarge(name, limit, status, endpoint);
+    const code = kind === "streamUnavailable" ? "PRIVATE_DATA_STREAM_UNAVAILABLE"
+      : kind === "tooFragmented" ? "PRIVATE_DATA_STREAM_TOO_FRAGMENTED"
+        : kind === "readFailed" ? "PRIVATE_DATA_READ_FAILED" : "INVALID_PRIVATE_DATA";
+    return new PeergosApiError(messages[kind], status, endpoint, code);
+  }
+
+  function apiResponseError(kind, resource, status, endpoint) {
+    const isListing = resource === "listing";
+    const responseLabel = isListing ? "folder listing" : "folder grants";
+    const errors = {
+      tooLarge: isListing
+        ? "Ce dossier dépasse la limite de lecture sûre. Choisissez un dossier plus petit ou répartissez son contenu en plusieurs dossiers."
+        : "La réponse Peergos sur les dossiers autorisés dépasse la limite sûre. Réduisez le nombre de dossiers concernés puis réessayez.",
+      tooFragmented: "Peergos a renvoyé la réponse " + responseLabel + " sous trop de petits blocs. Réessayez plus tard.",
+      invalidStream: "Peergos a renvoyé un flux de réponse " + responseLabel + " invalide.",
+      invalidUtf8: "Peergos a renvoyé du texte UTF-8 invalide dans la réponse " + responseLabel + ".",
+      incompleteUtf8: "Peergos a renvoyé du texte UTF-8 incomplet dans la réponse " + responseLabel + ".",
+      tooDeep: "Peergos a renvoyé une réponse " + responseLabel + " trop imbriquée.",
+      invalidJson: "Peergos a renvoyé une réponse JSON " + responseLabel + " invalide.",
+      readFailed: "La réponse " + responseLabel + " de Peergos n’a pas pu être lue complètement.",
+      streamUnavailable: "Peergos a renvoyé une réponse " + responseLabel + " sans flux lisible.",
+    };
+    const code = isListing && (kind === "tooLarge" || kind === "tooFragmented")
+      ? "MEDIA_DIRECTORY_TOO_LARGE"
+      : kind === "tooLarge" ? "API_RESPONSE_TOO_LARGE"
+        : kind === "streamUnavailable" ? "API_RESPONSE_STREAM_UNAVAILABLE"
+          : kind === "tooFragmented" ? "API_RESPONSE_TOO_FRAGMENTED" : "INVALID_API_RESPONSE";
+    return new PeergosApiError(errors[kind], status, endpoint, code);
+  }
+
+  async function boundedPrivateJsonResponse(response, name, endpoint) {
+    return boundedJsonResponse(response, endpoint, {
+      limit: getDataBudget(name),
+      maxDepth: MAX_PRIVATE_JSON_DEPTH,
+      error: (kind, limit, status, url) => privateDataResponseError(name, kind, limit, status, url),
+    });
+  }
+
+  async function boundedApiJsonResponse(response, kind, endpoint) {
+    return boundedJsonResponse(response, endpoint, {
+      limit: getApiResponseBudget(kind),
+      maxDepth: MAX_API_JSON_DEPTH,
+      error: (errorKind, _limit, status, url) => apiResponseError(errorKind, kind, status, url),
+    });
+  }
+
+  function grantRecords(body, response, endpoint) {
+    if (!Array.isArray(body)) throw new PeergosApiError("Peergos returned an invalid grants list.", response.status, endpoint, "INVALID_API_RESPONSE");
+    if (body.length > MAX_API_GRANTS) {
+      throw new PeergosApiError("Peergos a renvoyé trop de dossiers autorisés pour les traiter en sécurité. Réduisez la sélection puis réessayez.", response.status, endpoint, "API_RESPONSE_TOO_MANY_ENTRIES");
+    }
+    return body.map(grantRecord).filter(Boolean);
+  }
+
+  function folderListing(body, response, endpoint) {
+    if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray(body.files) || !Array.isArray(body.subFolders)) {
+      throw new PeergosApiError("Peergos returned an invalid folder listing.", response.status, endpoint, "INVALID_API_RESPONSE");
+    }
+    if (
+      body.files.length > MAX_API_FOLDER_FILES
+      || body.subFolders.length > MAX_API_FOLDER_SUBFOLDERS
+      || body.files.length + body.subFolders.length > MAX_API_FOLDER_ENTRIES
+    ) {
+      throw apiResponseError("tooLarge", "listing", response.status, endpoint);
+    }
+    const validNames = (names) => names.map((name) => {
+      if (typeof name !== "string") throw new PeergosApiError("Peergos returned an invalid folder entry.", response.status, endpoint, "INVALID_API_RESPONSE");
+      const segments = safeSegments(name, "folder entry");
+      if (segments.length !== 1) throw new PeergosApiError("Peergos returned a non-relative folder entry.", response.status, endpoint, "INVALID_API_RESPONSE");
+      return segments[0];
+    });
+    return { files: validNames(body.files), subFolders: validNames(body.subFolders) };
   }
 
   function utf8ByteLength(value, limit) {
@@ -306,20 +415,18 @@
   async function listGrants() {
     const endpoint = API_ROOT + "/grants/";
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
-    const body = await jsonResponse(response, endpoint);
-    if (!Array.isArray(body)) throw new PeergosApiError("Peergos returned an invalid grants list.", response.status, endpoint);
-    return body.map(grantRecord).filter(Boolean);
+    const body = await boundedApiJsonResponse(response, "grants", endpoint);
+    return grantRecords(body, response, endpoint);
   }
 
   async function requestGrant(options) {
     if (!options || options.persist !== true) throw new TypeError("Media Center requires an explicit persistent folder grant");
     const endpoint = API_ROOT + "/folders?persist=true";
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
-    const body = await jsonResponse(response, endpoint);
-    if (!Array.isArray(body)) throw new PeergosApiError("Peergos returned an invalid folder grant response.", response.status, endpoint);
+    const body = await boundedApiJsonResponse(response, "grants", endpoint);
     // Closing the native picker is an ordinary cancellation, represented by an empty array.
-    if (body.length === 0) return null;
-    const grants = body.map(grantRecord).filter(Boolean);
+    if (Array.isArray(body) && body.length === 0) return null;
+    const grants = grantRecords(body, response, endpoint);
     const persistent = grants.find((grant) => !grant.stale && grant.persist === true);
     if (!persistent) {
       throw new PeergosApiError("Peergos did not confirm a persistent folder grant.", response.status, endpoint);
@@ -332,10 +439,9 @@
     const endpointBase = testBase || API_ROOT;
     const endpoint = endpointBase + "/folders?write=true";
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
-    const body = await jsonResponse(response, endpoint);
-    if (!Array.isArray(body)) throw new PeergosApiError("Peergos returned an invalid folder grant response.", response.status, endpoint);
-    if (body.length === 0) return null;
-    const grants = body.map(grantRecord).filter(Boolean);
+    const body = await boundedApiJsonResponse(response, "grants", endpoint);
+    if (Array.isArray(body) && body.length === 0) return null;
+    const grants = grantRecords(body, response, endpoint);
     const writable = grants.find((grant) => grant.write === true && grant.stale === false);
     if (!writable) {
       throw new PeergosApiError("Le dossier choisi n’a pas accordé l’écriture. Aucun fichier ne sera téléversé.", response.status, endpoint);
@@ -346,33 +452,15 @@
   async function listFolder(grantId, relativePath) {
     const endpoint = grantUrl(grantId, relativePath || "");
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
-    const body = await jsonResponse(response, endpoint);
-    if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray(body.files) || !Array.isArray(body.subFolders)) {
-      throw new PeergosApiError("Peergos returned an invalid folder listing.", response.status, endpoint);
-    }
-    const validNames = (names) => names.map((name) => {
-      if (typeof name !== "string") throw new PeergosApiError("Peergos returned an invalid folder entry.", response.status, endpoint);
-      const segments = safeSegments(name, "folder entry");
-      if (segments.length !== 1) throw new PeergosApiError("Peergos returned a non-relative folder entry.", response.status, endpoint);
-      return segments[0];
-    });
-    return { files: validNames(body.files), subFolders: validNames(body.subFolders) };
+    const body = await boundedApiJsonResponse(response, "listing", endpoint);
+    return folderListing(body, response, endpoint);
   }
 
   async function listUploadFolder(grant, relativePath) {
     const endpoint = uploadGrantUrl(grant, relativePath || "");
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
-    const body = await jsonResponse(response, endpoint);
-    if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray(body.files) || !Array.isArray(body.subFolders)) {
-      throw new PeergosApiError("Peergos returned an invalid folder listing.", response.status, endpoint);
-    }
-    const validNames = (names) => names.map((name) => {
-      if (typeof name !== "string") throw new PeergosApiError("Peergos returned an invalid folder entry.", response.status, endpoint);
-      const segments = safeSegments(name, "folder entry");
-      if (segments.length !== 1) throw new PeergosApiError("Peergos returned a non-relative folder entry.", response.status, endpoint);
-      return segments[0];
-    });
-    return { files: validNames(body.files), subFolders: validNames(body.subFolders) };
+    const body = await boundedApiJsonResponse(response, "listing", endpoint);
+    return folderListing(body, response, endpoint);
   }
 
   async function readFile(grantId, relativePath) {
@@ -478,6 +566,7 @@
     readFile,
     fileUrl,
     getDataBudget,
+    getApiResponseBudget,
     uploadFileUrl: uploadGrantUrl,
     readData,
     writeData,
