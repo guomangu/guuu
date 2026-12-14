@@ -21,12 +21,28 @@ média utilisateur ou écriture Peergos réelle n’a été utilisé.
 - **Frontend :** revue statique des huit applications, des scripts et des
   manifestes; aucun défaut reproductible trouvé. `node --check`, validation
   JSON des manifestes et `git diff --check` passent.
-- **BrowserOS Neo :** handshake prêt et **25 outils** annoncés; une seule page
-  a été réutilisée pour la revue. Les huit routes applicatives observées ont
-  retourné HTTP 200 avec un titre et du contenu lisibles. Vérifications
+- **BrowserOS Neo :** handshake prêt et **25 outils** annoncés; un seul onglet
+  a été réutilisé. Smoke UI **GET 8/8** : chaque route HTTPS a répondu HTTP 200
+  et son `read()` contenait le nom de l’application et son interface.
+  L’échantillon confirme uniquement la réponse des routes et la lecture du
+  contenu; aucun workflow interactif n’a été exercé.
+
+  | URL observée | Titre observé |
+  |---|---|
+  | `https://guuu.fr/` | Media Center |
+  | `https://guuu.fr/apps/pdf-studio/` | PDF Studio |
+  | `https://guuu.fr/apps/kanban/` | Kanban |
+  | `https://guuu.fr/apps/clip-studio/` | Clip Studio |
+  | `https://guuu.fr/apps/calendar-view/` | Agenda |
+  | `https://guuu.fr/apps/podcaster/` | Podcaster |
+  | `https://guuu.fr/apps/comic-reader/` | Comics & Manga |
+  | `https://guuu.fr/apps/wiki/` | Wiki |
+
+  Les domaines HTTPS ont renvoyé ces signatures synthétiques, mais les
+  réponses ne sont pas corrélées aux PIDs des listeners locaux. Vérifications
   GET-only de l’API Preview : `__health` HTTP 200 (`ok\n`) et `/grants/` HTTP
   200 avec le grant synthétique `preview-readonly`, `write=false`. Aucune
-  interaction d’écriture n’a été effectuée; aucun PUT/POST n’a été envoyé.
+  interaction d’écriture n’a été effectuée; aucun POST/PUT n’a été envoyé.
 
 ## Limites de la preview
 
@@ -38,8 +54,9 @@ expire; la navigation BrowserOS vers l’IP directe expire également. Les
 serveurs suppriment leurs journaux d’accès et leur stdout ne rapporte que leur
 démarrage. Le serveur API utilisait l’état synthétique isolé
 `/tmp/guuu-cycle108-preview-api-20261214-1120`; le test d’upload était désactivé.
-Les listeners restent actifs pour inspection. Aucun comportement Peergos
-authentifié ni stockage réel n’est validé par ces résultats.
+Les listeners restent actifs pour inspection. Le smoke HTTP des domaines ne
+prouve donc pas que ces PIDs servent les réponses reçues. Aucun comportement
+Peergos authentifié ni stockage réel n’est validé par ces résultats.
 
 ## Préparation de production
 
@@ -49,9 +66,19 @@ Il décrit la coordination de l’état local avec le stockage S3 et exige un
 exercice de restauration avant ouverture du service. Cet exercice n’a pas été
 réalisé; aucune sauvegarde ou restauration n’a été testée.
 
+L’audit de configuration a confirmé que le fichier `.env` local existe et est
+ignoré par Git. `PEERGOS_DOMAIN`, `PEERGOS_IMAGE`, les paramètres S3 et
+`PEERGOS_TEST_USERNAME` / `PEERGOS_TEST_PASSWORD` sont non vides, mais leurs
+valeurs et la validité des identifiants n’ont pas été vérifiées. `CADDY_IMAGE`
+est vide alors que Compose l’exige. Les exécutables `docker compose` et `caddy` sont
+indisponibles; le rendu Compose et la validation Caddy de production n’ont pas
+été exécutés. Aucun secret ni aucune valeur de configuration n’est consigné
+dans ce rapport.
+
 Le projet n’est **pas prêt pour la production**. Avant toute écriture distante,
 il faut corréler le domaine avec le listener effectivement servi. Les
-identifiants et un compte/grant de test ne sont pas vérifiés; la provision S3,
-DNS et TLS, ainsi que l’image et le runtime Peergos, restent absents ou non
-validés. La validation de la lecture/écriture et de la restauration réelle reste
-à faire dans un environnement de test autorisé.
+identifiants et un compte/grant de test ne sont pas validés. La connexion et le
+provisionnement réels au bucket S3, DNS/TLS et runtime restent non vérifiés;
+`CADDY_IMAGE` est absent et bloque la configuration Compose. L’image Peergos et
+la restauration réelle restent également non vérifiées. La validation de la
+lecture/écriture reste à faire dans un environnement de test autorisé.
