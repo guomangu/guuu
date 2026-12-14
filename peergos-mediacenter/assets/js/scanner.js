@@ -7,6 +7,10 @@
   const MAX_DIRECTORIES = 5000;
   const MAX_ITEMS = 10000;
   const MAX_SEASON_NUMBERS = 256;
+  const MIB = 1024 * 1024;
+  const MAX_METADATA_SCAN_BYTES = 32 * MIB;
+  const METADATA_SCAN_CAPS = Object.freeze({ unknown: 8 * MIB, low: 8 * MIB, moderate: 16 * MIB, high: 24 * MIB, veryHigh: 32 * MIB });
+  const MAX_METADATA_FILE_BYTES = 4 * MIB;
 
   function extension(filename) {
     const dot = filename.lastIndexOf(".");
@@ -32,6 +36,36 @@
 
   function scanLimitError(limit) {
     return incompleteScan("Scan partiel non sauvegardé : la limite de sécurité " + limit + " a été atteinte. Réessayez avec un dossier moins profond ou un périmètre plus restreint.");
+  }
+
+  function getMetadataScanBudget(memoryGiB) {
+    const observedMemory = memoryGiB === undefined
+      ? (root.navigator && Number.isFinite(root.navigator.deviceMemory) ? root.navigator.deviceMemory : null)
+      : (Number.isFinite(memoryGiB) ? memoryGiB : null);
+    const profile = observedMemory === null
+      ? "unknown"
+      : observedMemory <= 2 ? "low"
+        : observedMemory <= 4 ? "moderate"
+          : observedMemory <= 8 ? "high" : "veryHigh";
+    return Math.min(METADATA_SCAN_CAPS[profile], MAX_METADATA_SCAN_BYTES);
+  }
+
+  function utf8ByteLength(value, limit) {
+    let bytes = 0;
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index);
+      if (code <= 0x7f) bytes += 1;
+      else if (code <= 0x7ff) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+        const next = value.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          index += 1;
+        } else bytes += 3;
+      } else bytes += 3;
+      if (bytes > limit) return bytes;
+    }
+    return bytes;
   }
 
   function titleFromFilename(filename) {
@@ -233,10 +267,44 @@
     return metadata;
   }
 
-  async function readMetadata(client, grantId, path, hasMetadata) {
+  async function readMetadata(client, grantId, path, hasMetadata, budget) {
     if (!hasMetadata) return emptyMetadata();
+    if (!budget || budget.remaining <= 0) throw scanLimitError("de métadonnées cumulées");
+    const suggestedFileLimit = typeof client.getMetadataFileBudget === "function"
+      ? client.getMetadataFileBudget()
+      : MAX_METADATA_FILE_BYTES;
+    const fileLimit = Number.isSafeInteger(suggestedFileLimit) && suggestedFileLimit > 0
+      ? Math.min(suggestedFileLimit, MAX_METADATA_FILE_BYTES)
+      : MAX_METADATA_FILE_BYTES;
+    const remainingBefore = budget.remaining;
+    const requestedLimit = Math.min(fileLimit, remainingBefore);
+    let text;
     try {
-      return normalizedMetadata(JSON.parse(await client.readFile(grantId, joinPath(path, "metadata.json"))));
+      text = await client.readFile(grantId, joinPath(path, "metadata.json"), { maxBytes: requestedLimit });
+    } catch (error) {
+      const consumedBytes = Number(error && error.bytesRead);
+      if (Number.isSafeInteger(consumedBytes) && consumedBytes > 0) {
+        budget.remaining = Math.max(0, remainingBefore - Math.min(consumedBytes, remainingBefore));
+      }
+      if (error && error.code === "MEDIA_METADATA_FILE_TOO_LARGE") {
+        const reportedLimit = Number(error.limit);
+        if (requestedLimit < fileLimit || (Number.isFinite(reportedLimit) && reportedLimit >= remainingBefore)) {
+          throw scanLimitError("de métadonnées cumulées");
+        }
+      }
+      // Bad or unavailable metadata should not make otherwise readable media disappear.
+      return emptyMetadata();
+    }
+    if (typeof text !== "string") return emptyMetadata();
+    const byteLength = utf8ByteLength(text, requestedLimit);
+    if (byteLength > requestedLimit) {
+      budget.remaining = Math.max(0, remainingBefore - Math.min(byteLength, remainingBefore));
+      if (requestedLimit < fileLimit) throw scanLimitError("de métadonnées cumulées");
+      return emptyMetadata();
+    }
+    budget.remaining -= byteLength;
+    try {
+      return normalizedMetadata(JSON.parse(text));
     } catch (error) {
       // Bad or unavailable metadata should not make otherwise readable media disappear.
       return emptyMetadata();
@@ -253,6 +321,7 @@
 
     let directoryCount = 0;
     let itemCount = 0;
+    const metadataBudget = { remaining: getMetadataScanBudget() };
     const records = [];
     const visited = new Set();
 
@@ -273,7 +342,7 @@
       }
       const files = listing.files;
       const fileIndex = indexFolderFiles(files);
-      const metadata = await readMetadata(client, grant.grantId, folderPath, fileIndex.hasMetadata);
+      const metadata = await readMetadata(client, grant.grantId, folderPath, fileIndex.hasMetadata, metadataBudget);
       const folderAssets = {
         posterPath: fileIndex.posterFile ? joinPath(folderPath, fileIndex.posterFile) : "",
         backdropPath: fileIndex.backdropFile ? joinPath(folderPath, fileIndex.backdropFile) : "",

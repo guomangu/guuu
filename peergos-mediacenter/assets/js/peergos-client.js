@@ -24,6 +24,8 @@
   const MAX_API_FOLDER_FILES = 10000;
   const MAX_API_FOLDER_SUBFOLDERS = 5000;
   const MAX_API_FOLDER_ENTRIES = MAX_API_FOLDER_FILES + MAX_API_FOLDER_SUBFOLDERS;
+  const MAX_METADATA_FILE_BYTES = 4 * MIB;
+  const MAX_METADATA_JSON_DEPTH = 16;
 
   class PeergosApiError extends Error {
     constructor(message, status, endpoint, code) {
@@ -118,6 +120,12 @@
     return Math.min(API_JSON_CAPS[kind][profile], API_JSON_HARD_CAPS[kind]);
   }
 
+  function getMetadataFileBudget() {
+    // A schema-valid album with 1,000 maximum-length Unicode tracks is about
+    // 2.4 MiB; 4 MiB leaves room for the rest of the valid root fields.
+    return MAX_METADATA_FILE_BYTES;
+  }
+
   function cancelResponseBody(response) {
     try {
       if (response.body && typeof response.body.cancel === "function") {
@@ -170,7 +178,7 @@
     }
   }
 
-  async function boundedJsonResponse(response, endpoint, options) {
+  async function boundedResponseText(response, endpoint, options) {
     const limit = options.limit;
     const fail = (kind) => options.error(kind, limit, response.status, endpoint);
     const declaredLength = contentLength(response);
@@ -211,17 +219,21 @@
           break;
         }
         chunkCount += 1;
-        if (chunkCount > MAX_PRIVATE_STREAM_CHUNKS) {
-          await cancelReader();
-          throw fail("tooFragmented");
-        }
         const chunk = part.value;
         if (!chunk || !ArrayBuffer.isView(chunk) || typeof chunk.byteLength !== "number") {
           throw fail("invalidStream");
         }
+        if (chunkCount > MAX_PRIVATE_STREAM_CHUNKS) {
+          await cancelReader();
+          const error = fail("tooFragmented");
+          error.bytesRead = byteCount + chunk.byteLength;
+          throw error;
+        }
         if (chunk.byteLength > limit - byteCount) {
           await cancelReader();
-          throw fail("tooLarge");
+          const error = fail("tooLarge");
+          error.bytesRead = byteCount + chunk.byteLength;
+          throw error;
         }
         byteCount += chunk.byteLength;
         try {
@@ -240,21 +252,30 @@
       if (tail) chunks.push(tail);
       text = chunks.join("");
       chunks = null;
-      assertJsonDepth(text, options.maxDepth, fail);
-      try {
-        return JSON.parse(text);
-      } catch (error) {
-        throw fail("invalidJson");
-      }
+      if (Number.isInteger(options.maxDepth)) assertJsonDepth(text, options.maxDepth, fail);
+      return { text, bytes: byteCount };
     } catch (error) {
       if (!streamComplete) {
         await cancelReader();
       }
       if (chunks) chunks.length = 0;
-      if (error instanceof PeergosApiError) throw error;
+      if (error instanceof PeergosApiError) {
+        if (!Number.isSafeInteger(error.bytesRead)) error.bytesRead = byteCount;
+        throw error;
+      }
       throw fail("readFailed");
     } finally {
       try { reader.releaseLock(); } catch (error) { /* a failed stream may not release cleanly */ }
+    }
+  }
+
+  async function boundedJsonResponse(response, endpoint, options) {
+    const result = await boundedResponseText(response, endpoint, options);
+    const fail = (kind) => options.error(kind, options.limit, response.status, endpoint);
+    try {
+      return JSON.parse(result.text);
+    } catch (error) {
+      throw fail("invalidJson");
     }
   }
 
@@ -298,6 +319,24 @@
         : kind === "streamUnavailable" ? "API_RESPONSE_STREAM_UNAVAILABLE"
           : kind === "tooFragmented" ? "API_RESPONSE_TOO_FRAGMENTED" : "INVALID_API_RESPONSE";
     return new PeergosApiError(errors[kind], status, endpoint, code);
+  }
+
+  function metadataResponseError(kind, limit, status, endpoint) {
+    const messages = {
+      tooLarge: "Le fichier metadata.json dépasse la limite de lecture sûre pour cet appareil.",
+      tooFragmented: "Le fichier metadata.json est transmis sous trop de petits blocs.",
+      invalidStream: "Peergos a renvoyé un flux metadata.json invalide.",
+      invalidUtf8: "Peergos a renvoyé du texte UTF-8 invalide dans metadata.json.",
+      incompleteUtf8: "Peergos a renvoyé du texte UTF-8 incomplet dans metadata.json.",
+      tooDeep: "Le fichier metadata.json est imbriqué au-delà de la profondeur autorisée.",
+      invalidJson: "Le fichier metadata.json contient un JSON invalide.",
+      readFailed: "Le fichier metadata.json n’a pas pu être lu complètement.",
+      streamUnavailable: "Peergos a renvoyé metadata.json sans flux lisible.",
+    };
+    const code = kind === "tooLarge" ? "MEDIA_METADATA_FILE_TOO_LARGE" : "MEDIA_METADATA_INVALID";
+    const error = new PeergosApiError(messages[kind] || messages.readFailed, status, endpoint, code);
+    if (kind === "tooLarge") error.limit = limit;
+    return error;
   }
 
   async function boundedPrivateJsonResponse(response, name, endpoint) {
@@ -463,10 +502,25 @@
     return folderListing(body, response, endpoint);
   }
 
-  async function readFile(grantId, relativePath) {
+  async function readFile(grantId, relativePath, options) {
+    const segments = safeSegments(relativePath || "", "relative path");
+    const isMetadata = segments[segments.length - 1] === "metadata.json";
+    const requestedLimit = options && Object.prototype.hasOwnProperty.call(options, "maxBytes")
+      ? options.maxBytes
+      : getMetadataFileBudget();
+    if (isMetadata && (!Number.isSafeInteger(requestedLimit) || requestedLimit <= 0)) {
+      throw new TypeError("Metadata read maxBytes must be a positive safe integer");
+    }
     const endpoint = grantUrl(grantId, relativePath);
     const response = await expectOk(endpoint, { method: "GET" });
-    return response.text();
+    if (!isMetadata) return response.text();
+    const limit = Math.min(getMetadataFileBudget(), requestedLimit);
+    const result = await boundedResponseText(response, endpoint, {
+      limit,
+      maxDepth: MAX_METADATA_JSON_DEPTH,
+      error: (kind, maxBytes, status, url) => metadataResponseError(kind, maxBytes, status, url),
+    });
+    return result.text;
   }
 
   function fileUrl(grantId, relativePath) {
@@ -567,6 +621,7 @@
     fileUrl,
     getDataBudget,
     getApiResponseBudget,
+    getMetadataFileBudget,
     uploadFileUrl: uploadGrantUrl,
     readData,
     writeData,
