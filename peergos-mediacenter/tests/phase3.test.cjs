@@ -366,10 +366,12 @@ test('browser code does not use dynamic evaluation or external script origins', 
 });
 
 function loadBrowserScript(relativePath, fetchImpl) {
-  const window = { fetch: fetchImpl };
+  const window = { fetch: fetchImpl, TextDecoder, TextEncoder };
   const context = {
     window,
     fetch: fetchImpl,
+    TextDecoder,
+    TextEncoder,
     URL,
     URLSearchParams,
     encodeURIComponent,
@@ -389,6 +391,85 @@ function jsonResponse(payload, status = 200) {
     status,
     json: async () => payload,
     text: async () => JSON.stringify(payload),
+  };
+}
+
+function streamedJsonResponse(bytes, {
+  contentLength = bytes.byteLength,
+  chunkBytes = 16384,
+  includeBody = true,
+  onRead = () => {},
+  onCancel = () => {},
+} = {}) {
+  let offset = 0;
+  const reader = {
+    async read() {
+      onRead();
+      if (offset >= bytes.byteLength) return { done: true, value: undefined };
+      const end = Math.min(bytes.byteLength, offset + chunkBytes);
+      const value = bytes.subarray(offset, end);
+      offset = end;
+      return { done: false, value };
+    },
+    async cancel(reason) { onCancel(reason); },
+  };
+  const headers = {
+    get(name) {
+      return name.toLowerCase() === 'content-length' && contentLength !== null
+        ? String(contentLength)
+        : null;
+    },
+  };
+  return {
+    ok: true,
+    status: 200,
+    headers,
+    body: includeBody ? { getReader() { return reader; }, async cancel(reason) { onCancel(reason); } } : null,
+    async json() { throw new Error('bounded private data must not call Response.json()'); },
+    async text() { throw new Error('bounded private data must not fall back to Response.text()'); },
+    reader,
+  };
+}
+
+function exactLengthPrivateData(name, byteLength) {
+  const prefix = name === 'catalog.json' ? '{"items":[],"padding":"' : '{"items":{},"padding":"';
+  const suffix = '"}';
+  const paddingBytes = byteLength - new TextEncoder().encode(prefix + suffix).byteLength;
+  assert.ok(paddingBytes >= 0, 'requested private-data fixture must fit its JSON wrapper');
+  const json = prefix + 'x'.repeat(paddingBytes) + suffix;
+  assert.equal(new TextEncoder().encode(json).byteLength, byteLength);
+  return new TextEncoder().encode(json);
+}
+
+function syntheticMediaCatalog(count) {
+  return {
+    items: Array.from({ length: count }, (_, index) => {
+      const title = 'Film ' + String(index + 1).padStart(5, '0');
+      const folderPath = 'Films/' + title;
+      const mediaPath = folderPath + '/' + title + '.mkv';
+      return {
+        id: 'synthetic-grant:' + mediaPath,
+        title,
+        type: 'movie',
+        year: null,
+        seasonNumber: null,
+        episodeNumber: null,
+        overview: '',
+        genres: [],
+        rating: null,
+        durationMinutes: null,
+        cast: [],
+        grantId: 'synthetic-grant',
+        relativePath: mediaPath,
+        folderPath,
+        mediaPath,
+        posterPath: '',
+        backdropPath: '',
+        videoFile: title + '.mkv',
+        subtitles: [],
+        children: [],
+      };
+    }),
   };
 }
 
@@ -963,6 +1044,186 @@ test('client handles picker cancellation and does not accept malformed grants', 
       { grantId: 'grant-1', path: '/Media', persist: true, write: false, granted: 1, stale: false },
     ]));
     assert.equal((await persistent.PeergosClient.requestGrant({ persist: true })).persist, true);
+  });
+});
+
+test('Media Center private JSON data reads and writes stay within adaptive byte budgets', async (t) => {
+  const mebibyte = 1024 * 1024;
+
+  await t.test('catalog and progress budgets adapt conservatively and remain hard capped', () => {
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => jsonResponse({}));
+    const cases = [
+      [undefined, 8, 1],
+      [1, 8, 1],
+      [2, 8, 1],
+      [3, 16, 2],
+      [6, 24, 4],
+      [16, 32, 8],
+    ];
+    for (const [deviceMemory, catalogMiB, progressMiB] of cases) {
+      window.navigator = deviceMemory === undefined ? {} : { deviceMemory };
+      assert.equal(window.PeergosClient.getDataBudget('catalog.json'), catalogMiB * mebibyte);
+      assert.equal(window.PeergosClient.getDataBudget('watch-progress.json'), progressMiB * mebibyte);
+    }
+    assert.throws(() => window.PeergosClient.getDataBudget('other.json'), /unsupported|private app data/i);
+  });
+
+  await t.test('10,000 scanner-shaped catalog items fit the conservative unknown profile for read and write', async () => {
+    let response;
+    const calls = [];
+    const window = loadBrowserScript('assets/js/peergos-client.js', async (_url, options = {}) => {
+      calls.push(options.method || 'GET');
+      return options.method === 'PUT' ? { ok: true, status: 204 } : response;
+    });
+    window.navigator = {};
+    const catalog = syntheticMediaCatalog(10000);
+    const serialized = JSON.stringify(catalog);
+    const bytes = new TextEncoder().encode(serialized);
+    const cap = window.PeergosClient.getDataBudget('catalog.json');
+    assert.ok(bytes.byteLength < cap, 'fixture should represent a realistic large catalog below the unknown-profile cap');
+
+    await window.PeergosClient.writeData('catalog.json', catalog);
+    response = streamedJsonResponse(bytes, { contentLength: bytes.byteLength, chunkBytes: 256 * 1024 });
+    const restored = await window.PeergosClient.readData('catalog.json');
+
+    assert.deepEqual(calls, ['PUT', 'GET']);
+    assert.equal(restored.items.length, 10000);
+    assert.equal(restored.items[0].title, 'Film 00001');
+    assert.equal(restored.items[9999].title, 'Film 10000');
+  });
+
+  await t.test('a chunked response exactly at the progress cap is accepted without Response.json()', async () => {
+    let response;
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    window.navigator = { deviceMemory: 2 };
+    const cap = window.PeergosClient.getDataBudget('watch-progress.json');
+    response = streamedJsonResponse(exactLengthPrivateData('watch-progress.json', cap), {
+      chunkBytes: 12001,
+      contentLength: cap,
+    });
+
+    const result = await window.PeergosClient.readData('watch-progress.json');
+    assert.equal(result.items && typeof result.items, 'object');
+    assert.equal(new TextEncoder().encode(JSON.stringify(result)).byteLength, cap);
+    assert.ok(response.reader);
+  });
+
+  await t.test('missing or underreported Content-Length does not bypass the actual cap and cancels the reader', async (t) => {
+    for (const [label, contentLength] of [['absent', null], ['underreported', 1]]) {
+      await t.test(label, async () => {
+        let response;
+        let reads = 0;
+        let cancels = 0;
+        const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+        window.navigator = { deviceMemory: 2 };
+        const cap = window.PeergosClient.getDataBudget('watch-progress.json');
+        response = streamedJsonResponse(exactLengthPrivateData('watch-progress.json', cap + 1), {
+          chunkBytes: 64 * 1024,
+          contentLength,
+          onRead() { reads += 1; },
+          onCancel() { cancels += 1; },
+        });
+
+        await assert.rejects(window.PeergosClient.readData('watch-progress.json'), (error) => {
+          assert.equal(error.code, 'PRIVATE_DATA_TOO_LARGE');
+          return true;
+        });
+        assert.ok(reads > 0, 'the implementation must count the actual streamed bytes');
+        assert.ok(cancels > 0, 'an oversized body should be cancelled promptly');
+      });
+    }
+  });
+
+  await t.test('an oversized Content-Length is rejected before reading the body', async () => {
+    let response;
+    let reads = 0;
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    window.navigator = { deviceMemory: 2 };
+    const cap = window.PeergosClient.getDataBudget('watch-progress.json');
+    response = streamedJsonResponse(new TextEncoder().encode('{"items":{}}'), {
+      contentLength: cap + 1,
+      onRead() { reads += 1; },
+    });
+
+    await assert.rejects(window.PeergosClient.readData('watch-progress.json'), (error) => error.code === 'PRIVATE_DATA_TOO_LARGE');
+    assert.equal(reads, 0, 'a trustworthy numeric over-limit hint is rejected before body consumption');
+  });
+
+  await t.test('an extremely fragmented response is cancelled after the chunk-count ceiling', async () => {
+    let response;
+    let reads = 0;
+    let cancels = 0;
+    const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+    window.navigator = { deviceMemory: 2 };
+    const bytes = new TextEncoder().encode('{"items":{},"padding":"' + 'x'.repeat(9000) + '"}');
+    response = streamedJsonResponse(bytes, {
+      chunkBytes: 1,
+      onRead() { reads += 1; },
+      onCancel() { cancels += 1; },
+    });
+
+    await assert.rejects(window.PeergosClient.readData('watch-progress.json'), (error) => error.code === 'PRIVATE_DATA_STREAM_TOO_FRAGMENTED');
+    assert.ok(reads <= 8193, 'the stream should be rejected close to its chunk-count ceiling');
+    assert.ok(cancels > 0, 'a fragmented body should be cancelled');
+  });
+
+  await t.test('missing streams, invalid UTF-8 and invalid JSON fail closed', async (t) => {
+    await t.test('missing response body', async () => {
+      let jsonCalls = 0;
+      const window = loadBrowserScript('assets/js/peergos-client.js', async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: null,
+        async json() { jsonCalls += 1; return { items: {} }; },
+        async text() { jsonCalls += 1; return '{"items":{}}'; },
+      }));
+      await assert.rejects(window.PeergosClient.readData('watch-progress.json'));
+      assert.equal(jsonCalls, 0, 'unbounded json/text fallbacks are forbidden');
+    });
+
+    await t.test('malformed UTF-8', async () => {
+      let response;
+      const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+      window.navigator = { deviceMemory: 2 };
+      response = streamedJsonResponse(Uint8Array.from([0x7b, 0x22, 0x69, 0x74, 0x65, 0x6d, 0x73, 0x22, 0x3a, 0x7b, 0x7d, 0x2c, 0x22, 0x78, 0x22, 0x3a, 0x22, 0xc3, 0x22, 0x7d]));
+      await assert.rejects(window.PeergosClient.readData('watch-progress.json'));
+    });
+
+    await t.test('malformed JSON', async () => {
+      let response;
+      const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+      window.navigator = { deviceMemory: 2 };
+      response = streamedJsonResponse(new TextEncoder().encode('{"items":'));
+      await assert.rejects(window.PeergosClient.readData('watch-progress.json'));
+    });
+
+    await t.test('invalid private-data shape', async () => {
+      let response;
+      const window = loadBrowserScript('assets/js/peergos-client.js', async () => response);
+      window.navigator = { deviceMemory: 2 };
+      response = streamedJsonResponse(new TextEncoder().encode('{"items":[]}'));
+      await assert.rejects(window.PeergosClient.readData('watch-progress.json'));
+    });
+  });
+
+  await t.test('writeData refuses oversized JSON before PUT and still accepts a valid small document', async () => {
+    let calls = [];
+    const window = loadBrowserScript('assets/js/peergos-client.js', async (url, options = {}) => {
+      calls.push({ url: String(url), options });
+      return { ok: true, status: 204 };
+    });
+    window.navigator = { deviceMemory: 2 };
+    const cap = window.PeergosClient.getDataBudget('watch-progress.json');
+    await assert.rejects(window.PeergosClient.writeData('watch-progress.json', {
+      items: {}, padding: 'x'.repeat(cap),
+    }), (error) => error.code === 'PRIVATE_DATA_TOO_LARGE');
+    assert.equal(calls.length, 0, 'an oversized object must not issue a PUT');
+
+    await window.PeergosClient.writeData('watch-progress.json', { items: {} });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.method, 'PUT');
+    assert.deepEqual(JSON.parse(calls[0].options.body), { items: {} });
   });
 });
 
@@ -3803,7 +4064,7 @@ function loadCatalogSaveHarness(options = {}) {
   ] : [];
   const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
     ...renderHomeInstrumentation,
-    '  window.__catalogSaveTestHooks = { state, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress };',
+    '  window.__catalogSaveTestHooks = { state, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress };',
     bootstrap,
   ].join('\n'));
   const context = {
@@ -4314,6 +4575,21 @@ test('Media Center caches derived category and resume lists until their source i
   assertCallsIncrease(before, after, 'replacing state.progress while the resume category is active');
   assert.deepEqual(libraryTitles(), ['Film 001', 'Music Beta', 'Serie Zulu'], 'the new progress identity adds and removes resumable titles');
   assert.equal(writes.length, 0, 'the complete sort and render sequence performs no PUT');
+});
+
+test('Media Center cache read failures preserve the catalogue already displayed', async () => {
+  const harness = loadCatalogSaveHarness();
+  const previousItems = [{
+    id: 'existing-item',
+    title: 'Catalogue déjà affiché',
+    grantId: 'synthetic-grant',
+    mediaPath: 'Films/existing.mkv',
+  }];
+  harness.hooks.state.items = previousItems;
+  harness.hooks.state.client = { async readData() { throw new Error('private data byte limit exceeded'); } };
+
+  assert.equal(await harness.hooks.loadCatalogCache(), false);
+  assert.strictEqual(harness.hooks.state.items, previousItems, 'a failed read must not replace the previously rendered catalogue');
 });
 
 test('Media Center keeps scan results visible and offers Retry when catalog persistence fails', async (t) => {
