@@ -250,6 +250,7 @@ function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [
     '#markdown': 'textarea', '#preview': 'div', '#save-note': 'button', '#save-as': 'button',
     '#new-note': 'button', '#choose-folder': 'button', '#write-folder': 'button', '#refresh': 'button',
     '#search': 'input', '#file-list': 'ul', '#file-count': 'p', '#status': 'p', '#save-mode': 'p',
+    '#background-save-feedback': 'p',
     '#file-pagination': 'nav', '#previous-page': 'button', '#next-page': 'button', '#page-indicator': 'p',
     '#doc-title': 'h1',
   };
@@ -1282,6 +1283,8 @@ test('Wiki paginates 4,000 notes and keeps the rendered list DOM strictly bounde
     'page changes have a polite live announcement');
   assert.match(html, /<(?:span|p)\b(?=[^>]*\bid="file-count")(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>/i,
     'filtered result counts are announced accessibly');
+  assert.match(html, /<(?:span|p)\b(?=[^>]*\bid="background-save-feedback")(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>/i,
+    'background write outcomes use a separate polite status region');
   assert.equal(previous.disabled, true, 'the first page disables previous');
   assert.equal(next.disabled, false);
   assert.match(indicator.textContent, /Page\s+1\s+sur\s+80/i);
@@ -1694,6 +1697,106 @@ test('Wiki keeps note B dirty and preserves its status when note A PUT fails', a
   assert.equal(saveButton.getAttribute('aria-busy'), null);
   assert.match(saveMode.textContent, /modifications non enregistrées/i,
     'B remains dirty after A’s request fails');
+});
+
+async function startBackgroundWriteScenario(method, gate) {
+  const harness = writableWikiHarness({
+    handleRequest(request) {
+      if (request.method === method) return gate.promise;
+    },
+  });
+  await initializeWritableWiki(harness);
+  await wikiNoteButton(harness, 'a.md').dispatch('click');
+  const editor = harness.elements.get('#markdown');
+  editor.value = '# A changed';
+  await editor.dispatch('input');
+
+  const action = method === 'PUT' ? '#save-note' : '#save-as';
+  const writing = harness.elements.get(action).dispatch('click');
+  await flushMicrotasksUntil(() => harness.requests.some((request) => request.method === method), `A’s ${method} has started`);
+
+  await wikiNoteButton(harness, 'b.md').dispatch('click');
+  editor.value = '# B dirty local text';
+  await editor.dispatch('input');
+  const feedback = harness.elements.get('#background-save-feedback');
+  assert.ok(feedback, 'the dedicated background-write status region exists');
+  assert.match(feedback.textContent, /a\.md/i, 'the in-flight announcement names the captured source note');
+  assert.match(feedback.textContent, /en cours|attente/i, 'the background write is announced while pending');
+  const writeCount = harness.requests.filter((request) => request.method === method).length;
+  await harness.elements.get(action).dispatch('click');
+  assert.equal(harness.requests.filter((request) => request.method === method).length, writeCount,
+    'a repeated action while A’s background write is pending cannot start a duplicate request');
+  if (method === 'POST') assert.equal(harness.prompts.length, 1, 'a repeated Save As action cannot reopen its filename prompt');
+
+  return {
+    harness,
+    editor,
+    feedback,
+    writing,
+    visibleState: {
+      title: harness.elements.get('#doc-title').textContent,
+      text: editor.value,
+      status: harness.elements.get('#status').textContent,
+      dirty: harness.elements.get('#save-mode').textContent,
+    },
+  };
+}
+
+function assertBackgroundWriteDidNotReplaceNoteB(scenario) {
+  const { harness, editor, visibleState } = scenario;
+  assert.equal(harness.elements.get('#doc-title').textContent, visibleState.title, 'A’s result cannot change B’s title');
+  assert.equal(visibleState.title, 'b.md');
+  assert.equal(editor.value, visibleState.text, 'A’s result cannot replace B’s editor text');
+  assert.equal(visibleState.text, '# B dirty local text');
+  assert.equal(harness.elements.get('#status').textContent, visibleState.status, 'A’s result cannot replace B’s navigation status');
+  assert.match(harness.elements.get('#save-mode').textContent, /modifications non enregistrées/i,
+    'B stays dirty and its Save mode continues to describe B');
+  assert.doesNotMatch(harness.elements.get('#save-mode').textContent, /a\.md|échec|erreur|enregistrée dans Peergos/i,
+    'A’s outcome is reported only in the dedicated background region');
+}
+
+test('Wiki announces a successful background PUT without changing dirty note B', async () => {
+  const putGate = deferred();
+  const scenario = await startBackgroundWriteScenario('PUT', putGate);
+  putGate.resolve(makeJsonResponse({}));
+  await scenario.writing;
+
+  assert.match(scenario.feedback.textContent, /a\.md/i);
+  assert.match(scenario.feedback.textContent, /enregistr|réussi|sauvegard/i, 'the separate region announces PUT success');
+  assertBackgroundWriteDidNotReplaceNoteB(scenario);
+});
+
+test('Wiki announces a failed background PUT without changing dirty note B', async () => {
+  const putGate = deferred();
+  const scenario = await startBackgroundWriteScenario('PUT', putGate);
+  putGate.reject(new Error('synthetic A PUT failure'));
+  await scenario.writing;
+
+  assert.match(scenario.feedback.textContent, /a\.md/i);
+  assert.match(scenario.feedback.textContent, /échec|échou|erreur|impossible/i, 'the separate region announces PUT failure');
+  assertBackgroundWriteDidNotReplaceNoteB(scenario);
+});
+
+test('Wiki announces a successful background Save As POST without changing dirty note B', async () => {
+  const postGate = deferred();
+  const scenario = await startBackgroundWriteScenario('POST', postGate);
+  postGate.resolve(makeJsonResponse({}));
+  await scenario.writing;
+
+  assert.match(scenario.feedback.textContent, /a\.md/i);
+  assert.match(scenario.feedback.textContent, /envoy|export|réussi|reçu/i, 'the separate region announces Save As success');
+  assertBackgroundWriteDidNotReplaceNoteB(scenario);
+});
+
+test('Wiki announces a failed background Save As POST without changing dirty note B', async () => {
+  const postGate = deferred();
+  const scenario = await startBackgroundWriteScenario('POST', postGate);
+  postGate.reject(new Error('synthetic A POST failure'));
+  await scenario.writing;
+
+  assert.match(scenario.feedback.textContent, /a\.md/i);
+  assert.match(scenario.feedback.textContent, /échec|échou|erreur|impossible/i, 'the separate region announces Save As failure');
+  assertBackgroundWriteDidNotReplaceNoteB(scenario);
 });
 
 test('Wiki prevents duplicate Save As POSTs and keeps edits made during the POST dirty', async () => {
