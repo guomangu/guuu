@@ -10,9 +10,16 @@ clic sur sa tuile ouvrait donc le sélecteur de création de fichier.
 Le correctif cumulatif `integrations/peergos-web-ui/cycle119.patch` reconnaît
 l’identité de la suite avec `guuuSuite.appName`. Pour cette tuile uniquement,
 il appelle directement `launchApp` et termine la méthode. Les autres applications
-conservent leurs branches de lancement. Les actions explicites sur les fichiers
-et dossiers restent disponibles dans les menus Peergos. Le manifeste et les
-autorisations de la suite restent inchangés.
+conservent leurs branches de lancement.
+
+Le contrôle `validatePermissions` de Peergos refuse normalement une action
+dossier lorsque le chemin ne désigne pas un dossier. Pour GUUU seul, un lancement sans chemin exige
+`READ_CHOSEN_FOLDER`. Une ouverture sur un fichier associé exige
+`EDIT_CHOSEN_FILE` et une correspondance dans les associations Peergos. Le
+menu « Ouvrir avec » inclut GUUU après cette correspondance. Les actions
+explicites sur les dossiers conservent le contrôle de lecture habituel. Aucun
+indicateur de dossier n’est simulé, afin de préserver les limites d’accès au
+chemin réel. Le manifeste et les autorisations restent inchangés.
 
 Sources consultées le 15 décembre 2026
 
@@ -52,7 +59,7 @@ sha256sum "$CANDIDATE"
 ```
 
 L’empreinte du correctif `cycle119.patch` est
-`2492b65869fb81234e55710f827fef9fa596cffa5de674a62324439e356589e0`.
+`5f68e302e2cb4693177d96ddfc1f105d10559747a4026386e67ecdad0cbb5ed0`.
 Le répertoire `server/webroot` doit être absent avant la construction.
 
 La construction utilise `ant ui`, recalcule les empreintes SRI et conserve les
@@ -74,3 +81,31 @@ configuration et une sauvegarde vérifiée de l’état local. Suivre la procéd
 de retour arrière du cycle 118 et préserver le volume et les blocs S3. Un seul
 serveur doit utiliser le volume à la fois. La construction ne valide pas les
 transferts ou la persistance S3.
+
+## Vérifier l’origine isolée de Peergos
+
+Les [applications personnalisées](https://book.peergos.org/features/apps.html)
+utilisent un nom d’hôte distinct, dérivé du chemin de l’application. La
+[documentation d’auto-hébergement](https://book.peergos.org/features/self.html)
+prévoit des enregistrements DNS pour la racine et le wildcard, un certificat
+couvrant le wildcard et la préservation du `Host` dans le proxy. Vérifier
+séparément la résolution du nom réel de l’application, la négociation TLS avec
+son SNI, puis la réponse HTTP de cette origine. Le proxy doit acheminer le nom
+sans le remplacer systématiquement par le domaine racine.
+
+Le bac à sable vérifie aussi `window.crossOriginIsolated`. Contrôler les en-têtes
+COOP/COEP et les ressources incorporées conformément au
+[guide d’isolation interorigines](https://web.dev/articles/cross-origin-isolation-guide).
+Un échec de résolution ou de TLS survient avant ces contrôles navigateur.
+
+Observations rapportées le 15 décembre 2026 par l’orchestrateur
+
+- Une requête DNS-over-HTTPS Google a retourné `179.237.104.200` pour la racine
+  et `NXDOMAIN` pour un nom témoin, avec une réponse SOA Infomaniak.
+- Un essai navigateur sur le nom réel a rencontré une réinitialisation TLS.
+  Le résolveur local a aussi présenté des adresses synthétiques `198.18.x`.
+- Un seul nom témoin ne suffit pas à conclure à l’absence globale de wildcard.
+  Vérifier la réponse autoritative et le certificat du nom réel avec son SNI.
+  Ces observations ne déterminent pas la configuration du VPS ni la cause exacte
+  de l’échec. La validation de l’isolation reste à faire après rétablissement
+  d’une réponse HTTPS valide.
