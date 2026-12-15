@@ -7,3 +7,5 @@ Le traitement attend une seconde entre les requêtes. Il s’arrête en cas de r
 Le traitement par lots concerne les films et séries. Les pistes audio utilisent les tags locaux et les métadonnées des fichiers de bibliothèque. Une recherche externe des pistes audio reste à développer. La recherche TMDb nécessite l’intégration native GUUU décrite dans le cycle 129 et un jeton valide. Le paquet autonome destiné à Peergos standard ne requiert aucun accès externe.
 
 Les tests déterministes couvrent les correspondances uniques, ambiguës et d’année différente, les chemins rejetés, les requêtes séquentielles, les limites de lot, les erreurs de service et l’annulation. Le test d’un compte TMDb valide reste nécessaire.
+
+Un essai Chromium sur une API et un catalogue synthétiques a vérifié la recherche, la sélection, l’effacement du jeton et l’écriture privée simulée. Pour le reproduire avec Playwright Core et Chromium, définir `PLAYWRIGHT_CORE` et `CHROMIUM_PATH` puis lancer `node tools/smoke_metadata_batch.cjs`. L’option `CHROMIUM_NO_SANDBOX=1` est réservée à un environnement de test qui exige cette option.
