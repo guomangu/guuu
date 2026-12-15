@@ -91,16 +91,18 @@ test('exit is authenticated, waits for upload guard, and never destroys the modu
     return new Promise(resolve => { resolveGuard = resolve; });
   }}};
   const before = s.sent.length;
-  await s.message({type: 'guuu-exit'}, {}, origin);
-  await s.message({type: 'guuu-exit'}, s.parent, 'https://evil.test');
+  for (const [source, eventOrigin, requestId] of [[{}, origin, 1], [s.parent, 'https://evil.test', 1],
+    [s.parent, origin, -1], [s.parent, origin, '1'], [s.parent, origin, undefined]])
+    await s.message({type: 'guuu-exit', requestId}, source, eventOrigin);
   assert.equal(s.sent.length, before);
-  const pending = s.message({type: 'guuu-exit'});
+  const pending = s.message({type: 'guuu-exit', requestId: 1});
   assert.equal(typeof resolveGuard, 'function');
-  assert.equal(s.sent.length, before);
+  assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-pending', requestId: 1}, target: origin});
+  assert.equal(s.sent.length, before + 1);
   assert.equal(frame.src, first);
   resolveGuard(false);
   await pending;
-  assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', allowed: false}, target: origin});
+  assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', requestId: 1, allowed: false}, target: origin});
   assert.equal(frame.src, first);
 });
 
@@ -108,15 +110,15 @@ test('exit of dirty Wiki honors cancellation and fails closed if its guard is mi
   const s = shell('?native=1&module=peergos-wiki');
   const frame = s.get('#module-frame'), first = frame.src;
   frame.contentWindow = {};
-  await s.message({type: 'guuu-exit'});
+  await s.message({type: 'guuu-exit', requestId: 1});
   assert.equal(s.sent.at(-1).data.allowed, false);
   frame.contentWindow = {GUUUModuleLifecycle: {async navigateFromShell() { return false; }}};
-  await s.message({type: 'guuu-exit'});
+  await s.message({type: 'guuu-exit', requestId: 2});
   assert.equal(s.sent.at(-1).data.allowed, false);
   assert.equal(frame.src, first);
   frame.contentWindow = {GUUUModuleLifecycle: {async navigateFromShell(action) { action(); return true; }}};
-  await s.message({type: 'guuu-exit'});
-  assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', allowed: true}, target: origin});
+  await s.message({type: 'guuu-exit', requestId: 3});
+  assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', requestId: 3, allowed: true}, target: origin});
   assert.equal(frame.src, first);
 });
 
@@ -127,12 +129,12 @@ test('guard rejection and concurrent exits cannot authorize a transition', async
   frame.contentWindow = {MediaCenterUploadNavigation: {navigateFromShell() {
     return new Promise((_, reject) => { rejectGuard = reject; });
   }}};
-  const pending = s.message({type: 'guuu-exit'});
-  await s.message({type: 'guuu-exit'});
-  assert.equal(s.sent.at(-1).data.allowed, false);
+  const pending = s.message({type: 'guuu-exit', requestId: 1});
+  await s.message({type: 'guuu-exit', requestId: 2});
+  assert.deepEqual(s.sent.at(-1).data, {type: 'guuu-exit-result', requestId: 2, allowed: false});
   rejectGuard(new Error('upload guard failed'));
   await pending;
-  assert.equal(s.sent.at(-1).data.allowed, false);
+  assert.deepEqual(s.sent.at(-1).data, {type: 'guuu-exit-result', requestId: 1, allowed: false});
   assert.equal(frame.src, first);
 });
 
@@ -140,13 +142,13 @@ test('native exit requires confirmation for transient tools; cancellation retain
   for (const id of [ids[1], ids[3]]) {
     const s = shell('?native=1&module=' + id);
     const frame = s.get('#module-frame'), first = frame.src;
-    const pending = s.message({type: 'guuu-exit'});
+    const pending = s.message({type: 'guuu-exit', requestId: 1});
     assert.equal(s.get('#navigation-confirm').open, true);
     await s.get('#navigation-cancel').dispatch('click');
     await pending;
-    assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', allowed: false}, target: origin});
+    assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', requestId: 1, allowed: false}, target: origin});
     assert.equal(frame.src, first);
-    const accepted = s.message({type: 'guuu-exit'});
+    const accepted = s.message({type: 'guuu-exit', requestId: 2});
     await s.get('#navigation-accept').dispatch('click');
     await accepted;
     assert.equal(s.sent.at(-1).data.allowed, true);
@@ -157,6 +159,6 @@ test('native exit requires confirmation for transient tools; cancellation retain
 test('standalone shell does not acknowledge native exit requests', async () => {
   const s = shell('?module=peergos-wiki');
   const before = s.sent.length;
-  await s.message({type: 'guuu-exit'});
+  await s.message({type: 'guuu-exit', requestId: 1});
   assert.equal(s.sent.length, before);
 });

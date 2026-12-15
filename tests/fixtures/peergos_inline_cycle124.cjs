@@ -106,42 +106,56 @@ test('sandbox wrapper authenticates exit and module messages in both directions'
   handler({source: host, origin: 'https://example.test', data: {type: 'ping'}});
   toHost.length = 0;
   const send = (source, origin, data) => handler({source, origin, data});
-  send({}, 'https://example.test', {type: 'guuu-exit'});
-  send(host, 'https://evil.test', {type: 'guuu-exit'});
-  send(frameWindow, 'https://evil.test', {type: 'guuu-exit-result', allowed: true});
-  send({}, location.origin, {type: 'guuu-exit-result', allowed: true});
-  send(frameWindow, location.origin, {type: 'guuu-exit-result', allowed: 'true'});
+  send({}, 'https://example.test', {type: 'guuu-exit', requestId: 1});
+  send(host, 'https://evil.test', {type: 'guuu-exit', requestId: 1});
+  send(frameWindow, 'https://evil.test', {type: 'guuu-exit-result', requestId: 1, allowed: true});
+  send({}, location.origin, {type: 'guuu-exit-result', requestId: 1, allowed: true});
+  send(frameWindow, location.origin, {type: 'guuu-exit-result', requestId: 1, allowed: 'true'});
+  send(frameWindow, location.origin, {type: 'guuu-exit-pending', requestId: -1});
+  send(host, 'https://example.test', {type: 'guuu-exit', requestId: '1'});
   send(host, 'https://example.test', {type: 'guuu-navigate', module: 'unknown'});
   assert.deepEqual(toFrame, []);
   assert.deepEqual(toHost, []);
-  send(host, 'https://example.test', {type: 'guuu-exit'});
+  send(host, 'https://example.test', {type: 'guuu-exit', requestId: 1});
   send(host, 'https://example.test', {type: 'guuu-navigate', module: ids[1]});
-  assert.deepEqual(toFrame, [[{type: 'guuu-exit'}, location.origin],
+  assert.deepEqual(toFrame, [[{type: 'guuu-exit', requestId: 1}, location.origin],
     [{type: 'guuu-navigate', module: ids[1]}, location.origin]]);
-  send(frameWindow, location.origin, {type: 'guuu-exit-result', allowed: false});
+  send(frameWindow, location.origin, {type: 'guuu-exit-pending', requestId: 1});
+  send(frameWindow, location.origin, {type: 'guuu-exit-result', requestId: 1, allowed: false});
   send(frameWindow, location.origin, {type: 'guuu-module', module: ids[7]});
-  assert.deepEqual(toHost, [[{action: 'guuu-exit-result', allowed: false}, 'https://example.test'],
+  assert.deepEqual(toHost, [[{action: 'guuu-exit-pending', requestId: 1}, 'https://example.test'],
+    [{action: 'guuu-exit-result', requestId: 1, allowed: false}, 'https://example.test'],
     [{action: 'guuu-module', module: ids[7]}, 'https://example.test']]);
   context.lastLoadParams = ['another_app'];
-  send(host, 'https://example.test', {type: 'guuu-exit'});
+  send(host, 'https://example.test', {type: 'guuu-exit', requestId: 2});
   assert.equal(toFrame.length, 2);
 });
 
-test('Vue sandbox emits only boolean exit results from its own frame and origin', () => {
-  const frameWindow = {};
-  const handler = method(sandbox, 'messageHandler', {document: {getElementById: () => ({contentWindow: frameWindow})}});
+test('Vue sandbox accepts only matching acknowledgements and boolean results from its own frame', () => {
+  const frameWindow = {}, cleared = [];
+  const handler = method(sandbox, 'messageHandler', {clearTimeout: timer => cleared.push(timer),
+    document: {getElementById: () => ({contentWindow: frameWindow})}});
   const events = [];
-  const ctx = {inline: true, isGuuuSuite: true, frameDomain: () => 'https://sandbox.example.test',
-    $emit(...args) { events.push(args); }};
+  const ctx = {inline: true, isGuuuSuite: true, guuuExitRequest: 2, guuuExitTimer: 42,
+    frameDomain: () => 'https://sandbox.example.test', $emit(...args) { events.push(args); }};
   const send = (source, origin, data) => handler.call(ctx, {source, origin, data});
-  send({}, ctx.frameDomain(), {action: 'guuu-exit-result', allowed: true});
-  send(frameWindow, 'null', {action: 'guuu-exit-result', allowed: true});
-  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', allowed: 'true'});
+  send({}, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: true});
+  send(frameWindow, 'null', {action: 'guuu-exit-result', requestId: 2, allowed: true});
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: 'true'});
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-pending', requestId: 1});
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 1, allowed: true});
   assert.deepEqual(events, []);
-  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', allowed: false});
+  assert.deepEqual(cleared, []);
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-pending', requestId: 2});
+  assert.deepEqual(cleared, [42]);
+  assert.equal(ctx.guuuExitTimer, null);
+  assert.equal(ctx.guuuExitRequest, 2, 'pending may last as long as the user needs');
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: false});
   assert.deepEqual(events, [['guuu-exit-result', false]]);
+  assert.equal(ctx.guuuExitRequest, null);
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: true});
   ctx.inline = false;
-  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', allowed: true});
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: true});
   assert.equal(events.length, 1);
 });
 
@@ -161,7 +175,7 @@ test('queued navigation waits for readiness; exit supersedes it and times out sa
   const messages = [], events = [];
   const frame = {postMessage(data, target) { messages.push([plain(data), target]); }};
   const ctx = {inline: true, isGuuuSuite: true, guuuReady: false, guuuQueuedExit: false,
-    guuuQueuedNavigation: null, flushGuuuNavigation: flush,
+    guuuQueuedNavigation: null, guuuExitRequest: null, guuuExitSequence: 0, flushGuuuNavigation: flush,
     frameDomain: () => 'https://sandbox.example.test',
     $emit(...args) { events.push(args); }, showError(message) { events.push(['error', message]); }};
   navigate.call(ctx, ids[1]);
@@ -171,7 +185,8 @@ test('queued navigation waits for readiness; exit supersedes it and times out sa
   assert.equal(ctx.guuuQueuedNavigation, null);
   ctx.guuuReady = true;
   flush.call(ctx);
-  assert.deepEqual(messages, [[{type: 'guuu-exit'}, ctx.frameDomain()]]);
+  assert.deepEqual(messages, [[{type: 'guuu-exit', requestId: 1}, ctx.frameDomain()]]);
+  assert.equal(request.call(ctx), false, 'a second exit cannot replace the active request');
   navigate.call(ctx, ids[2]);
   assert.deepEqual(messages.at(-1), [{type: 'guuu-navigate', module: ids[2]}, ctx.frameDomain()]);
   timeout();
