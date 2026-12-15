@@ -31,6 +31,7 @@
   const state = { grants: [], tracks: [], current: null, playbackStarted: false, saved: { items: {} }, savedReady: false, timer: null, ticker: null, scanPromise: null, scanPage: 1 };
   let pendingSaveBody = null;
   let savePump = null;
+  const pendingPositions = new Map();
 
   function status(message, kind = 'info') {
     const node = $('#status');
@@ -38,8 +39,8 @@
     node.dataset.kind = kind;
   }
 
-  function showSavedStateWarning() {
-    $('#saved-state-message').textContent = 'Impossible de charger votre progression. La lecture reste disponible, mais aucune position ni aucun signet ne sera enregistré avant une nouvelle tentative.';
+  function showSavedStateWarning(message = 'Impossible de charger votre progression. La lecture reste disponible, mais aucune position ni aucun signet ne sera enregistré avant une nouvelle tentative.') {
+    $('#saved-state-message').textContent = message;
     $('#saved-state-warning').hidden = false;
   }
 
@@ -473,6 +474,7 @@
 
     if (savePump) return savePump;
     savePump = (async () => {
+      let allSaved = true;
       while (pendingSaveBody !== null) {
         const body = pendingSaveBody;
         pendingSaveBody = null;
@@ -483,11 +485,13 @@
             body,
           });
         } catch (error) {
+          allSaved = false;
           status('La progression n’a pas pu être enregistrée dans les données privées de l’application.', 'error');
         }
       }
       savePump = null;
       if (pendingSaveBody !== null) return saveState();
+      return allSaved;
     })();
     return savePump;
   }
@@ -712,12 +716,45 @@
     return state.saved.items[key];
   }
 
+  function rememberPosition(track, position) {
+    if (!track || !Number.isFinite(position) || position < 0) return;
+    pendingPositions.set(itemKey(track), { positionSeconds: Math.floor(position), updatedAt: Date.now() });
+  }
+
+  function applyPendingPositions() {
+    const applied = [];
+    if (!state.savedReady) return applied;
+    for (const [key, update] of pendingPositions) {
+      const previous = state.saved.items[key];
+      if (previous && previous.updatedAt > update.updatedAt) {
+        pendingPositions.delete(key);
+        continue;
+      }
+      state.saved.items[key] = { bookmarks: [], ...previous, ...update };
+      applied.push([key, update]);
+    }
+    return applied;
+  }
+
+  async function flushPendingPositions() {
+    if (!state.savedReady) return false;
+    const applied = applyPendingPositions();
+    if (!applied.length) return true;
+    const saved = await saveState();
+    if (saved) {
+      for (const [key, update] of applied) {
+        if (pendingPositions.get(key) === update) pendingPositions.delete(key);
+      }
+    } else {
+      showSavedStateWarning('La progression reste en attente. Réessayez pour la fusionner avec les données privées.');
+    }
+    return saved;
+  }
+
   async function persistPosition() {
-    if (!state.savedReady || !state.current || !state.playbackStarted || !Number.isFinite($('#audio').currentTime)) return;
-    const saved = activeSaved();
-    saved.positionSeconds = Math.floor($('#audio').currentTime);
-    saved.updatedAt = Date.now();
-    await saveState();
+    if (!state.current || !state.playbackStarted || !Number.isFinite($('#audio').currentTime)) return;
+    rememberPosition(state.current, $('#audio').currentTime);
+    if (state.savedReady) await flushPendingPositions();
   }
 
   function formatTime(seconds) {
@@ -807,13 +844,14 @@
   async function retrySavedState() {
     const loaded = await loadState();
     if (!loaded) return;
+    applyPendingPositions();
     if (state.current) {
       const positionChanged = state.playbackStarted ? reconcileRetryPosition(state.current) : false;
       if (!state.playbackStarted && $('#audio').readyState >= 1) restoreSavedPosition(state.current);
       renderBookmarks();
-      if (positionChanged) await saveState();
+      if (positionChanged) rememberPosition(state.current, activeSaved().positionSeconds);
     }
-    status('Progression chargée.', 'success');
+    if (await flushPendingPositions()) status('Progression chargée.', 'success');
   }
 
   function prepareTrack(track, autoplay = false) {
@@ -877,7 +915,8 @@
     $('#audio').addEventListener('ended', async () => {
       if (!state.playbackStarted) return;
       state.playbackStarted = false;
-      const saved = activeSaved(); if (saved) { saved.positionSeconds = 0; await saveState(); }
+      rememberPosition(state.current, 0);
+      if (state.savedReady) await flushPendingPositions();
     });
     $('#add-bookmark').addEventListener('click', async () => {
       if (!state.current || !state.savedReady) return;
