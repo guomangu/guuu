@@ -241,7 +241,7 @@ index 0000000000000000000000000000000000000000..c136b357712a760d5c6b44707cb2e946
 +}
 +</style>
 diff --git a/src/components/sandbox/AppSandbox.vue b/src/components/sandbox/AppSandbox.vue
-index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..f3e25601a36b27b8af3f3ba492878e06ee0e6fd1 100644
+index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..4317afb80fc6513dd7f0c24a90d5ab6633039c00 100644
 --- a/src/components/sandbox/AppSandbox.vue
 +++ b/src/components/sandbox/AppSandbox.vue
 @@ -125,6 +125,11 @@
@@ -311,7 +311,35 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..f3e25601a36b27b8af3f3ba492878e06
          getMailboxPropertiesFile: function() {
              let that = this;
              let filePath = peergos.client.PathUtils.directoryToPath([this.mailboxFolderPrefix, this.MAILBOX_CONFIG_FILENAME]);
-@@ -767,7 +790,10 @@ module.exports = {
+@@ -695,11 +718,25 @@ module.exports = {
+                 console.log('App configured as NOT a FolderAction, but Path is a folder!');
+                 return false;
+             }
+-            if (props.folderAction && !this.isAppPathAFolder) {
++            // GUUU can start at its landing page or on an associated file.
++            // Keep the actual path and folder flags unchanged for permission checks.
++            const isGuuu = props.folderAction && !this.isAppPathAFolder &&
++                this.sandboxAppName === guuuSuite.appName && this.currentAppName === guuuSuite.appName &&
++                this.currentProps == null;
++            const isGuuuLaunch = isGuuu && this.currentFile == null && this.currentPath == null;
++            const isGuuuFile = isGuuu && this.currentFile != null &&
++                typeof this.currentPath === 'string' && this.currentPath.length > 0 &&
++                typeof this.appPath === 'string' && this.appPath.length > 0 &&
++                this.availableAppsForFile(this.currentFile).some(app => app.name === guuuSuite.appName);
++            if (isGuuuFile && !this.permissionsMap.get(this.PERMISSION_EDIT_CHOSEN_FILE)) {
++                console.log('GUUU file action requires EDIT_CHOSEN_FILE permission!');
++                return false;
++            }
++            if (props.folderAction && !this.isAppPathAFolder && !isGuuuLaunch && !isGuuuFile) {
+                 console.log('App configured as a FolderAction, but Path is not a folder!');
+                 return false;
+             }
+-            if (this.isAppPathAFolder) {
++            if (this.isAppPathAFolder || isGuuuLaunch) {
+                 if (!this.permissionsMap.get(this.PERMISSION_READ_CHOSEN_FOLDER)) {
+                     console.log('App configured as a FolderAction, but permission READ_CHOSEN_FOLDER not set!');
+                     return false;
+@@ -767,7 +804,10 @@ module.exports = {
                  that.closeSandbox();
              } else {
                  if ((e.origin === "null" || e.origin === that.frameDomain()) && e.source === iframe.contentWindow) {
@@ -323,7 +351,7 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..f3e25601a36b27b8af3f3ba492878e06
                          that.isIframeInitialised = true;
                      } else if (e.data.action == 'pageShown') {
                          that.pageShown = true;
-@@ -846,6 +872,8 @@ module.exports = {
+@@ -846,6 +886,8 @@ module.exports = {
                  let allowUnsafeEvalInCSP = that.permissionsMap.get(that.PERMISSION_CSP_UNSAFE_EVAL) != null;
                  let props = { appDevMode: appName === localAppDev, allowUnsafeEvalInCSP: allowUnsafeEvalInCSP, isPathWritable: that.isPathWritable(),
                      htmlAnchor: that.htmlAnchor == null ? "" : that.htmlAnchor, isAppGallery: that.isAppGalleryMode};
@@ -332,7 +360,7 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..f3e25601a36b27b8af3f3ba492878e06
                  let func = function() {
                      that.postMessage({type: 'init', appName: appName, appPath: that.appPath,
                      allowBrowsing: that.browserMode, theme: theme, chatId: that.currentChatId,
-@@ -4578,4 +4606,4 @@ module.exports = {
+@@ -4578,4 +4620,4 @@ module.exports = {
  }
  </script>
  <style>
@@ -362,6 +390,25 @@ index 0000000000000000000000000000000000000000..0975df3bc45c5df01529ba7012018b07
 +const installed = apps => Array.isArray(apps) && apps.some(app => app && app.name === appName && app.launchable === true && !app.template);
 +
 +module.exports = {appName, modules, isModule, installed};
+diff --git a/src/mixins/router/index.js b/src/mixins/router/index.js
+index 55a4054317a54b4c88ee0fa96b32dfda3b55f1ee..c98cd262c39c010491f355282c2016c722292512 100644
+--- a/src/mixins/router/index.js
++++ b/src/mixins/router/index.js
+@@ -1,3 +1,5 @@
++const guuuSuite = require("../../guuu-suite.js");
++
+ module.exports = {
+     methods: {
+         canonical(path){
+@@ -95,7 +97,7 @@ module.exports = {
+             let combinedMapping = currentFileExtensionMapping
+                 .concat(currentMimeTypeMapping)
+                 .concat(currentFileTypeMapping)
+-                .filter(a => !a.folderAction);
++                .filter(a => !a.folderAction || a.name === guuuSuite.appName);
+             let dedupedItems = [];
+             combinedMapping.forEach(item => {
+                 let foundIndex = dedupedItems.findIndex(v => v.name === item.name);
 diff --git a/src/views/Launcher.vue b/src/views/Launcher.vue
 index e8db142c38b11e209dd0951ca6c36052672ee081..137c043313bc3fcf8c495e5e114c771d29ffeaa7 100644
 --- a/src/views/Launcher.vue
