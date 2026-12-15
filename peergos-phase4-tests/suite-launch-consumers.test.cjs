@@ -18,7 +18,12 @@ function launch(app, contextPath, respond, configure = () => {}) {
   const audioActions = { loads: 0, plays: 0 };
   class Element {
     constructor(name) {
-      this.name = name; this.dataset = {}; this.style = {}; this.children = [];
+      this.name = name; this.dataset = {}; this.children = [];
+      this.style = {
+        setProperty(key, value) { this[key] = String(value); },
+        removeProperty(key) { const previous = this[key] || ''; delete this[key]; return previous; },
+        getPropertyValue(key) { return this[key] || ''; },
+      };
       this.listeners = new Map(); this.attributes = new Map(); this.value = '';
       this.textContent = ''; this.disabled = false; this.hidden = false;
       this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } };
