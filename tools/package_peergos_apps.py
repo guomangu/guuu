@@ -23,7 +23,7 @@ BASE = (
 )
 APP_SPECS: dict[str, tuple[str, frozenset[str], tuple[str, ...]]] = {
     "peergos-mediacenter": ("Peergos_MediaCenter", frozenset({"STORE_APP_DATA", "READ_CHOSEN_FOLDER"}),
-        (*BASE, "assets/js/peergos-client.js", "assets/js/scanner.js", "assets/js/upload-queue.js", "assets/js/upload-session-store.js")),
+        (*BASE, "assets/js/peergos-client.js", "assets/js/media-metadata.js", "assets/js/scanner.js", "assets/js/upload-queue.js", "assets/js/upload-session-store.js", "assets/img/tmdb-blue-short.svg")),
     "peergos-pdf-studio": ("Peergos_PDF_Studio", frozenset({"READ_CHOSEN_FOLDER"}),
         (*BASE, "THIRD_PARTY_NOTICES.md", "assets/js/resource-budget.js", "assets/vendor/pdf-lib.min.js")),
     "peergos-kanban": ("Peergos_Kanban", frozenset({"EDIT_CHOSEN_FILE", "STORE_APP_DATA"}),

@@ -847,6 +847,56 @@
     return result.text;
   }
 
+  // Read only the leading bytes required for embedded audio tags. A server
+  // ignoring Range is still bounded by the stream reader and cancelled.
+  async function readFilePrefix(grantId, relativePath, maxBytes = 65536) {
+    const limit = 65536;
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > limit) {
+      throw new TypeError("Invalid binary prefix limit");
+    }
+    const endpoint = grantUrl(grantId, relativePath);
+    const response = await expectOk(endpoint, {
+      method: "GET", headers: { Range: "bytes=0-" + (maxBytes - 1) },
+    });
+    if (response.status !== 200 && response.status !== 206) {
+      cancelResponseBody(response);
+      throw new Error("Invalid binary prefix response");
+    }
+    if (response.status === 206) {
+      const range = response.headers && response.headers.get("content-range");
+      const match = typeof range === "string" && /^bytes 0-(\d+)\/(\d+|\*)$/i.exec(range);
+      // Peergos 1.46 may align the initial Range to its own block size.
+      // Consume at most maxBytes even when the declared range is larger.
+      if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) < 0) {
+        cancelResponseBody(response);
+        throw new Error("Invalid binary prefix range");
+      }
+    }
+    if (!response.body || typeof response.body.getReader !== "function") {
+      cancelResponseBody(response);
+      throw new Error("Binary prefix stream unavailable");
+    }
+    const reader = response.body.getReader();
+    const bytes = new Uint8Array(maxBytes);
+    let length = 0;
+    let complete = false;
+    let chunks = 0;
+    try {
+      while (length < maxBytes) {
+        const part = await reader.read();
+        if (part.done) { complete = true; break; }
+        if (!ArrayBuffer.isView(part.value) || ++chunks > 2048) throw new Error("Invalid binary prefix stream");
+        const chunk = new Uint8Array(part.value.buffer, part.value.byteOffset, part.value.byteLength);
+        const count = Math.min(chunk.byteLength, maxBytes - length);
+        bytes.set(chunk.subarray(0, count), length);
+        length += count;
+      }
+    } finally {
+      if (!complete) { try { await reader.cancel(); } catch (_) { /* best effort */ } }
+    }
+    return bytes.subarray(0, length);
+  }
+
   function fileUrl(grantId, relativePath) {
     return grantUrl(grantId, relativePath);
   }
@@ -991,6 +1041,7 @@
     listFolder,
     listUploadFolder,
     readFile,
+    readFilePrefix,
     fileUrl,
     chosenFileUrl,
     probeFile,
