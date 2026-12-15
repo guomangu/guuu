@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T05:44:44+01:00_
+_Dernière mise à jour : 2026-12-15T14:28:21+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -278,3 +278,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Candidat 119 déployé avec sauvegarde cohérente et retour arrière conservé. DNS/TLS wildcard et huit modules vérifiés dans BrowserOS sur guuu.fr. Aller-retour Drive synthétique 2 Mio SHA-256 identique, trois blocs S3 récents relus et contrôlés. Corrélation temporelle des blocs uniquement, redémarrage complet non testé. Services systemd actifs et activés, 10/10 suites après ajout des tests du superviseur.
 - [-] **Cycle 123 — Vérifier la route API publique** (`BLOCKED` — 2026-12-15T05:44:44+01:00)
   - GET /api/v0/blockstore/props renvoie 200 sur guuu.fr et 404 sur api.guuu.fr avec TLS valide. Le serveur Peergos renvoie respectivement 200 et 404 selon le Host. Reprendre après vérification sur Zoraxy de la règle explicite api.guuu.fr vers 10.8.0.4:3333 avec Host guuu.fr, prioritaire au wildcard. Configuration VPS inaccessible depuis ce poste. Voir QA_CYCLE122.md.
+- [x] **Cycle 124 — Navigation native intégrée et mise en production Peergos 1.46** (`DONE` — 2026-12-15T14:28:21+01:00)
+  - Peergos 1.46 et suite 1.0.3 publiés sur guuu.fr. Huit entrées natives ouvertes en ligne, affichage intégré vérifié, 10/10 suites et revue BrowserOS isolée réussies. Services actifs et activés, sauvegarde locale vérifiée, trois blocs S3 récents relus avec empreinte valide. La route api.guuu.fr refuse toujours son Host pour le contrôle blockstore, suivi au cycle 123. Voir DEPLOIEMENT_CYCLE124.md.
