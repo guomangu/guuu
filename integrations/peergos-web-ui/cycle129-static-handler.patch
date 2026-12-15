@@ -1,0 +1,20 @@
+--- a/src/peergos/server/net/StaticHandler.java
++++ b/src/peergos/server/net/StaticHandler.java
+@@ -201,12 +201,17 @@
+                         "frame-ancestors 'self' " + this.host + ";" +
+                         // peergos-drop: is served by the flatpak desktop app itself, for files dragged in from outside
+                         "connect-src 'self' " + this.host + " peergos-drop:" +
++                        (isSubdomain && path.equals("apps/sandbox/guuu-sw-sandbox.js") ? " https://api.themoviedb.org" : "") +
+                         (isSubdomain ? "" : blockstoreDomain.stream().map(d -> " https://" + d).collect(Collectors.joining())) + ";" +
+                         "media-src 'self' " + this.host + " blob:;" +
+                         "img-src 'self' " + this.host + " data: blob:;" +
+                         "object-src 'none';"
+                 );
+             }
++            // Only the GUUU service worker may connect to the metadata API.
++            if (isSubdomain && path.equals("apps/sandbox/guuu-sw-sandbox.js"))
++                httpExchange.getResponseHeaders().set("Connection-Allowlist", "(\"https://api.themoviedb.org/*\" response-origin)");
++
+             // Enable COEP, CORP, COOP
+             httpExchange.getResponseHeaders().set("Cross-Origin-Embedder-Policy", "require-corp");
+             httpExchange.getResponseHeaders().set("Cross-Origin-Resource-Policy", isSubdomain ? "cross-origin" : "same-origin");

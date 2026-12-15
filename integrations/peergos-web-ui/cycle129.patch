@@ -1,0 +1,174 @@
+diff --git a/apps/sandbox/guuu-sw-sandbox.js b/apps/sandbox/guuu-sw-sandbox.js
+index 6938460..11d3abc 100644
+--- a/apps/sandbox/guuu-sw-sandbox.js
++++ b/apps/sandbox/guuu-sw-sandbox.js
+@@ -503,6 +503,110 @@ let SANDBOX_HEADERS = [
+     ['x-content-type-options', 'nosniff'],
+     ['permissions-policy', 'interest-cohort=(), geolocation=(), gyroscope=(), magnetometer=(), accelerometer=(), microphone=(), camera=(self), fullscreen=(self)']
+ ];
++// GUUU-only metadata access. The ordinary Peergos sandbox remains unchanged.
++const GUUU_TMDB_MAX_BYTES = 1024 * 1024;
++let guuuTmdbActive = 0;
++function guuuTmdbError(status) {
++    return new Response(JSON.stringify({error: 'Metadata request unavailable'}), {
++        status, headers: {'Content-Type': 'application/json', 'Cache-Control': 'no-store',
++            'X-Content-Type-Options': 'nosniff'}
++    });
++}
++async function guuuTmdbResponse(event, inst, requestedResource) {
++    if (inst.appName !== 'peergos_guuu' || inst.tile || !event.clientId ||
++        clientInstances.get(event.clientId) !== inst.id ||
++        requestedResource.origin !== self.location.origin ||
++        event.request.method !== 'GET') return guuuTmdbError(403);
++    const client = await self.clients.get(event.clientId).catch(() => null);
++    let source;
++    try { source = client && client.type === 'window' ? new URL(client.url) : null; }
++    catch (e) { return guuuTmdbError(403); }
++    if (!source || source.origin !== requestedResource.origin ||
++        source.pathname !== '/modules/peergos-mediacenter/assets/index.html' ||
++        source.searchParams.getAll('pgi').length !== 1 || source.searchParams.get('pgi') !== inst.id)
++        return guuuTmdbError(403);
++
++    const match = /^\/guuu-tmdb\/3\/(?:search\/(movie|tv)|(movie|tv)\/([1-9]\d{0,8}))$/.exec(requestedResource.pathname);
++    if (!match) return guuuTmdbError(400);
++    const search = Boolean(match[1]);
++    const allowed = search ? ['query', 'language'] : ['language', 'append_to_response'];
++    const params = requestedResource.searchParams;
++    if ([...params.keys()].some(key => !allowed.includes(key) || params.getAll(key).length !== 1) ||
++        params.getAll('language').length !== 1 || !/^[a-z]{2}(?:-[A-Z]{2})?$/.test(params.get('language')))
++        return guuuTmdbError(400);
++    if (search && (params.getAll('query').length !== 1 || !params.get('query').trim() ||
++        params.get('query').length > 200 || /[\u0000-\u001f\u007f]/.test(params.get('query'))))
++        return guuuTmdbError(400);
++    if (!search && params.has('append_to_response') && params.get('append_to_response') !== 'credits')
++        return guuuTmdbError(400);
++    const authorization = event.request.headers.get('Authorization') || '';
++    if (!/^Bearer [A-Za-z0-9._-]{8,512}$/.test(authorization)) return guuuTmdbError(401);
++    if (guuuTmdbActive >= 4) return guuuTmdbError(429);
++
++    const remote = new URL('https://api.themoviedb.org/3/' +
++        (search ? 'search/' + match[1] : match[2] + '/' + match[3]));
++    remote.searchParams.set('language', params.get('language'));
++    if (search) remote.searchParams.set('query', params.get('query').trim());
++    if (!search && params.has('append_to_response')) remote.searchParams.set('append_to_response', 'credits');
++    const controller = new AbortController();
++    const abort = () => controller.abort();
++    event.request.signal.addEventListener('abort', abort, {once: true});
++    if (event.request.signal.aborted) abort();
++    const timer = setTimeout(abort, 15000);
++    guuuTmdbActive++;
++    try {
++        const response = await fetch(remote.href, {
++            method: 'GET', headers: {Authorization: authorization, Accept: 'application/json'},
++            credentials: 'omit', redirect: 'error', cache: 'no-store',
++            referrerPolicy: 'no-referrer', signal: controller.signal
++        });
++        const discard = () => { if (response.body) response.body.cancel().catch(() => {}); };
++        if (!response.ok) {
++            discard();
++            return guuuTmdbError([401, 403, 429].includes(response.status) ? response.status : 502);
++        }
++        if (!/^application\/json(?:;|$)/i.test(response.headers.get('Content-Type') || '') || !response.body) {
++            discard();
++            return guuuTmdbError(502);
++        }
++        const length = response.headers.get('Content-Length');
++        if (length && (!/^\d+$/.test(length) || Number(length) > GUUU_TMDB_MAX_BYTES)) {
++            discard();
++            return guuuTmdbError(502);
++        }
++        const reader = response.body.getReader();
++        const chunks = [];
++        let size = 0;
++        while (true) {
++            const part = await reader.read();
++            if (part.done) break;
++            if (!(part.value instanceof Uint8Array) || chunks.length >= 4096) {
++                await reader.cancel().catch(() => {});
++                return guuuTmdbError(502);
++            }
++            size += part.value.byteLength;
++            if (size > GUUU_TMDB_MAX_BYTES) {
++                await reader.cancel().catch(() => {});
++                return guuuTmdbError(502);
++            }
++            chunks.push(part.value);
++        }
++        const body = new Uint8Array(size);
++        let offset = 0;
++        for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
++        return new Response(body, {status: 200, headers: {
++            'Content-Type': 'application/json', 'Cache-Control': 'no-store',
++            'X-Content-Type-Options': 'nosniff'
++        }});
++    } catch (e) {
++        return guuuTmdbError(controller.signal.aborted ? 408 : 502);
++    } finally {
++        clearTimeout(timer);
++        event.request.signal.removeEventListener('abort', abort);
++        guuuTmdbActive--;
++    }
++}
++
+ function appResponse(event, inst) {
+     const url = event.request.url;
+     let appName = inst.appName;
+@@ -531,6 +635,8 @@ function appResponse(event, inst) {
+     let filePath = appName === 'peergos_guuu' ? decodeSegments(requestedResource.pathname) :
+         decodeURI(requestedResource.pathname);
+     if (filePath == null) return new Response('Bad path', {status: 400});
++    if (appName === 'peergos_guuu' && (filePath === '/guuu-tmdb' || filePath.startsWith('/guuu-tmdb/')))
++        return guuuTmdbResponse(event, inst, requestedResource);
+     if (event.request.mode === 'navigate' && event.request.method == 'GET' && filePath.startsWith('/peergos/') && !filePath.startsWith('/peergos/recommended-apps/')) {
+         respHeaders.push(['Content-type', 'text/html']);
+         respHeaders.push(['content-security-policy', csp]);
+diff --git a/apps/sandbox/init-sw-sandbox.js b/apps/sandbox/init-sw-sandbox.js
+index 7fe77a5..3a7c463 100644
+--- a/apps/sandbox/init-sw-sandbox.js
++++ b/apps/sandbox/init-sw-sandbox.js
+@@ -13,6 +13,28 @@ let keepAlive = sw => {
+   }, 27E4) // 4.5min
+ }
+ 
++// A scope can already have an active worker for the previous release. Wait
++// for the requested script before handing it the sandbox's private port.
++function waitForSandboxWorker(registration, expected) {
++    if (registration.active && registration.active.scriptURL === expected) return Promise.resolve(registration);
++    const worker = registration.installing || registration.waiting;
++    if (!worker || worker.scriptURL !== expected) return Promise.reject(new Error('Sandbox worker unavailable'));
++    return new Promise((resolve, reject) => {
++        const finish = (error) => {
++            clearTimeout(timer);
++            worker.removeEventListener('statechange', onState);
++            if (error) reject(error); else resolve(registration);
++        };
++        const onState = () => {
++            if (worker.state === 'activated') finish();
++            else if (worker.state === 'redundant') finish(new Error('Sandbox worker replaced'));
++        };
++        const timer = setTimeout(() => finish(new Error('Sandbox worker activation timed out')), 15000);
++        worker.addEventListener('statechange', onState);
++        onState();
++    });
++}
++
+ // message event is the first thing we need to setup a listner for
+ // don't want the opener to do a random timeout - instead they can listen for
+ // the ready event
+@@ -28,7 +50,15 @@ window.onmessage = event => {
+     // So they can talk directly, so we don't have to be "the middle man" any
+     // longer
+     navigator.serviceWorker.getRegistration('./').then(swReg => {
+-		return swReg || navigator.serviceWorker.register('sw-sandbox.js', {scope: './'})
++		// A dedicated, fixed worker is registered only for the GUUU app.
++        const disposition = data && data.headers && data.headers['Content-Disposition'];
++        const guuu = disposition === "attachment; filename*=UTF-8''peergos_guuu";
++        const script = guuu ? 'guuu-sw-sandbox.js' : 'sw-sandbox.js';
++        const expected = new URL(script, window.location.href).href;
++        const existing = swReg && (swReg.active || swReg.installing || swReg.waiting);
++        const registration = existing && existing.scriptURL === expected ? Promise.resolve(swReg) :
++            navigator.serviceWorker.register(script, {scope: './'});
++        return registration.then(reg => waitForSandboxWorker(reg, expected))
+     }).then(swReg => {
+ 		// This sends the message data as well as transferring
+ 		// messageChannel.port2 to the service worker. The service worker can
