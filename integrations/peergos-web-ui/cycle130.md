@@ -40,7 +40,7 @@ python3 tools/assemble_peergos_cycle130.py \
   --assets /tmp/guuu-suite-130/upload/peergos-guuu-suite/assets \
   --static-handler-source /chemin/StaticHandler.java \
   --output /chemin/Peergos-cycle130.jar
-node --test tests/test_cast_native_policy.cjs
+node --test peergos-phase4-tests/native-cast-policy-cycle130.test.cjs
 java --class-path /chemin/Peergos-cycle130.jar \
   integrations/peergos-web-ui/VerifyCycle130Headers.java
 ```

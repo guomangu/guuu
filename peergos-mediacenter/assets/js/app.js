@@ -83,8 +83,16 @@
   function receiverAddress() {
     try {
       const current = new URL(window.location.href);
-      if (current.hostname === 'guuu.fr' || current.hostname.endsWith('.guuu.fr')) {
-        return 'https://guuu.fr/guuu-cast/';
+      const controller = window.navigator?.serviceWorker?.controller;
+      const script = controller && new URL(controller.scriptURL, current);
+      // Peergos places the app sandbox on one subdomain of the host.
+      // The public receiver lives on that host and needs no app session.
+      if (script?.origin === current.origin && script.pathname === '/guuu-sw-sandbox.js'
+        && current.pathname === '/modules/peergos-mediacenter/assets/index.html'
+        && (current.hostname.split('.').length >= 3 || current.hostname.endsWith('.localhost'))
+        && !/^\d+(?:\.\d+){3}$/.test(current.hostname)) {
+        const host = current.host.slice(current.host.indexOf('.') + 1);
+        return new URL('/guuu-cast/', current.protocol + '//' + host).href;
       }
       return new URL('cast-receiver.html', current).href;
     } catch { return ''; }

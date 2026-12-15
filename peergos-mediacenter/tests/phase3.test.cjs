@@ -3993,6 +3993,7 @@ test('cast source requires an explicit fingerprint confirmation and clears the s
   const fingerprint = 'a'.repeat(64);
   let finishStart;
   window.location = { href: 'https://sandbox.guuu.fr/modules/peergos-mediacenter/assets/index.html?pgi=' + 'b'.repeat(32) };
+  window.navigator = { serviceWorker: { controller: { scriptURL: 'https://sandbox.guuu.fr/guuu-sw-sandbox.js' } } };
   window.isSecureContext = true;
   window.crypto = { subtle: {} };
   window.RTCPeerConnection = function () {};
