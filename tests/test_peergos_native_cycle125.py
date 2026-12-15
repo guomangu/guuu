@@ -46,6 +46,8 @@ class NativeCycle125Tests(unittest.TestCase):
             self.run_checked(["git", "apply", str(PATCH)], root)
             output = self.run_checked(["node", str(FIXTURES / "peergos_native_cycle125.cjs"), str(root)])
             self.assertIn("# fail 0", output)
+            routes = self.run_checked(["node", str(FIXTURES / "peergos_api_routes_cycle125.cjs"), str(ROOT), str(root)])
+            self.assertIn("# fail 0", routes)
 
     def test_direct_module_navigation_and_guard_behavior(self):
         output = self.run_checked(["node", str(FIXTURES / "guuu_native_cycle125.cjs"), str(ROOT)])
