@@ -45,7 +45,8 @@ def build_suites(
     suites = [
         Suite(
             "Media Center Phase 3",
-            (node, "--test", "peergos-mediacenter/tests/phase3.test.cjs"),
+            (node, "--test", "peergos-mediacenter/tests/phase3.test.cjs",
+             "peergos-mediacenter/tests/cycle125-chosen-file-url.test.cjs"),
         ),
         Suite(
             "Calendar release catalog",
@@ -103,7 +104,8 @@ def build_suites(
         Suite(
             "Peergos native launcher regression",
             (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_peergos_launcher_cycle119",
-             "tests.test_peergos_release_runner", "tests.test_peergos_inline_cycle124"),
+             "tests.test_peergos_release_runner", "tests.test_peergos_inline_cycle124",
+             "tests.test_peergos_native_cycle125"),
         ),
     ]
 

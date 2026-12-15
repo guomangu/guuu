@@ -371,7 +371,7 @@ function kanbanAppHarness({
       ? options.chunkSize
       : Number.isSafeInteger(chunkSize) && chunkSize > 0 ? chunkSize : Math.max(1, bytes.byteLength || 1);
     const metrics = { jsonCalls: 0, textCalls: 0, readCalls: 0, cancelCalls: 0 };
-    const headers = new Map(Object.entries(options.headers || {}).map(([name, value]) => [name.toLowerCase(), String(value)]));
+    const headers = new Map(Object.entries({ ETag: '"fixture-v1"', ...options.headers }).map(([name, value]) => [name.toLowerCase(), String(value)]));
     let offset = 0;
     const body = omitBody || options.omitBody ? null : new ReadableStream({
       pull(controller) {
@@ -491,7 +491,7 @@ function calendarStreamResponse(body, {
   missingBody = false,
 } = {}) {
   const bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body || []);
-  const normalizedHeaders = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), String(value)]));
+  const normalizedHeaders = new Map(Object.entries({ ETag: '"fixture-v1"', ...headers }).map(([name, value]) => [name.toLowerCase(), String(value)]));
   const metrics = { cancelCalls: 0, chunks: 0, jsonCalls: 0, textCalls: 0, bytes: 0 };
   let offset = 0;
   let emptyChunks = emptyChunksBeforeData;
@@ -747,6 +747,7 @@ function calendarEditorHarness({
   const requests = [];
   const responseMetrics = [];
   let data = JSON.parse(JSON.stringify(stored));
+  let hasWritten = false;
   let exportedICS = '';
   const dataUrl = '/peergos-api/v0/data/calendar.json';
   const saveUrl = '/peergos-api/v0/save/calendar.ics';
@@ -754,7 +755,7 @@ function calendarEditorHarness({
     const request = { url: String(url), method: options.method || 'GET', body: options.body, headers: options.headers || {} };
     requests.push(request);
     if (request.url === dataUrl && request.method === 'GET') {
-      const state = calendarStreamResponse(stateBody === undefined ? JSON.stringify(data) : stateBody, {
+      const state = calendarStreamResponse(stateBody === undefined || hasWritten ? JSON.stringify(data) : stateBody, {
         status: stateStatus,
         headers: stateHeaders,
         chunkSize: stateChunkSize,
@@ -765,7 +766,7 @@ function calendarEditorHarness({
       return state.response;
     }
     if (request.url === dataUrl && request.method === 'PUT') {
-      if (dataPutStatus >= 200 && dataPutStatus < 300) data = JSON.parse(request.body);
+      if (dataPutStatus >= 200 && dataPutStatus < 300) { data = JSON.parse(request.body); hasWritten = true; }
       return { ok: dataPutStatus >= 200 && dataPutStatus < 300, status: dataPutStatus, json: async () => ({}) };
     }
     if (request.url === saveUrl && request.method === 'PUT') {
@@ -1816,6 +1817,8 @@ test('failed Kanban imports stay read-only, never autosave a blank board, and re
   const failed = kanbanAppHarness({
     search: '?path=%2Fmissing%2Fbroken.kanban',
     fileStatus: 500,
+    privateStatus: 200,
+    privateBoard: { board: { title: 'Existing', columns: [] } },
     confirmResponses: [false, true],
   });
   await failed.initialize();
@@ -1872,7 +1875,7 @@ test('failed Kanban imports stay read-only, never autosave a blank board, and re
 
   const beforeCancel = failed.elements.get('#board-title').textContent;
   await failed.elements.get('#new-board').dispatch('click');
-  assert.equal(failed.fetchCalls.length, 1, 'canceling confirmation does not write private board data');
+  assert.deepEqual(failed.fetchCalls.map(({ method }) => method), ['GET', 'GET'], 'canceling confirmation only checks the private board');
   assert.equal(failed.elements.get('#board-title').textContent, beforeCancel);
   assert.equal(failed.confirmMessages.length, 1);
 
@@ -1999,7 +2002,7 @@ function podcasterHarness({
       : Math.max(1, bytes.byteLength || 1);
     let offset = 0;
     const metrics = { jsonCalls: 0, textCalls: 0, cancelCalls: 0, readCalls: 0 };
-    const responseHeaders = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), String(value)]));
+    const responseHeaders = new Map(Object.entries({ ETag: '"fixture-v1"', ...headers }).map(([name, value]) => [name.toLowerCase(), String(value)]));
     const stream = new ReadableStream({
       pull(controller) {
         metrics.readCalls += 1;
@@ -2024,6 +2027,7 @@ function podcasterHarness({
     };
     return result;
   };
+  let writtenState = null;
   const fetch = async (url, options = {}) => {
     fetchCalls.push({ url, options });
     if (typeof onFetch === 'function') {
@@ -2031,13 +2035,15 @@ function podcasterHarness({
       if (overridden !== undefined) return overridden;
     }
     if (url.endsWith('/data/audiobooks-state.json')) {
-      if (options.method !== 'PUT' && typeof onStateLoad === 'function') {
-        return onStateLoad({ url, options, response });
+      if (options.method !== 'PUT') {
+        if (writtenState !== null) return response(200, writtenState);
+        if (typeof onStateLoad === 'function') return onStateLoad({ url, options, response });
+        return response(404);
       }
-      if (options.method === 'PUT' && typeof onStateWrite === 'function') {
-        return onStateWrite({ url, options, response });
-      }
-      return response(options.method === 'PUT' ? 200 : 404);
+      const result = typeof onStateWrite === 'function'
+        ? await onStateWrite({ url, options, response }) : response(200);
+      if (result.ok) writtenState = JSON.parse(options.body);
+      return result;
     }
     if (url.endsWith('/grants/')) return response(200, grants);
     if (url.endsWith(`/folder/${grants[0]?.grantId}/`)) return response(200, { files, subFolders: [] });

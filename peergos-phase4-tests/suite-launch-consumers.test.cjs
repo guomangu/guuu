@@ -92,7 +92,7 @@ function launch(app, contextPath, respond, configure = () => {}) {
   };
 }
 
-function json(value, status = 200) { return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } }); }
+function json(value, status = 200) { return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json', ETag: '"fixture-v1"' } }); }
 function text(value) { return new Response(value, { status: 200 }); }
 
 test('Kanban launch reads the selected board with encoded segments and only writes after an edit', async () => {
@@ -297,6 +297,7 @@ test('Media Center offers explicit playback of the selected file without saving 
   const app = launch('peergos-mediacenter', '/alice/Vidéos/Film #1.mp4', () => {}, ({ window }) => {
     window.PeergosClient = {
       init: async () => ({ grants: [] }), listGrants: async () => [],
+      chosenFileUrl: (file, page) => new URL('/' + file.slice(1).split('/').map(encodeURIComponent).join('/'), new URL(page).origin).href,
       readData: async (name) => { dataCalls.push(['read', name]); return {}; },
       writeData: async (name) => { dataCalls.push(['write', name]); },
     };
@@ -309,7 +310,7 @@ test('Media Center offers explicit playback of the selected file without saving 
   assert.equal(app.audioActions.plays, 0);
   await play.dispatch('click');
   const player = app.node('#video-player');
-  assert.equal(player.src, `https://suite.example.test${API}/alice/Vid%C3%A9os/Film%20%231.mp4`);
+  assert.equal(player.src, 'https://suite.example.test/alice/Vid%C3%A9os/Film%20%231.mp4');
   player.onloadedmetadata();
   player.onplay();
   player.currentTime = 20;
