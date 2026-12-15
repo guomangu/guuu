@@ -34,7 +34,9 @@ EXPECTED_PERMISSIONS: dict[str, frozenset[str]] = {
     "peergos-wiki": frozenset({"EDIT_CHOSEN_FILE", "READ_CHOSEN_FOLDER"}),
 }
 SUITE_APP = "peergos-guuu-suite"
-SUITE_PERMISSIONS = frozenset().union(*EXPECTED_PERMISSIONS.values())
+ACTIVE_SUITE_MODULES = ("peergos-mediacenter", "peergos-comic-reader")
+SUITE_PERMISSIONS = frozenset().union(*(EXPECTED_PERMISSIONS[name] for name in ACTIVE_SUITE_MODULES))
+LEGACY_SUITE_PERMISSIONS = frozenset().union(*EXPECTED_PERMISSIONS.values())
 AUDITED_APPS = frozenset(EXPECTED_PERMISSIONS) | {SUITE_APP}
 
 KNOWN_PERMISSIONS = frozenset(
@@ -181,7 +183,40 @@ def _has_method(source: str, method: str) -> bool:
     return re.search(rf"\bmethod\s*:\s*['\"]{re.escape(method)}['\"]", source) is not None
 
 
-def _audit_suite(manifest: dict[str, object], module_sources: dict[str, str]) -> list[str]:
+def _audit_active_suite(manifest: dict[str, object], module_sources: dict[str, str]) -> list[str]:
+    """Audit the active two-module union."""
+    diagnostics = []
+    raw = manifest.get("permissions", [])
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        return [f"{SUITE_APP}: permissions: expected an array of strings"]
+    actual = set(raw)
+    if len(actual) != len(raw):
+        diagnostics.append(f"{SUITE_APP}: permissions: duplicate entries are not allowed")
+    for permission in sorted(SUITE_PERMISSIONS - actual):
+        diagnostics.append(f"{SUITE_APP}: {permission}: required by the active modules")
+    for permission in sorted(actual - SUITE_PERMISSIONS):
+        diagnostics.append(f"{SUITE_APP}: {permission}: not justified by the active modules")
+    for field in ("folderAction", "libraryFolders"):
+        if manifest.get(field) is not True:
+            diagnostics.append(f"{SUITE_APP}: READ_CHOSEN_FOLDER: {field} must be enabled")
+    for name in ACTIVE_SUITE_MODULES:
+        source = module_sources.get(name)
+        if not source:
+            diagnostics.append(f"{SUITE_APP}: {name}: active module source missing")
+            continue
+        if "/data/" not in source:
+            diagnostics.append(f"{SUITE_APP}: {name}: STORE_APP_DATA route missing")
+        if any(all(marker in source for marker in markers)
+               for markers in DIRECT_CHOSEN_FILE_EDIT_MARKERS.values()):
+            diagnostics.append(f"{SUITE_APP}: {name}: direct chosen-file edits require review")
+    media = module_sources.get("peergos-mediacenter", "")
+    for route in ("/folders", "/grants/", "/folder/"):
+        if route not in media:
+            diagnostics.append(f"{SUITE_APP}: {route}: active folder access route missing")
+    return diagnostics
+
+
+def _audit_legacy_suite(manifest: dict[str, object], module_sources: dict[str, str]) -> list[str]:
     """Audit the suite permission union against its eight source modules."""
     diagnostics: list[str] = []
     raw_permissions = manifest.get("permissions", [])
@@ -192,9 +227,9 @@ def _audit_suite(manifest: dict[str, object], module_sources: dict[str, str]) ->
         diagnostics.append(f"{SUITE_APP}: permissions: duplicate entries are not allowed")
     for unknown in sorted(actual - KNOWN_PERMISSIONS):
         diagnostics.append(f"{SUITE_APP}: {unknown}: unknown Peergos permission")
-    for missing in sorted(SUITE_PERMISSIONS - actual):
+    for missing in sorted(LEGACY_SUITE_PERMISSIONS - actual):
         diagnostics.append(f"{SUITE_APP}: {missing}: required by the union of the eight modules")
-    for extra in sorted(actual - SUITE_PERMISSIONS):
+    for extra in sorted(actual - LEGACY_SUITE_PERMISSIONS):
         if extra in KNOWN_PERMISSIONS:
             diagnostics.append(f"{SUITE_APP}: {extra}: not justified by the union of the eight modules")
 
@@ -247,13 +282,15 @@ def _audit_suite(manifest: dict[str, object], module_sources: dict[str, str]) ->
     return diagnostics
 
 
-def audit_permissions(project_root: Path) -> list[str]:
+def audit_permissions(project_root: Path, suite_profile: str = "active") -> list[str]:
     """Return deterministic permission/route mismatches; an empty list means OK.
 
     The route checks are intentionally limited to stable first-party markers and
     curated operation classes. They do not infer a manifest permission from an
     HTTP verb alone.
     """
+    if suite_profile not in ("active", "legacy"):
+        raise ValueError("Unknown suite audit profile")
     root = Path(project_root)
     if not root.is_dir():
         return [f"audit input: project root does not exist: {root}"]
@@ -360,7 +397,8 @@ def audit_permissions(project_root: Path) -> list[str]:
         except AuditInputError as error:
             diagnostics.append(f"audit input: {error}")
         else:
-            diagnostics.extend(_audit_suite(
+            audit_suite = _audit_active_suite if suite_profile == "active" else _audit_legacy_suite
+            diagnostics.extend(audit_suite(
                 suite_manifest,
                 {app_name: source for app_name, (_manifest, source) in loaded.items()},
             ))
@@ -405,9 +443,11 @@ def _default_project_root() -> Path:
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=_default_project_root(), help="source project root containing the eight modules and optional unified suite")
+    parser.add_argument("--suite-profile", choices=("active", "legacy"), default="active",
+                        help="audit the active suite or a historical eight-module checkout")
     args = parser.parse_args(argv)
 
-    diagnostics = audit_permissions(args.root)
+    diagnostics = audit_permissions(args.root, args.suite_profile)
     if diagnostics:
         for diagnostic in diagnostics:
             print(diagnostic, file=sys.stderr)
@@ -417,9 +457,10 @@ def main(argv: Iterable[str] | None = None) -> int:
         permissions = ",".join(sorted(EXPECTED_PERMISSIONS[app_name])) or "none"
         print(f"OK {app_name}: permissions={permissions}")
     if (args.root / SUITE_APP / "peergos-app.json").is_file():
-        suite_permissions = ",".join(sorted(SUITE_PERMISSIONS))
+        permissions = SUITE_PERMISSIONS if args.suite_profile == "active" else LEGACY_SUITE_PERMISSIONS
+        suite_permissions = ",".join(sorted(permissions))
         print(f"OK {SUITE_APP}: permissions={suite_permissions}")
-        print("Peergos permission/route audit: PASS (8 module manifests + unified suite manifest; runtime grants checked separately)")
+        print(f"Peergos permission/route audit: PASS (8 module manifests + {args.suite_profile} suite; runtime grants checked separately)")
     else:
         print("Peergos permission/route audit: PASS (8 manifests; runtime grants checked separately)")
     return 0
