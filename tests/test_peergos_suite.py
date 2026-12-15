@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import http.client
+from html.parser import HTMLParser
 import json
 import re
 import shutil
@@ -122,6 +123,28 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
     @property
     def app_dir(self) -> Path:
         return Path(self.first_result["app_dir"])
+
+    def test_module_frame_loads_eagerly_in_source_and_bundle(self):
+        class FrameParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.matches = []
+
+            def handle_starttag(self, tag, attrs):
+                if ("id", "module-frame") in attrs:
+                    self.matches.append((tag, attrs))
+
+        for path in (PROJECT_ROOT / "peergos-guuu-suite/assets/index.html",
+                     self.app_dir / "assets/index.html"):
+            with self.subTest(path=path):
+                parser = FrameParser()
+                parser.feed(path.read_text(encoding="utf-8"))
+                self.assertEqual(len(parser.matches), 1)
+                tag, attrs = parser.matches[0]
+                self.assertEqual(tag, "iframe")
+                loading = [value for name, value in attrs if name == "loading"]
+                self.assertIn(loading, ([], ["eager"]),
+                              "the initially hidden module frame must load without viewport activation")
 
     def test_bundle_contains_one_native_launcher_app_with_exact_permissions(self):
         self.assertEqual(self.first_result["module_count"], 8)

@@ -36,7 +36,7 @@ test('the sidebar renders eight independent native rows and no GUUU menu or moda
   assert.match(menu, /@click="\$emit\('open-guuu-module', module\.id\)"/);
   assert.doesNotMatch(menu, /<(?:details|summary|select|dialog)\b/i);
   assert.match(menu, /modules: suite\.modules/);
-  assert.match(app, /<AppSandbox\s+v-if="guuuSidebarOpen[^"]*"[^>]*:inline="true"/);
+  assert.match(app, /<template v-if="guuuSidebarOpen && isLoggedIn">[\s\S]*?<AppSandbox\s+[^>]*:inline="true"/);
   assert.match(app, /<transition v-else name="fade"/);
   assert.match(sandbox, /:role="inline \? undefined : 'dialog'"/);
   assert.match(sandbox, /'pg-viewer__mask': !inline/);
@@ -106,42 +106,56 @@ test('sandbox wrapper authenticates exit and module messages in both directions'
   handler({source: host, origin: 'https://example.test', data: {type: 'ping'}});
   toHost.length = 0;
   const send = (source, origin, data) => handler({source, origin, data});
-  send({}, 'https://example.test', {type: 'guuu-exit'});
-  send(host, 'https://evil.test', {type: 'guuu-exit'});
-  send(frameWindow, 'https://evil.test', {type: 'guuu-exit-result', allowed: true});
-  send({}, location.origin, {type: 'guuu-exit-result', allowed: true});
-  send(frameWindow, location.origin, {type: 'guuu-exit-result', allowed: 'true'});
+  send({}, 'https://example.test', {type: 'guuu-exit', requestId: 1});
+  send(host, 'https://evil.test', {type: 'guuu-exit', requestId: 1});
+  send(frameWindow, 'https://evil.test', {type: 'guuu-exit-result', requestId: 1, allowed: true});
+  send({}, location.origin, {type: 'guuu-exit-result', requestId: 1, allowed: true});
+  send(frameWindow, location.origin, {type: 'guuu-exit-result', requestId: 1, allowed: 'true'});
+  send(frameWindow, location.origin, {type: 'guuu-exit-pending', requestId: -1});
+  send(host, 'https://example.test', {type: 'guuu-exit', requestId: '1'});
   send(host, 'https://example.test', {type: 'guuu-navigate', module: 'unknown'});
   assert.deepEqual(toFrame, []);
   assert.deepEqual(toHost, []);
-  send(host, 'https://example.test', {type: 'guuu-exit'});
+  send(host, 'https://example.test', {type: 'guuu-exit', requestId: 1});
   send(host, 'https://example.test', {type: 'guuu-navigate', module: ids[1]});
-  assert.deepEqual(toFrame, [[{type: 'guuu-exit'}, location.origin],
+  assert.deepEqual(toFrame, [[{type: 'guuu-exit', requestId: 1}, location.origin],
     [{type: 'guuu-navigate', module: ids[1]}, location.origin]]);
-  send(frameWindow, location.origin, {type: 'guuu-exit-result', allowed: false});
+  send(frameWindow, location.origin, {type: 'guuu-exit-pending', requestId: 1});
+  send(frameWindow, location.origin, {type: 'guuu-exit-result', requestId: 1, allowed: false});
   send(frameWindow, location.origin, {type: 'guuu-module', module: ids[7]});
-  assert.deepEqual(toHost, [[{action: 'guuu-exit-result', allowed: false}, 'https://example.test'],
+  assert.deepEqual(toHost, [[{action: 'guuu-exit-pending', requestId: 1}, 'https://example.test'],
+    [{action: 'guuu-exit-result', requestId: 1, allowed: false}, 'https://example.test'],
     [{action: 'guuu-module', module: ids[7]}, 'https://example.test']]);
   context.lastLoadParams = ['another_app'];
-  send(host, 'https://example.test', {type: 'guuu-exit'});
+  send(host, 'https://example.test', {type: 'guuu-exit', requestId: 2});
   assert.equal(toFrame.length, 2);
 });
 
-test('Vue sandbox emits only boolean exit results from its own frame and origin', () => {
-  const frameWindow = {};
-  const handler = method(sandbox, 'messageHandler', {document: {getElementById: () => ({contentWindow: frameWindow})}});
+test('Vue sandbox accepts only matching acknowledgements and boolean results from its own frame', () => {
+  const frameWindow = {}, cleared = [];
+  const handler = method(sandbox, 'messageHandler', {clearTimeout: timer => cleared.push(timer),
+    document: {getElementById: () => ({contentWindow: frameWindow})}});
   const events = [];
-  const ctx = {inline: true, isGuuuSuite: true, frameDomain: () => 'https://sandbox.example.test',
-    $emit(...args) { events.push(args); }};
+  const ctx = {inline: true, isGuuuSuite: true, guuuExitRequest: 2, guuuExitTimer: 42,
+    frameDomain: () => 'https://sandbox.example.test', $emit(...args) { events.push(args); }};
   const send = (source, origin, data) => handler.call(ctx, {source, origin, data});
-  send({}, ctx.frameDomain(), {action: 'guuu-exit-result', allowed: true});
-  send(frameWindow, 'null', {action: 'guuu-exit-result', allowed: true});
-  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', allowed: 'true'});
+  send({}, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: true});
+  send(frameWindow, 'null', {action: 'guuu-exit-result', requestId: 2, allowed: true});
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: 'true'});
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-pending', requestId: 1});
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 1, allowed: true});
   assert.deepEqual(events, []);
-  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', allowed: false});
+  assert.deepEqual(cleared, []);
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-pending', requestId: 2});
+  assert.deepEqual(cleared, [42]);
+  assert.equal(ctx.guuuExitTimer, null);
+  assert.equal(ctx.guuuExitRequest, 2, 'pending may last as long as the user needs');
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: false});
   assert.deepEqual(events, [['guuu-exit-result', false]]);
+  assert.equal(ctx.guuuExitRequest, null);
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: true});
   ctx.inline = false;
-  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', allowed: true});
+  send(frameWindow, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 2, allowed: true});
   assert.equal(events.length, 1);
 });
 
@@ -161,7 +175,7 @@ test('queued navigation waits for readiness; exit supersedes it and times out sa
   const messages = [], events = [];
   const frame = {postMessage(data, target) { messages.push([plain(data), target]); }};
   const ctx = {inline: true, isGuuuSuite: true, guuuReady: false, guuuQueuedExit: false,
-    guuuQueuedNavigation: null, flushGuuuNavigation: flush,
+    guuuQueuedNavigation: null, guuuExitRequest: null, guuuExitSequence: 0, flushGuuuNavigation: flush,
     frameDomain: () => 'https://sandbox.example.test',
     $emit(...args) { events.push(args); }, showError(message) { events.push(['error', message]); }};
   navigate.call(ctx, ids[1]);
@@ -171,7 +185,8 @@ test('queued navigation waits for readiness; exit supersedes it and times out sa
   assert.equal(ctx.guuuQueuedNavigation, null);
   ctx.guuuReady = true;
   flush.call(ctx);
-  assert.deepEqual(messages, [[{type: 'guuu-exit'}, ctx.frameDomain()]]);
+  assert.deepEqual(messages, [[{type: 'guuu-exit', requestId: 1}, ctx.frameDomain()]]);
+  assert.equal(request.call(ctx), false, 'a second exit cannot replace the active request');
   navigate.call(ctx, ids[2]);
   assert.deepEqual(messages.at(-1), [{type: 'guuu-navigate', module: ids[2]}, ctx.frameDomain()]);
   timeout();
@@ -179,4 +194,46 @@ test('queued navigation waits for readiness; exit supersedes it and times out sa
   assert.equal(events[1][0], 'error');
   ctx.inline = false;
   assert.equal(request.call(ctx), false);
+});
+
+test('native navigation selection is suppressed while GUUU owns the main view', () => {
+  // Evaluate the actual computed property in the patched NavigationMenuItem.
+  const match = /\bisCurrentView\(\)\s*\{[^}]*\}/.exec(item);
+  assert.ok(match, 'missing native navigation selection');
+  const current = vm.runInNewContext('({' + match[0] + '})').isCurrentView;
+  const ctx = {view: 'Drive', $store: {state: {currentView: 'Drive'}}, beforeNavigate: null};
+  assert.equal(current.call(ctx), true, 'Drive is selected during ordinary native navigation');
+  ctx.view = 'Launcher';
+  assert.equal(current.call(ctx), false);
+  ctx.view = 'Drive';
+  ctx.beforeNavigate = () => {};
+  assert.equal(current.call(ctx), false, 'Drive must not remain selected while GUUU is active');
+  ctx.beforeNavigate = null;
+  assert.equal(current.call(ctx), true, 'Drive can be selected again after leaving GUUU');
+});
+
+test('mobile GUUU view exposes an accessible sidebar trigger above its content', () => {
+  const view = /<template v-if="guuuSidebarOpen && isLoggedIn">([\s\S]*?)<\/template>/.exec(app);
+  assert.ok(view, 'missing inline GUUU view');
+  const header = /<header class="guuu-mobile-header">([\s\S]*?)<\/header>\s*<AppSandbox\b/.exec(view[1]);
+  assert.ok(header, 'menu header must precede the inline sandbox in normal flow');
+  const button = /<AppButton\b([\s\S]*?)\/>/.exec(header[1]);
+  assert.ok(button, 'missing mobile menu button');
+  assert.match(button[1], /aria-label="Open menu"/);
+  assert.match(button[1], /:aria-expanded="isSidebarOpen"/);
+  const click = /@click="([^"]+)"/.exec(button[1]);
+  assert.ok(click, 'missing click handler');
+  const commits = [];
+  const store = {commit(name) { commits.push(name); }};
+  vm.runInNewContext(click[1], {$store: store});
+  assert.deepEqual(commits, ['TOGGLE_SIDEBAR']);
+
+  assert.match(app, /\.guuu-mobile-header\s*\{\s*display:\s*none\s*;/);
+  const mobile = /@media screen and \(max-width: 1024px\)\s*\{\s*\.guuu-mobile-header\s*\{([^}]*)\}\s*section\.content\s+\.guuu-inline\s*\{([^}]*)\}/.exec(app);
+  assert.ok(mobile, 'missing mobile breakpoint and reserved content height');
+  assert.match(mobile[1], /display:\s*flex\s*;/);
+  assert.match(mobile[1], /height:\s*64px\s*;/);
+  assert.doesNotMatch(mobile[1], /position:\s*(?:absolute|fixed)\s*;/);
+  assert.match(mobile[2], /height:\s*calc\(100dvh\s*-\s*64px\)\s*;/);
+  assert.match(sandbox, /class="guuu-inline__body"|guuu-inline__body/);
 });
