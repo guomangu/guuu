@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="referrer" content="no-referrer">
+    <title>Récepteur TV — GUUU</title>
+    <link rel="stylesheet" href="css/app.css">
+    <script defer src="js/cast-session.js"></script>
+    <script defer src="js/cast-receiver.js"></script>
+  </head>
+  <body>
+    <header class="receiver-header">
+      <a class="brand" href="/" aria-label="Retour à GUUU">
+        <span class="brand-mark" aria-hidden="true">G</span>
+        <span>GUUU · RÉCEPTEUR</span>
+      </a>
+    </header>
+    <main class="receiver-shell">
+      <p class="eyebrow">DIFFUSION PRIVÉE</p>
+      <h1>Récepteur TV</h1>
+      <p class="receiver-intro">Recevez le flux d’un Media Center appairé sur le même réseau. Aucun compte Peergos n’est nécessaire sur cet appareil.</p>
+      <p id="receiver-status" class="cast-status" role="status" aria-live="polite">Vérification du navigateur…</p>
+      <section id="receiver-pairing" class="cast-panel" aria-labelledby="receiver-pairing-title">
+        <h2 id="receiver-pairing-title">Appairer une source</h2>
+        <p>Échangez l’offre et la réponse par un canal privé. Ces messages contiennent des informations réseau temporaires. Comparez ensuite l’empreinte sur les deux appareils par un canal indépendant.</p>
+        <div class="cast-step">
+          <h3>1 · Importer l’offre</h3>
+          <label for="receiver-offer">Offre du Media Center</label>
+          <textarea id="receiver-offer" rows="4" maxlength="131328" autocomplete="off" spellcheck="false"></textarea>
+          <label class="cast-check"><input id="receiver-consent" type="checkbox"> J’accepte de préparer une connexion avec cette source.</label>
+          <button id="receiver-accept" class="button button-primary" type="button" disabled>Préparer la réponse</button>
+        </div>
+        <div id="receiver-confirmation" class="cast-step" hidden>
+          <h3>2 · Transmettre la réponse</h3>
+          <label for="receiver-answer">Réponse à transmettre au Media Center</label>
+          <div class="cast-action-row">
+            <textarea id="receiver-answer" rows="4" readonly autocomplete="off" spellcheck="false"></textarea>
+            <button id="receiver-copy" class="button button-quiet" type="button">Copier la réponse</button>
+          </div>
+          <h3>3 · Confirmer l’empreinte</h3>
+          <p>Comparez les 64 caractères avec ceux affichés dans Media Center. Si les empreintes diffèrent, arrêtez l’appairage.</p>
+          <output id="receiver-fingerprint" class="cast-fingerprint" aria-label="Empreinte de la connexion"></output>
+          <label class="cast-check"><input id="receiver-verified" type="checkbox"> J’ai comparé les empreintes et elles sont identiques.</label>
+          <button id="receiver-confirm" class="button button-primary" type="button" disabled>Confirmer la réception</button>
+        </div>
+        <button id="receiver-stop" class="button button-quiet" type="button" disabled>Arrêter et effacer l’appairage</button>
+      </section>
+      <section id="receiver-view" class="receiver-view" aria-label="Flux reçu" hidden>
+        <video id="receiver-video" controls controlslist="noremoteplayback" disableremoteplayback x-webkit-airplay="deny" playsinline></video>
+      </section>
+    </main>
+  </body>
+</html>
