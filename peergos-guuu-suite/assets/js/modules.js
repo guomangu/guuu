@@ -25,7 +25,7 @@
     if (search && typeof search === 'object') {
       const params = new URLSearchParams();
       for (const key of ['path', 'theme', 'lang']) {
-        if (typeof search[key] === 'string' && search[key] !== '') params.set(key, search[key]);
+        if (typeof search[key] === 'string' && (search[key] !== '' || key === 'theme')) params.set(key, search[key]);
       }
       return params;
     }
@@ -67,6 +67,15 @@
     return Object.freeze({ kind: 'unsupported', contextKind: 'file', path, theme, lang, modules: [] });
   }
 
+  function resolveTheme(theme, prefersDark) {
+    if (typeof theme === 'string') {
+      const value = theme.toLowerCase();
+      if (value.includes('dark')) return 'dark';
+      if (value === '' || value.includes('light')) return 'light';
+    }
+    return prefersDark ? 'dark' : 'light';
+  }
+
   function contextForModule(id, route) {
     if (!moduleIds.has(id)) throw new TypeError('Unknown GUUU module id.');
     const source = route && typeof route === 'object' ? route : {};
@@ -97,7 +106,7 @@
     const params = asParams(safeQuery);
     for (const key of ['path', 'theme', 'lang']) {
       const value = params.get(key);
-      if (value !== null && value !== '') url.searchParams.set(key, value);
+      if (value !== null && (value !== '' || key === 'theme')) url.searchParams.set(key, value);
     }
     // Peergos's sandbox service worker uses pgi to associate nested navigation
     // with the installed app. Never forward arbitrary shell query parameters.
@@ -151,6 +160,7 @@
     modules,
     modulesForPath,
     routeContext,
+    resolveTheme,
     contextForModule,
     moduleUrl,
     isExpectedModuleDocument,
