@@ -13,6 +13,7 @@ import assemble_peergos_native_jar as jar
 BASE_SHA = "203eb0ea589a24673b7935020ba654fd3c97968ed4a067f062717a30c8db55d4"
 INVENTORY = cycle132.INTEGRATION / "cycle134-assets.sha256"
 CHANGED = {
+    "index.html",
     "modules/peergos-mediacenter/assets/js/media-metadata.js",
     "modules/peergos-mediacenter/assets/js/scanner.js",
 }

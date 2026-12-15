@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="description" content="Suite de travail et média privée intégrée à Peergos.">
+    <title>GUUU · Peergos</title>
+    <link rel="stylesheet" href="css/app.css">
+    <script defer src="js/modules.js"></script>
+    <script defer src="js/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#workspace">Aller au contenu</a>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#home" data-home-link aria-label="GUUU, accueil de la suite">
+          <span class="brand-mark" aria-hidden="true">G</span>
+          <span class="brand-copy"><strong>GUUU</strong><small>Votre espace Peergos</small></span>
+        </a>
+        <div class="topbar-right">
+          <span class="private-badge"><span aria-hidden="true">●</span> Privé dans Peergos</span>
+          <button id="return-home" class="home-button" type="button" hidden>← Toutes les apps</button>
+        </div>
+      </header>
+
+      <nav class="app-nav" aria-label="Outils GUUU">
+        <div class="nav-label">ESPACE DE TRAVAIL</div>
+        <div id="module-nav" class="module-nav"></div>
+        <div class="nav-note">
+          <span class="nav-note-icon" aria-hidden="true">◇</span>
+          <p>Les accès aux dossiers restent approuvés dans les dialogues Peergos.</p>
+        </div>
+      </nav>
+
+      <main id="workspace" class="workspace" tabindex="-1">
+        <section id="welcome-view" class="welcome-view" aria-labelledby="welcome-title">
+          <div class="welcome-head">
+            <div>
+              <p class="eyebrow">VOTRE SUITE PRIVÉE</p>
+              <h1 id="welcome-title">Tout votre espace, au même endroit.</h1>
+              <p class="welcome-copy">Retrouvez votre bibliothèque média et vos bandes dessinées dans Peergos.</p>
+            </div>
+            <div class="welcome-orbit" aria-hidden="true"><span>G</span><i></i><b></b></div>
+          </div>
+          <section id="launch-context" class="launch-context" aria-live="polite" hidden>
+            <div class="context-mark" aria-hidden="true">↗</div>
+            <div class="context-copy">
+              <p class="eyebrow">OUVERT DEPUIS PEERGOS</p>
+              <h2 id="context-title">Choisissez un outil</h2>
+              <p id="context-description"></p>
+            </div>
+            <div class="context-actions">
+              <button id="use-folder" class="text-button" type="button">Utiliser comme dossier</button>
+              <button id="clear-context" class="text-button" type="button">Ignorer ce chemin</button>
+            </div>
+          </section>
+          <section class="catalog-section" aria-labelledby="catalog-title">
+            <div class="section-heading"><div><p class="eyebrow">APPLICATIONS</p><h2 id="catalog-title">Vos outils</h2></div><span id="tool-count" class="tool-count">2 outils</span></div>
+            <div id="module-cards" class="module-cards"></div>
+          </section>
+          <section class="catalog-section" aria-labelledby="community-title">
+            <div class="section-heading"><div><p class="eyebrow">APPLICATIONS FACULTATIVES</p><h2 id="community-title">Catalogue communautaire</h2></div></div>
+            <p>Consultez les sources des applications. Vérifiez leurs licences et leurs permissions avant une installation dans Peergos.</p>
+            <ul>
+              <li><a href="https://github.com/Peergos/example-apps/tree/0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7/drawio" target="_blank" rel="noopener noreferrer">Draw.io · Diagrammes</a></li>
+              <li><a href="https://github.com/Peergos/example-apps/tree/0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7/ebookreader" target="_blank" rel="noopener noreferrer">Ebook Reader · Livres EPUB</a></li>
+              <li><a href="https://github.com/Peergos/example-apps/tree/0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7/mini-photo-editor" target="_blank" rel="noopener noreferrer">Mini Photo Editor · Retouche d’images</a></li>
+              <li><a href="https://github.com/Peergos/example-apps/tree/0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7/webamp" target="_blank" rel="noopener noreferrer">Webamp · Écoute musicale</a></li>
+            </ul>
+          </section>
+        </section>
+
+        <section id="module-view" class="module-view" aria-label="Application sélectionnée" hidden>
+          <div class="module-heading">
+            <div class="module-heading-icon" id="active-icon" aria-hidden="true"></div>
+            <div><p class="eyebrow">OUTIL ACTIF</p><h1 id="active-title"></h1></div>
+            <button id="close-module" class="close-module" type="button" aria-label="Revenir aux outils">×</button>
+          </div>
+          <div id="module-loading" class="module-loading" role="status" aria-live="polite"><span class="loader" aria-hidden="true"></span><span>Ouverture du module…</span></div>
+          <div id="module-error" class="module-error" role="alert" hidden>
+            <strong>Le module n’a pas pu être ouvert.</strong>
+            <span>Vérifiez que la suite a été importée entièrement dans Peergos, puis réessayez.</span>
+            <button id="retry-module" class="button-secondary" type="button">Réessayer</button>
+          </div>
+          <iframe id="module-frame" title="Application GUUU" loading="eager" referrerpolicy="same-origin" hidden></iframe>
+        </section>
+      </main>
+
+      <footer class="footer"><span>GUUU · Suite Peergos</span><span>Vos fichiers restent dans votre espace Peergos.</span></footer>
+      <p id="shell-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+    </div>
+    <dialog id="navigation-confirm" class="navigation-confirm" aria-labelledby="navigation-confirm-title" aria-describedby="navigation-confirm-message">
+      <p class="eyebrow">CHANGEMENT D’OUTIL</p>
+      <h2 id="navigation-confirm-title">Quitter cet outil ?</h2>
+      <p id="navigation-confirm-message"></p>
+      <div class="confirm-actions">
+        <button id="navigation-cancel" class="home-button" type="button" autofocus>Rester ici</button>
+        <button id="navigation-accept" class="confirm-primary" type="button">Continuer</button>
+      </div>
+    </dialog>
+  </body>
+</html>
