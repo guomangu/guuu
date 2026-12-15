@@ -50,16 +50,18 @@
       return Boolean(state.running || pendingItems(items).length || reviewItems(items).length);
     }
 
-    async function requestLeave() {
+    async function requestLeave(shellConfirm) {
+      const ask = typeof shellConfirm === 'function' ? shellConfirm : confirmAction;
       let snapshot = inspect();
       const queue = snapshot.queue;
       if (!queue) return true;
 
       let approvedActiveFile = false;
       if (snapshot.state.running) {
-        const accepted = confirmAction(
+        const decision = ask(
           'Un transfert est en cours. Media Center terminera le fichier actif avant de naviguer; les fichiers suivants ne seront pas envoyés et leur sélection locale sera perdue. Continuer ?'
         );
+        const accepted = decision && typeof decision.then === 'function' ? await decision : decision;
         if (!accepted) return false;
         if (typeof queue.stopAfterCurrentFile !== 'function') {
           onError('La file ne peut pas garantir la fin du fichier actif. Restez sur cette page jusqu’à la fin du transfert.');
@@ -79,7 +81,7 @@
       if (needsReview.length) {
         const names = needsReview.slice(0, 3).map((item) => item.relativePath).join(', ');
         const suffix = needsReview.length > 3 ? ' et ' + (needsReview.length - 3) + ' autre(s)' : '';
-        const accepted = confirmAction(
+        const accepted = await ask(
           'Un fichier Peergos est partiel ou son état est incertain (' + names + suffix + '). Il ne pourra pas être repris automatiquement après navigation; vérifiez-le manuellement dans Peergos. La file locale disparaîtra. Naviguer quand même ?'
         );
         if (!accepted) return false;
@@ -90,18 +92,18 @@
       }
 
       if (!approvedActiveFile && pendingItems(snapshot.items).length) {
-        return confirmAction(
+        return Boolean(await ask(
           'La sélection locale et les fichiers encore en attente seront perdus en quittant Media Center. Un transfert futur devra être préparé à nouveau. Naviguer ?'
-        );
+        ));
       }
       return true;
     }
 
-    async function navigateFromShell(action) {
+    async function navigateFromShell(action, shellConfirm) {
       if (typeof action !== 'function') return false;
       let accepted = false;
       try {
-        accepted = await requestLeave();
+        accepted = await requestLeave(shellConfirm);
       } catch (error) {
         return false;
       }

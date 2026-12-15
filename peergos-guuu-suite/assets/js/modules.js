@@ -1,18 +1,18 @@
 (function exposeModules(root, factory) {
-  const api = factory();
+  const api = factory(root);
   if (root) root.GUUUModules = api;
   if (typeof module === 'object' && module && module.exports) module.exports = api;
-})(typeof globalThis === 'object' ? globalThis : this, function createModuleApi() {
+})(typeof globalThis === 'object' ? globalThis : this, function createModuleApi(root) {
   'use strict';
 
   const modules = Object.freeze([
-    Object.freeze({ id: 'peergos-mediacenter', title: 'Media Center', icon: '▶', category: 'Médias', description: 'Films, séries et musique dans votre bibliothèque.', extensions: ['mp4', 'webm', 'mkv', 'mp3', 'flac', 'ogg', 'm4a'], folderAction: true }),
+    Object.freeze({ id: 'peergos-mediacenter', title: 'Media Center', icon: '▶', category: 'Médias', description: 'Films, séries et musique dans votre bibliothèque.', extensions: ['mp4', 'webm', 'mkv', 'mp3', 'flac', 'ogg', 'm4a'], folderAction: false }),
     Object.freeze({ id: 'peergos-pdf-studio', title: 'PDF Studio', icon: '▤', category: 'Documents', description: 'Fusionnez, extrayez, tournez et signez vos PDF.', extensions: ['pdf'], folderAction: false }),
     Object.freeze({ id: 'peergos-kanban', title: 'Kanban', icon: '▥', category: 'Organisation', description: 'Organisez vos tâches et vos listes.', extensions: ['kanban'], folderAction: false }),
-    Object.freeze({ id: 'peergos-clip-studio', title: 'Clip Studio', icon: '✂', category: 'Médias', description: 'Préparez vos opérations de découpe et conversion.', extensions: ['mp4', 'webm', 'mkv', 'avi', 'mov'], folderAction: true }),
-    Object.freeze({ id: 'peergos-calendar-view', title: 'Agenda', icon: '▦', category: 'Organisation', description: 'Consultez et gérez vos calendriers iCalendar.', extensions: ['ics'], folderAction: true }),
+    Object.freeze({ id: 'peergos-clip-studio', title: 'Clip Studio', icon: '✂', category: 'Médias', description: 'Préparez vos opérations de découpe et conversion.', extensions: ['mp4', 'webm', 'mkv', 'avi', 'mov'], folderAction: false }),
+    Object.freeze({ id: 'peergos-calendar-view', title: 'Agenda', icon: '▦', category: 'Organisation', description: 'Consultez et gérez vos calendriers iCalendar.', extensions: ['ics'], folderAction: false }),
     Object.freeze({ id: 'peergos-podcaster', title: 'Podcaster', icon: '♫', category: 'Médias', description: 'Écoutez vos livres audio et retrouvez votre progression.', extensions: ['m4b', 'mp3', 'ogg', 'opus', 'm4a'], folderAction: true }),
-    Object.freeze({ id: 'peergos-comic-reader', title: 'Comics & Manga', icon: '▧', category: 'Lecture', description: 'Lisez vos archives CBZ et ZIP.', extensions: ['cbz', 'zip'], folderAction: true }),
+    Object.freeze({ id: 'peergos-comic-reader', title: 'Comics & Manga', icon: '▧', category: 'Lecture', description: 'Lisez vos archives CBZ et ZIP.', extensions: ['cbz', 'zip'], folderAction: false }),
     Object.freeze({ id: 'peergos-wiki', title: 'Wiki', icon: '✎', category: 'Documents', description: 'Parcourez, recherchez et éditez vos notes Markdown.', extensions: ['md', 'markdown'], folderAction: true }),
   ]);
   const moduleIds = new Set(modules.map((item) => item.id));
@@ -56,7 +56,12 @@
 
     const extension = pathExtension(path);
     const matches = modulesForPath(path);
-    if (!extension) return Object.freeze({ kind: 'choice', contextKind: 'folder', path, theme, lang, modules: matches });
+    if (!extension) {
+      // A suffix-free path can also name a file. Only a trailing separator
+      // explicitly identifies a folder for modules with folder actions.
+      const contextKind = /[\\/]$/.test(path) ? 'folder' : 'ambiguous';
+      return Object.freeze({ kind: 'choice', contextKind, path, theme, lang, modules: matches });
+    }
     if (matches.length === 1) return Object.freeze({ kind: 'direct', contextKind: 'file', path, theme, lang, modules: matches });
     if (matches.length > 1) return Object.freeze({ kind: 'choice', contextKind: 'file', path, theme, lang, modules: matches });
     return Object.freeze({ kind: 'unsupported', contextKind: 'file', path, theme, lang, modules: [] });
@@ -65,7 +70,7 @@
   function contextForModule(id, route) {
     if (!moduleIds.has(id)) throw new TypeError('Unknown GUUU module id.');
     const source = route && typeof route === 'object' ? route : {};
-    const canReceivePath = source.kind !== 'unsupported' && Array.isArray(source.modules) && source.modules.includes(id);
+    const canReceivePath = source.kind !== 'unsupported' && source.contextKind !== 'ambiguous' && Array.isArray(source.modules) && source.modules.includes(id);
     return Object.freeze({
       path: canReceivePath && typeof source.path === 'string' ? source.path : null,
       theme: typeof source.theme === 'string' ? source.theme : null,
@@ -76,10 +81,12 @@
   function moduleUrl(id, query, baseUrl) {
     if (!moduleIds.has(id)) throw new TypeError('Unknown GUUU module id.');
     const pageBase = typeof baseUrl === 'string' && baseUrl ? baseUrl : (rootDocumentBase());
-    const base = new URL(pageBase);
-    base.pathname = base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`;
-    base.search = '';
-    base.hash = '';
+    const shellUrl = new URL(pageBase);
+    const sandboxIds = shellUrl.searchParams.getAll('pgi');
+    if (sandboxIds.length > 1 || (sandboxIds.length === 1 && !/^[0-9a-fA-F]{32}$/.test(sandboxIds[0]))) {
+      throw new TypeError('Invalid Peergos sandbox identifier.');
+    }
+    const base = new URL('.', pageBase);
     const url = new URL(`modules/${id}/assets/index.html`, base);
     // Callers may pass the launch decision directly. Refilter path associations
     // here as well as in the shell so an unrelated module never receives a
@@ -92,6 +99,9 @@
       const value = params.get(key);
       if (value !== null && value !== '') url.searchParams.set(key, value);
     }
+    // Peergos's sandbox service worker uses pgi to associate nested navigation
+    // with the installed app. Never forward arbitrary shell query parameters.
+    if (sandboxIds.length === 1) url.searchParams.set('pgi', sandboxIds[0]);
     const currentOrigin = rootLocationOrigin();
     if (currentOrigin && url.origin !== currentOrigin) throw new TypeError('GUUU modules must stay on the suite origin.');
     return url.href;
@@ -105,17 +115,27 @@
     try { return root.location.origin; } catch { return ''; }
   }
 
+  // A load event also fires for HTTP error pages. Only accept the requested
+  // same-origin module document with the native navigation marker.
+  function isExpectedModuleDocument(actualUrl, expectedUrl, hasMarker, origin) {
+    try {
+      const actual = new URL(actualUrl);
+      const expected = new URL(expectedUrl);
+      return Boolean(hasMarker && origin && actual.origin === origin && expected.origin === origin && actual.pathname === expected.pathname);
+    } catch { return false; }
+  }
+
   async function requestModuleChange(currentId, currentWindow, action, confirmAction) {
     if (typeof action !== 'function') return false;
     if (currentId === mediaCenterId) {
       const guard = currentWindow && currentWindow.MediaCenterUploadNavigation;
       if (!guard || typeof guard.navigateFromShell !== 'function') return false;
-      return Boolean(await guard.navigateFromShell(action));
+      return Boolean(await guard.navigateFromShell(action, confirmAction));
     }
     if (currentId === wikiId) {
       const lifecycle = currentWindow && currentWindow.GUUUModuleLifecycle;
       if (!lifecycle || typeof lifecycle.navigateFromShell !== 'function') return false;
-      return Boolean(await lifecycle.navigateFromShell(action));
+      return Boolean(await lifecycle.navigateFromShell(action, confirmAction));
     }
     if (transientModules.has(currentId)) {
       const confirm = typeof confirmAction === 'function' ? confirmAction : (root && typeof root.confirm === 'function' ? root.confirm.bind(root) : () => false);
@@ -133,6 +153,7 @@
     routeContext,
     contextForModule,
     moduleUrl,
+    isExpectedModuleDocument,
     requestModuleChange,
   });
 });

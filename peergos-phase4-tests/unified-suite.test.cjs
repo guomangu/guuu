@@ -15,6 +15,128 @@ const PODCASTER = 'peergos-podcaster';
 const COMIC_READER = 'peergos-comic-reader';
 const WIKI = 'peergos-wiki';
 
+test('browser factory resolves its own base and rejects external module origins', () => {
+  const sandbox = {
+    URL, URLSearchParams,
+    document: { baseURI: 'https://suite.example.test/assets/index.html' },
+    location: { origin: 'https://suite.example.test' },
+  };
+  const source = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/js/modules.js'), 'utf8');
+  vm.runInNewContext(source, sandbox);
+  const api = sandbox.GUUUModules;
+  assert.equal(new URL(api.moduleUrl(PDF_STUDIO)).pathname, `/assets/modules/${PDF_STUDIO}/assets/index.html`);
+  assert.throws(() => api.moduleUrl(PDF_STUDIO, {}, 'https://other.example.test/'), /suite origin/);
+});
+
+test('module load verification rejects error pages, unexpected paths and other origins', () => {
+  const origin = 'https://suite.example.test';
+  const expected = `${origin}/assets/modules/${PDF_STUDIO}/assets/index.html`;
+  assert.equal(moduleMap.isExpectedModuleDocument(`${expected}?theme=dark`, expected, true, origin), true);
+  assert.equal(moduleMap.isExpectedModuleDocument(expected, expected, false, origin), false, 'a 404 can retain the requested URL');
+  assert.equal(moduleMap.isExpectedModuleDocument(`${origin}/404.html`, expected, true, origin), false);
+  assert.equal(moduleMap.isExpectedModuleDocument(expected.replace('suite.example.test', 'other.example.test'), expected, true, origin), false);
+  assert.equal(moduleMap.isExpectedModuleDocument('about:blank', expected, true, origin), false);
+});
+
+test('module URLs resolve from root, index and preview directories', () => {
+  for (const [base, prefix] of [
+    ['https://suite.example.test/', '/'],
+    ['https://suite.example.test/index.html?theme=dark', '/'],
+    ['https://suite.example.test/suite/', '/suite/'],
+    ['https://suite.example.test/suite/index.html#home', '/suite/'],
+  ]) {
+    assert.equal(new URL(moduleMap.moduleUrl(PDF_STUDIO, {}, base)).pathname, `${prefix}modules/${PDF_STUDIO}/assets/index.html`);
+  }
+  const ambiguous = moduleMap.routeContext('?path=%2Falice%2Fnotes%2FREADME');
+  assert.equal(ambiguous.contextKind, 'ambiguous');
+  assert.equal(moduleMap.contextForModule(WIKI, ambiguous).path, null, 'an extensionless file is never assumed to be a writable folder');
+});
+
+test('only a valid Peergos sandbox identifier is forwarded to a same-origin module', () => {
+  const pgi = 'aB0123456789abcdef0123456789ABCD';
+  const url = new URL(moduleMap.moduleUrl(PDF_STUDIO, { path: '/notes/a.pdf', pgi: 'ignored' },
+    `https://suite.example.test/index.html?pgi=${pgi}&other=private`));
+  assert.equal(url.searchParams.get('pgi'), pgi);
+  assert.equal(url.searchParams.has('other'), false);
+  assert.equal(url.searchParams.get('path'), '/notes/a.pdf');
+  for (const query of ['pgi=invalid', `pgi=${pgi}&pgi=${pgi}`, 'pgi=']) {
+    assert.throws(() => moduleMap.moduleUrl(PDF_STUDIO, {}, `https://suite.example.test/index.html?${query}`), /sandbox identifier/);
+  }
+});
+
+test('shell dialog cancels, restores focus, prevents concurrent changes and retries missing modules', async () => {
+  const elements = new Map();
+  let document;
+  class Element {
+    constructor() {
+      this.children = [];
+      this.dataset = {};
+      this.listeners = new Map();
+      this.attributes = new Map();
+      this.classList = { toggle() {}, add() {}, remove() {} };
+      this.isConnected = true;
+      this.open = false;
+    }
+    addEventListener(type, callback) { this.listeners.set(type, callback); }
+    emit(type, event = {}) { this.listeners.get(type)?.(event); }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = nodes; }
+    querySelectorAll() { return this.children; }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
+    focus() { document.activeElement = this; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+  }
+  document = {
+    baseURI: 'https://suite.example.test/index.html',
+    querySelector(selector) {
+      if (!elements.has(selector)) elements.set(selector, new Element());
+      return elements.get(selector);
+    },
+    createElement() { return new Element(); },
+  };
+  const window = { GUUUModules: moduleMap, location: { search: '', origin: 'https://suite.example.test' } };
+  const source = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/js/app.js'), 'utf8');
+  vm.runInNewContext(source, { window, document, URL, URLSearchParams });
+  const get = (selector) => document.querySelector(selector);
+  const nav = get('#module-nav').children;
+  const button = (id) => nav.find((item) => item.dataset.moduleId === id);
+  const frame = get('#module-frame');
+  const doc = (marker) => ({
+    location: { href: frame.src },
+    querySelector() { return marker ? { remove() {} } : null; },
+    documentElement: { style: { setProperty() {} } },
+  });
+  button(PDF_STUDIO).focus();
+  button(PDF_STUDIO).emit('click');
+  frame.contentDocument = doc(true);
+  frame.emit('load');
+  button(KANBAN).focus();
+  button(KANBAN).emit('click');
+  const dialog = get('#navigation-confirm');
+  assert.equal(dialog.open, true);
+  assert.equal(document.activeElement, get('#navigation-cancel'));
+  button(WIKI).emit('click');
+  let prevented = false;
+  dialog.emit('cancel', { preventDefault() { prevented = true; } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(prevented, true);
+  assert.equal(document.activeElement, button(KANBAN));
+  assert.ok(frame.src.includes(PDF_STUDIO));
+  button(KANBAN).emit('click');
+  get('#navigation-accept').emit('click');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(frame.src.includes(KANBAN));
+  frame.contentDocument = doc(false);
+  frame.emit('load');
+  assert.equal(get('#module-error').hidden, false, 'a loaded error page offers retry');
+  get('#retry-module').emit('click');
+  frame.contentDocument = doc(true);
+  frame.emit('load');
+  assert.equal(get('#module-error').hidden, true);
+});
+
 test('suite module map lists all eight modules once and routes ordinary contexts', () => {
   const expected = [MEDIA_CENTER, PDF_STUDIO, KANBAN, CLIP_STUDIO, AGENDA, PODCASTER, COMIC_READER, WIKI];
   assert.deepEqual([...moduleMap.modules].map((entry) => entry.id).sort(), [...expected].sort());
@@ -99,8 +221,10 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   assert.equal(folder.path, '/alice/Media/');
   assert.equal(folder.theme, 'light');
   assert.equal(folder.lang, 'fr-CA');
-  assert.ok(folder.modules.includes(MEDIA_CENTER));
-  assert.ok(folder.modules.includes(CLIP_STUDIO));
+  assert.ok(!folder.modules.includes(MEDIA_CENTER), 'Media Center does not scan a directly launched folder');
+  assert.ok(!folder.modules.includes(CLIP_STUDIO), 'Clip Studio accepts files, not folders');
+  assert.ok(!folder.modules.includes(AGENDA), 'Agenda accepts iCalendar files, not folders');
+  assert.ok(!folder.modules.includes(COMIC_READER), 'Comics accepts archives, not folders');
   assert.ok(folder.modules.includes(WIKI));
   assert.ok(!folder.modules.includes(PDF_STUDIO));
   assert.ok(!folder.modules.includes(KANBAN));
@@ -300,6 +424,25 @@ test('canceling a Media Center shell change leaves the upload and active module 
   assert.equal(harness.actions.confirms, 1);
 });
 
+test('shell confirmation overrides native prompts and waits before stopping Media Center', async () => {
+  const harness = makeUploadGuardHarness();
+  let decide;
+  const decision = new Promise((resolve) => { decide = resolve; });
+  const change = moduleMap.requestModuleChange(MEDIA_CENTER, harness.window,
+    () => { harness.actions.switched += 1; }, () => decision);
+  assert.equal(harness.actions.stops, 0);
+  assert.equal(harness.actions.confirms, 0, 'the shell uses its in-page confirmation');
+  decide(false);
+  assert.equal(await change, false);
+  assert.equal(harness.actions.switched, 0);
+  assert.equal(harness.actions.stops, 0);
+  assert.equal(await moduleMap.requestModuleChange(MEDIA_CENTER, harness.window,
+    () => { harness.actions.switched += 1; }, async () => true), true);
+  assert.equal(harness.actions.stops, 1);
+  assert.equal(harness.actions.switched, 1);
+  assert.equal(harness.actions.confirms, 0);
+});
+
 function makeWikiLifecycleHarness({ confirm = true } = {}) {
   const listeners = new Map();
   const timers = new Map();
@@ -412,5 +555,19 @@ test('Wiki shell lifecycle protects dirty edits and consumes exactly one approve
   const laterUnload = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };
   expiredHarness.listeners.get('beforeunload')(laterUnload);
   assert.equal(laterUnload.prevented, true, 'the bypass expires and cannot hide later dirty state');
+});
+
+test('Wiki uses the shell asynchronous confirmation and preserves dirty state on cancellation', async () => {
+  const harness = makeWikiLifecycleHarness();
+  let changes = 0;
+  assert.equal(await moduleMap.requestModuleChange(WIKI, harness.window, () => { changes += 1; }, async () => false), false);
+  assert.equal(changes, 0);
+  assert.equal(harness.actions.confirms, 0);
+  assert.equal(await moduleMap.requestModuleChange(WIKI, harness.window, () => { changes += 1; }, async () => true), true);
+  assert.equal(changes, 1);
+  assert.equal(harness.actions.confirms, 0);
+  const event = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };
+  harness.listeners.get('beforeunload')(event);
+  assert.equal(event.prevented, false);
 });
 
