@@ -74,19 +74,23 @@ function createControl() {
   const listeners = new Map();
   return {
     disabled: false,
+    dataset: {},
+    removed: false,
+    remove() { this.removed = true; },
     addEventListener(type, listener) { listeners.set(type, listener); },
     dispatch(type, event) { return listeners.get(type)?.(event); },
     hasAttribute(name) { return name === 'download' ? false : false; },
   };
 }
 
-function makeNavigationHarness(guard, { referrer = 'https://guuu.fr/apps/kanban/', historyLength = 2 } = {}) {
+function makeNavigationHarness(guard, { referrer = 'https://guuu.fr/apps/comic-reader/', historyLength = 2,
+  linkKey = 'comic-reader', linkHref = 'https://guuu.fr/apps/comic-reader/' } = {}) {
   const events = new Map();
   const attributes = new Map();
   const assignments = [];
   const historyCalls = [];
   const appLink = createControl();
-  Object.assign(appLink, { href: 'https://guuu.fr/apps/wiki/', target: '' });
+  Object.assign(appLink, { href: linkHref, target: '', dataset: { appLink: linkKey } });
   const backButton = createControl();
   const menu = createControl();
   const nav = {
@@ -188,7 +192,7 @@ test('global app links wait for the active file and cancellation keeps the curre
   queue.items[0] = { ...queue.items[0], offset: 12, status: 'done' };
   stopped.resolve();
   await waitForNavigationIdle(navigation.nav);
-  assert.deepEqual(navigation.assignments, ['https://guuu.fr/apps/wiki/']);
+  assert.deepEqual(navigation.assignments, ['https://guuu.fr/apps/comic-reader/']);
   assert.equal(queue.items[1].status, 'queued', 'following files are not started during departure');
 
   const declinedQueue = makeQueue({ running: true, items: [{ relativePath: 'active.mp4', size: 5, offset: 1, status: 'uploading' }] });
@@ -199,6 +203,20 @@ test('global app links wait for the active file and cancellation keeps the curre
   assert.equal(declinedQueue.stopCalls, 0, 'declining navigation leaves the active transfer untouched');
   assert.deepEqual(stayed.assignments, []);
   assert.equal(stayed.location.href, 'https://guuu.fr/apps/media-center/');
+});
+
+test('stale or external menu links are removed before navigation handlers are installed', () => {
+  const { guard } = makeGuard(makeQueue());
+  for (const options of [
+    { linkKey: 'wiki', linkHref: 'https://guuu.fr/apps/wiki/' },
+    { linkKey: 'comic-reader', linkHref: 'https://evil.example/apps/comic-reader/' },
+    { linkKey: 'comic-reader', linkHref: 'https://guuu.fr/apps/wiki/' },
+  ]) {
+    const navigation = makeNavigationHarness(guard, options);
+    assert.equal(navigation.appLink.removed, true);
+    navigation.clickAppLink();
+    assert.deepEqual(navigation.assignments, []);
+  }
 });
 
 test('global Back waits for the active file stop before using same-origin history', async () => {

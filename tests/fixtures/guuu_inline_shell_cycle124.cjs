@@ -8,9 +8,9 @@ const [root] = process.argv.slice(2);
 const assets = path.join(root, 'peergos-guuu-suite/assets/js');
 const api = require(path.join(assets, 'modules.js'));
 const script = fs.readFileSync(path.join(assets, 'app.js'), 'utf8');
-const ids = ['peergos-mediacenter', 'peergos-pdf-studio', 'peergos-kanban',
-  'peergos-clip-studio', 'peergos-calendar-view', 'peergos-podcaster',
-  'peergos-comic-reader', 'peergos-wiki'];
+const ids = ['peergos-mediacenter', 'peergos-comic-reader'];
+const retiredIds = ['peergos-pdf-studio', 'peergos-kanban', 'peergos-clip-studio',
+  'peergos-calendar-view', 'peergos-podcaster', 'peergos-wiki'];
 const origin = 'https://sandbox.example.test';
 
 class Element {
@@ -48,9 +48,10 @@ function shell(search = '?native=1&module=peergos-mediacenter') {
   return {get, parent, sent, win, message};
 }
 
-test('the suite exposes eight distinct native module IDs and rejects invalid requests', () => {
+test('the suite exposes only active module IDs and rejects retired or invalid requests', () => {
   assert.deepEqual(api.modules.map(m => m.id), ids);
   for (const id of ids) assert.equal(api.requestedModule('?module=' + id), id);
+  for (const id of retiredIds) assert.equal(api.requestedModule('?module=' + id), null);
   for (const query of ['?module=unknown', '?module=peergos-wiki&module=peergos-wiki', '?module=__proto__', ''])
     assert.equal(api.requestedModule(query), null);
   const s = shell('?native=1&module=unknown');
@@ -69,7 +70,7 @@ test('native navigation accepts only its exact parent and origin and valid IDs',
     assert.equal(s.get('#module-frame').src, first);
   }
   await s.message({type: 'guuu-navigate', module: ids[1]});
-  assert.match(s.get('#module-frame').src, /peergos-pdf-studio/);
+  assert.match(s.get('#module-frame').src, /peergos-comic-reader/);
 });
 
 test('cancelled upload navigation retains the current module and restores native selection', async () => {
@@ -78,7 +79,7 @@ test('cancelled upload navigation retains the current module and restores native
   s.get('#module-frame').contentWindow = {MediaCenterUploadNavigation: {
     async navigateFromShell() { return false; }
   }};
-  await s.message({type: 'guuu-navigate', module: ids[2]});
+  await s.message({type: 'guuu-navigate', module: ids[1]});
   assert.equal(s.get('#module-frame').src, first);
   assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-module', module: ids[0]}, target: origin});
 });
@@ -106,17 +107,17 @@ test('exit is authenticated, waits for upload guard, and never destroys the modu
   assert.equal(frame.src, first);
 });
 
-test('exit of dirty Wiki honors cancellation and fails closed if its guard is missing', async () => {
-  const s = shell('?native=1&module=peergos-wiki');
+test('exit of Media Center honors cancellation and fails closed if its guard is missing', async () => {
+  const s = shell('?native=1&module=peergos-mediacenter');
   const frame = s.get('#module-frame'), first = frame.src;
   frame.contentWindow = {};
   await s.message({type: 'guuu-exit', requestId: 1});
   assert.equal(s.sent.at(-1).data.allowed, false);
-  frame.contentWindow = {GUUUModuleLifecycle: {async navigateFromShell() { return false; }}};
+  frame.contentWindow = {MediaCenterUploadNavigation: {async navigateFromShell() { return false; }}};
   await s.message({type: 'guuu-exit', requestId: 2});
   assert.equal(s.sent.at(-1).data.allowed, false);
   assert.equal(frame.src, first);
-  frame.contentWindow = {GUUUModuleLifecycle: {async navigateFromShell(action) { action(); return true; }}};
+  frame.contentWindow = {MediaCenterUploadNavigation: {async navigateFromShell(action) { action(); return true; }}};
   await s.message({type: 'guuu-exit', requestId: 3});
   assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', requestId: 3, allowed: true}, target: origin});
   assert.equal(frame.src, first);
@@ -138,21 +139,17 @@ test('guard rejection and concurrent exits cannot authorize a transition', async
   assert.equal(frame.src, first);
 });
 
-test('native exit requires confirmation for transient tools; cancellation retains the tool', async () => {
-  for (const id of [ids[1], ids[3]]) {
-    const s = shell('?native=1&module=' + id);
-    const frame = s.get('#module-frame'), first = frame.src;
-    const pending = s.message({type: 'guuu-exit', requestId: 1});
-    assert.equal(s.get('#navigation-confirm').open, true);
-    await s.get('#navigation-cancel').dispatch('click');
-    await pending;
-    assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', requestId: 1, allowed: false}, target: origin});
+test('Comics exits without an upload guard and retired modules do not load', async () => {
+  const s = shell('?native=1&module=' + ids[1]);
+  const frame = s.get('#module-frame'), first = frame.src;
+  assert.match(first, /peergos-comic-reader/);
+  await s.message({type: 'guuu-exit', requestId: 1});
+  assert.deepEqual(s.sent.at(-1), {data: {type: 'guuu-exit-result', requestId: 1, allowed: true}, target: origin});
+  assert.equal(frame.src, first);
+  for (const id of retiredIds) {
+    await s.message({type: 'guuu-navigate', module: id});
     assert.equal(frame.src, first);
-    const accepted = s.message({type: 'guuu-exit', requestId: 2});
-    await s.get('#navigation-accept').dispatch('click');
-    await accepted;
-    assert.equal(s.sent.at(-1).data.allowed, true);
-    assert.equal(frame.src, first);
+    assert.equal(shell('?native=1&module=' + id).get('#module-frame').src, undefined);
   }
 });
 
