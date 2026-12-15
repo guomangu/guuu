@@ -1,0 +1,37 @@
+--- a/src/peergos/server/net/StaticHandler.java
++++ b/src/peergos/server/net/StaticHandler.java
+@@ -113,6 +113,9 @@
+             String reqHost = httpExchange.getRequestHeaders().get("Host").stream().findFirst().orElse("");
+             boolean isSubdomain = host.validSubdomain(reqHost);
+             String subdomain = host.getSubdomain(reqHost);
++            // The public receiver has a fixed internal index, without an HTTP redirect.
++            if (!isSubdomain && path.equals("guuu-cast/"))
++                path = "guuu-cast/index.html";
+             String app = appDomains.getOrDefault(subdomain, "sandbox");
+             if (isSubdomain && app.equals("sandbox")) { // serve sandbox assets from sandbox sub dir for root path
+                 path = "apps/sandbox" + (path.startsWith("/") ? "" : "/") + path;
+@@ -208,6 +211,15 @@
+                         "object-src 'none';"
+                 );
+             }
++            // The public receiver is the only server document allowed to use WebRTC.
++            if (!isSubdomain && path.equals("guuu-cast/index.html")) {
++                httpExchange.getResponseHeaders().set("Content-Security-Policy",
++                        "default-src 'none'; script-src 'self'; style-src 'self'; " +
++                        "img-src 'self' data:; media-src blob:; connect-src 'self'; " +
++                        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none';");
++                httpExchange.getResponseHeaders().set("Connection-Allowlist", "(response-origin); webrtc=allow");
++            }
++
+             // Only the GUUU service worker may connect to the metadata API.
+             if (isSubdomain && path.equals("apps/sandbox/guuu-sw-sandbox.js"))
+                 httpExchange.getResponseHeaders().set("Connection-Allowlist", "(\"https://api.themoviedb.org/*\" response-origin)");
+@@ -235,6 +247,8 @@
+             httpExchange.getResponseHeaders().set("permissions-policy",
+                     "interest-cohort=(), geolocation=(), gyroscope=(), magnetometer=(), accelerometer=(), microphone=(), " +
+                     "camera=(self), fullscreen=(self)");
++            if (!isSubdomain && path.equals("guuu-cast/index.html"))
++                httpExchange.getResponseHeaders().set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+             if (! isRoot) {
+                 String previousEtag = httpExchange.getRequestHeaders().getFirst("If-None-Match");
+                 if (res.hash.equals(previousEtag)) {
