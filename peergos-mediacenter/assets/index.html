@@ -38,6 +38,7 @@
         <button class="nav-link" type="button" data-view="movie">Films</button>
         <button class="nav-link" type="button" data-view="series">Séries</button>
         <button class="nav-link" type="button" data-view="music">Musique</button>
+        <a id="receiver-link" class="receiver-nav-link" href="cast-receiver.html" target="_blank" rel="noopener noreferrer">Récepteur TV</a>
       </nav>
       <div class="top-actions">
         <label class="search-box" for="search-input">
@@ -230,9 +231,42 @@
         <button id="player-back" class="back-button" type="button"><span aria-hidden="true">←</span> Retour</button>
         <div class="player-heading"><div><p id="player-type" class="eyebrow">LECTURE EN COURS</p><h1 id="player-title" class="view-focus-target" tabindex="-1">Titre</h1><p id="player-subtitle" class="muted-copy"></p></div><span class="privacy-label"><span class="privacy-dot"></span> Lecture depuis Peergos</span></div>
         <div class="player-cast-control">
-          <button id="player-cast" class="button button-quiet" type="button" disabled aria-describedby="player-cast-help">Diffusion TV indisponible</button>
-          <p id="player-cast-help" class="player-cast-help">AirPlay, Google Cast et Samsung Smart View exigent une source accessible au téléviseur. La route privée du grant Peergos passe par le contexte de cette app et n’est pas accessible au récepteur. Pour préserver l’E2EE, Media Center ne partage ni grant ni URL privée. La lecture locale reste disponible.</p>
+          <button id="player-cast" class="button button-quiet" type="button" disabled aria-expanded="false" aria-controls="cast-panel" aria-describedby="player-cast-help">Diffuser vers un navigateur</button>
+          <p id="player-cast-help" class="player-cast-help">Appairez un navigateur compatible sur le même réseau. Aucun grant ni URL privée n’est transmis. La lecture locale reste disponible.</p>
         </div>
+        <section id="cast-panel" class="cast-panel" aria-labelledby="cast-panel-title" hidden>
+          <h2 id="cast-panel-title">Appairage du récepteur</h2>
+          <p>Sur le téléviseur, ouvrez le récepteur dans un navigateur compatible. Les messages d’appairage contiennent des informations réseau temporaires. Échangez-les par un canal privé et comparez l’empreinte sur les deux appareils par un canal indépendant.</p>
+          <label for="cast-receiver-url">Adresse du récepteur</label>
+          <div class="cast-action-row">
+            <input id="cast-receiver-url" type="text" readonly autocomplete="off">
+            <button id="cast-copy-url" class="button button-quiet" type="button">Copier l’adresse</button>
+          </div>
+          <div class="cast-step">
+            <h3>1 · Créer l’offre</h3>
+            <button id="cast-create-offer" class="button button-primary" type="button">Créer une offre</button>
+            <label for="cast-offer">Offre à transmettre au récepteur</label>
+            <div class="cast-action-row">
+              <textarea id="cast-offer" readonly rows="3" autocomplete="off" spellcheck="false"></textarea>
+              <button id="cast-copy-offer" class="button button-quiet" type="button" disabled>Copier l’offre</button>
+            </div>
+          </div>
+          <div class="cast-step">
+            <h3>2 · Importer la réponse</h3>
+            <label for="cast-answer">Réponse du récepteur</label>
+            <textarea id="cast-answer" rows="3" maxlength="131328" autocomplete="off" spellcheck="false"></textarea>
+            <button id="cast-import-answer" class="button button-quiet" type="button" disabled>Vérifier la réponse</button>
+          </div>
+          <div id="cast-source-confirmation" class="cast-step" hidden>
+            <h3>3 · Confirmer l’empreinte</h3>
+            <p>Comparez les 64 caractères avec ceux affichés sur le récepteur. Arrêtez l’appairage si les empreintes diffèrent.</p>
+            <output id="cast-source-fingerprint" class="cast-fingerprint" aria-label="Empreinte de la connexion"></output>
+            <label class="cast-check"><input id="cast-source-verified" type="checkbox"> J’ai comparé les empreintes et le récepteur a confirmé la connexion.</label>
+            <button id="cast-start" class="button button-primary" type="button" disabled>Commencer la diffusion</button>
+          </div>
+          <button id="cast-stop" class="button button-quiet" type="button" disabled>Arrêter et effacer l’appairage</button>
+          <p id="cast-status" class="cast-status" role="status" aria-live="polite"></p>
+        </section>
         <div id="player-fit-controls" class="player-fit-controls" role="group" aria-label="Affichage de la vidéo" hidden>
           <span>Affichage</span>
           <button id="video-fit-contain" class="button button-quiet" type="button" aria-pressed="true">Ajuster à l’image</button>
@@ -282,6 +316,7 @@
     <script src="js/media-limits.generated.js" defer></script>
     <script src="js/upload-session-store.js" defer></script>
     <script src="js/upload-queue.js" defer></script>
+    <script src="js/cast-session.js" defer></script>
     <script src="js/app.js" defer></script>
       <script src="js/global-nav.js" defer></script>
 </body>

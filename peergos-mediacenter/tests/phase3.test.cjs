@@ -3628,7 +3628,7 @@ function loadSeasonSelectorHarness() {
     + source.slice(playerEnd);
   const registration = "  document.addEventListener('DOMContentLoaded', initialize, { once: true });\n})();";
   assert.ok(source.includes(registration), 'app bootstrap marker for test-only instrumentation is present');
-  const instrumented = source.replace(registration, "  window.__seasonTestHooks = { bindEvents, orderedSeasonGroups, renderEpisodes, renderSelectedSeasonEpisodes, state };\n" + registration);
+  const instrumented = source.replace(registration, "  window.__seasonTestHooks = { bindEvents, initializeCastControls, resetCastSession, orderedSeasonGroups, renderEpisodes, renderSelectedSeasonEpisodes, state };\n" + registration);
   const context = {
     window,
     document,
@@ -3876,6 +3876,7 @@ test('player errors stop progress polling without overwriting the saved position
   const context = {
     state,
     player,
+    castSource: null,
     isCurrentPlayerSession() { return currentSession; },
     window: {
       clearInterval(timer) { clearedTimers.push(timer); },
@@ -3943,21 +3944,27 @@ test('fallback controls are named, announced, manually copyable, and keep native
   assert.match(app, /kind === ['"]unsupported['"]|MEDIA_ERR_SRC_NOT_SUPPORTED/);
 });
 
-test('Peergos player blocks remote playback and explains the private-grant boundary', () => {
+test('Peergos player offers explicit private pairing and keeps native remote playback disabled', () => {
   const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
   const app = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
   const castButton = html.match(/<button\b(?=[^>]*\bid\s*=\s*(["'])player-cast\1)[^>]*>/i)?.[0];
   assert.ok(castButton, 'the player exposes a Cast status control');
-  assert.match(castButton, /\bdisabled(?:\s|>)/i, 'remote playback stays disabled for the current Peergos source');
+  assert.match(castButton, /\bdisabled(?:\s|>)/i, 'pairing is disabled until the player capability is checked');
+  assert.match(castButton, /aria-expanded=["']false["']/i, 'the pairing panel starts collapsed');
+  assert.match(castButton, /aria-controls=["']cast-panel["']/i, 'the control identifies its pairing panel');
   assert.match(castButton, /\baria-describedby\s*=\s*(["'])player-cast-help\1/i, 'the control points to its explanation');
 
   const castHelp = html.match(/<p\b(?=[^>]*\bid\s*=\s*(["'])player-cast-help\1)[^>]*>([\s\S]*?)<\/p\s*>/i);
   assert.ok(castHelp, 'the explanation is present and visible in the player');
   const helpText = castHelp[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-  assert.match(helpText, /route privée du grant Peergos/i);
-  assert.match(helpText, /n’est pas accessible au récepteur/i);
-  assert.match(helpText, /ne partage ni grant ni URL privée/i);
+  assert.match(helpText, /navigateur compatible/i);
+  assert.match(helpText, /Aucun grant ni URL privée n’est transmis/i);
   assert.match(helpText, /lecture locale reste disponible/i);
+  assert.match(html, /id=["']cast-source-verified["'][^>]*type=["']checkbox["']/i, 'the user explicitly confirms the fingerprint');
+  assert.match(html, /id=["']cast-start["'][^>]*disabled/i, 'transmission starts disabled');
+  assert.match(html, /id=["']cast-stop["']/i, 'the user can stop and clear the session');
+  assert.match(app, /castSource\.start\(media, castFingerprint\)/, 'the confirmed fingerprint is passed to the private session');
+  assert.match(app, /resetCastSession\('', true\)/, 'leaving the player clears the pairing');
 
   const video = pageElementOpeningTag('video-player');
   const audio = pageElementOpeningTag('audio-player');
@@ -3978,6 +3985,108 @@ test('Peergos player blocks remote playback and explains the private-grant bound
   assert.match(app, /player\.onpause\s*=/, 'local pause continues to checkpoint progress');
   assert.match(app, /player\.ontimeupdate\s*=/, 'local playback continues periodic progress updates');
   assert.match(app, /player\.append\(track\)/, 'VTT subtitles remain attached to local video playback');
+});
+
+test('cast source requires an explicit fingerprint confirmation and clears the session on stop', async () => {
+  const { hooks, getNode, window } = loadSeasonSelectorHarness();
+  const calls = [];
+  const fingerprint = 'a'.repeat(64);
+  let finishStart;
+  window.location = { href: 'https://sandbox.guuu.fr/modules/peergos-mediacenter/assets/index.html?pgi=' + 'b'.repeat(32) };
+  window.isSecureContext = true;
+  window.crypto = { subtle: {} };
+  window.RTCPeerConnection = function () {};
+  getNode('#video-player').captureStream = () => ({});
+  getNode('#cast-panel').hidden = true;
+  window.GuuuCast = { Source: class {
+    async createOffer() { calls.push('offer'); return 'offer'; }
+    async acceptAnswer(answer) { calls.push(['answer', answer]); return fingerprint; }
+    start(media, verified) {
+      calls.push(['start', media, verified]);
+      return new Promise((resolve) => { finishStart = resolve; });
+    }
+    stop() { calls.push('stop'); }
+  } };
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  hooks.initializeCastControls();
+  assert.equal(getNode('#cast-receiver-url').value, 'https://guuu.fr/guuu-cast/');
+  getNode('#player-cast').dispatch('click');
+  assert.equal(getNode('#cast-panel').hidden, false);
+  getNode('#cast-create-offer').dispatch('click');
+  await tick();
+  assert.equal(getNode('#cast-offer').value, 'offer');
+  getNode('#cast-answer').value = 'answer';
+  getNode('#cast-answer').dispatch('input');
+  getNode('#cast-import-answer').dispatch('click');
+  await tick();
+  assert.equal(getNode('#cast-source-fingerprint').textContent, fingerprint);
+  getNode('#cast-start').dispatch('click');
+  assert.deepEqual(calls, ['offer', ['answer', 'answer']], 'no transmission without confirmation');
+  getNode('#cast-source-verified').checked = true;
+  getNode('#cast-source-verified').dispatch('change');
+  getNode('#cast-start').dispatch('click');
+  await tick();
+  assert.equal(calls[2][0], 'start');
+  assert.equal(calls[2][2], fingerprint);
+  getNode('#cast-stop').dispatch('click');
+  assert.equal(calls[3], 'stop');
+  assert.equal(getNode('#cast-offer').value, '');
+  assert.equal(getNode('#cast-answer').value, '');
+  assert.equal(getNode('#cast-source-fingerprint').textContent, '');
+  finishStart();
+  await tick();
+  assert.match(getNode('#cast-status').textContent, /arrêtée/);
+});
+
+test('receiver asks for consent and fingerprint before attaching any stream', async () => {
+  const nodes = new Map();
+  const getNode = (selector) => {
+    if (!nodes.has(selector)) nodes.set(selector, new SeasonTestElement());
+    return nodes.get(selector);
+  };
+  const video = getNode('#receiver-video');
+  video.pause = () => {};
+  video.play = async () => {};
+  const calls = [];
+  const fingerprint = 'c'.repeat(64);
+  const stream = {};
+  const window = {
+    isSecureContext: true, crypto: { subtle: {} }, RTCPeerConnection: function () {},
+    addEventListener() {},
+    GuuuCast: { Receiver: class {
+      constructor(options) { this.options = options; }
+      async acceptOffer(offer) { calls.push(['offer', offer]); return { answer: 'answer', fingerprint }; }
+      async confirm(value) { calls.push(['confirm', value]); this.options.onStream(stream); }
+      stop() { calls.push('stop'); }
+    } },
+  };
+  const context = { window, document: { querySelector: getNode } };
+  vm.runInNewContext(fs.readFileSync(path.join(appRoot, 'assets/js/cast-receiver.js'), 'utf8'), context);
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  getNode('#receiver-offer').value = 'offer';
+  getNode('#receiver-offer').dispatch('input');
+  getNode('#receiver-accept').dispatch('click');
+  assert.equal(calls.length, 0, 'preparation requires consent');
+  getNode('#receiver-consent').checked = true;
+  getNode('#receiver-consent').dispatch('change');
+  getNode('#receiver-accept').dispatch('click');
+  await tick();
+  assert.deepEqual(calls, [['offer', 'offer']]);
+  assert.equal(getNode('#receiver-fingerprint').textContent, fingerprint);
+  assert.equal(video.srcObject, null);
+  getNode('#receiver-confirm').dispatch('click');
+  assert.equal(calls.length, 1, 'no stream before fingerprint verification');
+  getNode('#receiver-verified').checked = true;
+  getNode('#receiver-verified').dispatch('change');
+  getNode('#receiver-confirm').dispatch('click');
+  await tick();
+  assert.equal(calls[1][1], fingerprint);
+  assert.equal(video.srcObject, stream);
+  getNode('#receiver-stop').dispatch('click');
+  assert.equal(video.srcObject, null);
+  assert.equal(getNode('#receiver-answer').value, '');
+  assert.equal(getNode('#receiver-fingerprint').textContent, '');
+  assert.equal(calls[2], 'stop');
 });
 
 test('scanner indexes only the named synthetic unsupported-codec fixture for playback error testing', async () => {

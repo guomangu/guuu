@@ -75,6 +75,174 @@
   let metadataRequestId = 0;
   let metadataCandidate = null;
 
+  // Signaling, fingerprints and the connection live only for this player session.
+  let castSource = null;
+  let castGeneration = 0;
+  let castFingerprint = '';
+
+  function receiverAddress() {
+    try {
+      const current = new URL(window.location.href);
+      if (current.hostname === 'guuu.fr' || current.hostname.endsWith('.guuu.fr')) {
+        return 'https://guuu.fr/guuu-cast/';
+      }
+      return new URL('cast-receiver.html', current).href;
+    } catch { return ''; }
+  }
+
+  function castMediaElement() {
+    return $('#video-player').hidden ? $('#audio-player') : $('#video-player');
+  }
+
+  function castSupport(media) {
+    if (!window.isSecureContext || !window.crypto?.subtle || typeof window.RTCPeerConnection !== 'function') {
+      return 'Une connexion HTTPS et un navigateur compatible WebRTC sont nécessaires.';
+    }
+    if (!window.GuuuCast || typeof window.GuuuCast.Source !== 'function') {
+      return 'Le composant de diffusion est indisponible. Rechargez Media Center.';
+    }
+    if (!media || !['captureStream', 'mozCaptureStream', 'webkitCaptureStream'].some((key) => typeof media[key] === 'function')) {
+      return 'Ce navigateur ne permet pas de capturer ce lecteur. Essayez un navigateur compatible avec captureStream.';
+    }
+    return '';
+  }
+
+  function castStatus(message) {
+    $('#cast-status').textContent = message;
+  }
+
+  function resetCastSession(message = '', closePanel = false) {
+    ++castGeneration;
+    const source = castSource;
+    castSource = null;
+    castFingerprint = '';
+    if (source) {
+      try { source.stop(); } catch { /* The connection may already be closed. */ }
+    }
+    $('#cast-offer').value = '';
+    $('#cast-answer').value = '';
+    $('#cast-source-fingerprint').textContent = '';
+    $('#cast-source-confirmation').hidden = true;
+    $('#cast-source-verified').checked = false;
+    $('#cast-source-verified').disabled = false;
+    $('#cast-copy-offer').disabled = true;
+    $('#cast-import-answer').disabled = true;
+    $('#cast-answer').readOnly = false;
+    $('#cast-start').disabled = true;
+    $('#cast-stop').disabled = true;
+    $('#cast-create-offer').disabled = false;
+    if (closePanel) {
+      $('#cast-panel').hidden = true;
+      $('#player-cast').setAttribute('aria-expanded', 'false');
+    }
+    castStatus(message);
+  }
+
+  async function copyCastText(selector, label) {
+    const field = $(selector);
+    if (!field.value) return;
+    try {
+      if (!window.navigator?.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await window.navigator.clipboard.writeText(field.value);
+      castStatus(label + ' copiée.');
+    } catch {
+      field.focus();
+      field.select();
+      castStatus('Copie automatique indisponible. Le texte est sélectionné pour une copie manuelle.');
+    }
+  }
+
+  function initializeCastControls() {
+    const address = receiverAddress();
+    $('#receiver-link').href = address || 'cast-receiver.html';
+    $('#cast-receiver-url').value = address;
+    $('#cast-copy-url').addEventListener('click', () => copyCastText('#cast-receiver-url', 'Adresse'));
+    $('#cast-copy-offer').addEventListener('click', () => copyCastText('#cast-offer', 'Offre'));
+    $('#player-cast').addEventListener('click', () => {
+      if (!$('#cast-panel').hidden) {
+        resetCastSession('', true);
+        return;
+      }
+      $('#cast-panel').hidden = false;
+      $('#player-cast').setAttribute('aria-expanded', 'true');
+      castStatus(castSupport(castMediaElement()) || 'Créez une offre pour commencer.');
+    });
+    $('#cast-create-offer').addEventListener('click', async () => {
+      const unavailable = castSupport(castMediaElement());
+      if (unavailable) { castStatus(unavailable); return; }
+      resetCastSession();
+      const generation = castGeneration;
+      const messages = {
+        gathering: 'Préparation des informations réseau…',
+        'awaiting-answer': 'Transmettez l’offre au récepteur et collez sa réponse.',
+        'awaiting-confirmation': 'En attente de la confirmation des deux appareils.',
+        connecting: 'Connexion au récepteur…',
+        streaming: 'Diffusion active vers le récepteur.',
+        stopped: 'Connexion arrêtée.',
+        error: 'La connexion a échoué. Arrêtez puis créez une nouvelle offre.'
+      };
+      try {
+        castSource = new window.GuuuCast.Source({ onState: (stateName) => {
+          if (generation !== castGeneration) return;
+          if (stateName === 'error' || stateName === 'stopped') {
+            resetCastSession(messages[stateName]);
+          } else if (messages[stateName]) castStatus(messages[stateName]);
+        } });
+        $('#cast-create-offer').disabled = true;
+        $('#cast-stop').disabled = false;
+        castStatus('Préparation de l’offre…');
+        const offer = await castSource.createOffer();
+        if (generation !== castGeneration) return;
+        $('#cast-offer').value = offer;
+        $('#cast-copy-offer').disabled = false;
+        $('#cast-import-answer').disabled = !$('#cast-answer').value.trim();
+        castStatus('Transmettez l’offre au récepteur et collez sa réponse.');
+      } catch {
+        if (generation === castGeneration) resetCastSession('Impossible de créer l’offre. Vérifiez le réseau et réessayez.');
+      }
+    });
+    $('#cast-answer').addEventListener('input', () => {
+      $('#cast-import-answer').disabled = !castSource || !$('#cast-offer').value || !$('#cast-answer').value.trim() || Boolean(castFingerprint);
+    });
+    $('#cast-import-answer').addEventListener('click', async () => {
+      if (!castSource || !$('#cast-answer').value.trim() || castFingerprint) return;
+      const generation = castGeneration;
+      $('#cast-import-answer').disabled = true;
+      $('#cast-answer').readOnly = true;
+      try {
+        const fingerprint = await castSource.acceptAnswer($('#cast-answer').value.trim());
+        if (generation !== castGeneration) return;
+        if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error('Invalid fingerprint');
+        castFingerprint = fingerprint;
+        $('#cast-source-fingerprint').textContent = fingerprint;
+        $('#cast-source-confirmation').hidden = false;
+        castStatus('Comparez l’empreinte sur les deux appareils avant de diffuser.');
+      } catch {
+        if (generation === castGeneration) resetCastSession('Réponse invalide ou connexion impossible. Créez une nouvelle offre.');
+      }
+    });
+    $('#cast-source-verified').addEventListener('change', () => {
+      $('#cast-start').disabled = !castFingerprint || !$('#cast-source-verified').checked;
+    });
+    $('#cast-start').addEventListener('click', async () => {
+      if (!castSource || !castFingerprint || !$('#cast-source-verified').checked) return;
+      const generation = castGeneration;
+      const media = castMediaElement();
+      $('#cast-start').disabled = true;
+      $('#cast-source-verified').disabled = true;
+      try {
+        if (media.paused) await media.play();
+        if (generation !== castGeneration) return;
+        castStatus('En attente de la confirmation du récepteur…');
+        await castSource.start(media, castFingerprint);
+        if (generation === castGeneration) castStatus('Diffusion active vers le récepteur.');
+      } catch {
+        if (generation === castGeneration) resetCastSession('Diffusion impossible. Vérifiez la lecture, les confirmations et le réseau.');
+      }
+    });
+    $('#cast-stop').addEventListener('click', () => resetCastSession('Diffusion arrêtée. Les informations d’appairage ont été effacées.'));
+  }
+
   const uploadRowNodes = new Map();
   let libraryItemsCache = {
     catalog: null,
@@ -611,6 +779,7 @@
   }
 
   function setView(view) {
+    if (state.activeView === 'player' && view !== 'player') resetCastSession('', true);
     if (view !== 'details') resetMetadataPanel();
     state.activeView = view;
     updateUploadVisibility();
@@ -1522,6 +1691,7 @@
     const path = mediaPath(item);
     const url = safeFileUrl(item, path);
     if (!url) { showStatus('Ce média ne dispose pas d’une URL de lecture dans le dossier accordé.', 'error'); return; }
+    resetCastSession('', true);
     if (state.activeMedia && state.playerPlaybackStarted) captureActiveProgress();
     if (state.progressTimer !== null) {
       window.clearInterval(state.progressTimer);
@@ -1552,6 +1722,11 @@
     other.hidden = true;
     other.load();
     player.hidden = false;
+    const castUnavailable = castSupport(player);
+    $('#player-cast').disabled = Boolean(castUnavailable);
+    $('#player-cast-help').textContent = castUnavailable
+      ? castUnavailable + ' La lecture locale reste disponible.'
+      : 'Appairez un navigateur compatible sur le même réseau. Aucun grant ni URL privée n’est transmis. La lecture locale reste disponible.';
     hideCodecFallback();
     if (!isAudio) {
       (item.subtitles || []).forEach((subtitle, index) => {
@@ -1606,6 +1781,7 @@
     };
     player.onerror = () => {
       if (!isCurrentPlayerSession() || state.activeView !== 'player') return;
+      if (castSource) resetCastSession('La diffusion a été arrêtée à la suite d’une erreur de lecture.');
       if (state.progressTimer !== null) {
         window.clearInterval(state.progressTimer);
         state.progressTimer = null;
@@ -1646,6 +1822,7 @@
       if (isCurrentPlayerSession() && playbackStarted) persistProgress(item, player);
     };
     player.onended = () => {
+      if (isCurrentPlayerSession() && castSource) resetCastSession('Diffusion terminée avec la lecture locale.');
       if (isCurrentPlayerSession() && playbackStarted) persistProgress(item, player, true);
     };
     player.ontimeupdate = () => {
@@ -2482,6 +2659,7 @@
   }
 
   function bindEvents() {
+    initializeCastControls();
     $('#upload-activity-open').addEventListener('click', () => {
       setView('home');
       $('#upload-title').focus();
@@ -2647,6 +2825,7 @@
       if (event.key === 'Escape' && state.activeView === 'details') returnFromDetails();
     });
     window.addEventListener('pagehide', () => {
+      resetCastSession('', true);
       resetMetadataPanel();
       if (state.activeMedia && state.playerPlaybackStarted) {
         persistProgress(state.activeMedia, $('#video-player').hidden ? $('#audio-player') : $('#video-player'));
