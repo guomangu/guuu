@@ -4,6 +4,9 @@
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API_BASE = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const state = { board: null, boardPath: null, loadFailed: false, activeColumn: null, activeCard: null, busy: false, saveQueued: false };
+  let privateEtag = null;
+  let privateWrittenBody = null;
+  let privateBlocked = false;
   const status = (message, kind = 'info') => { const node=$('#status'); node.textContent=message; node.dataset.kind=kind; };
   const id = () => window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const MIB = 1024 * 1024;
@@ -643,7 +646,7 @@
       } else {
         const response=await fetch(`${API_BASE}/data/boards.json`, { headers:{Accept:'application/json'} });
         if (response.status===404) { cancelResponseBody(response); state.board=emptyBoard(); }
-        else { if(!response.ok) { cancelResponseBody(response); throw new Error(`Impossible de lire les données privées (HTTP ${response.status}).`); } const data=await readBoardResponse(response); state.board=validateBoard(data.board || data); }
+        else { if(!response.ok) { cancelResponseBody(response); throw new Error(`Impossible de lire les données privées (HTTP ${response.status}).`); } privateEtag=response.headers.get('ETag'); if(!privateEtag) { cancelResponseBody(response); throw new Error('Peergos ne fournit pas de version du tableau privé.'); } const data=await readBoardResponse(response); state.board=validateBoard(data.board || data); }
         $('#mode').textContent='Tableau privé';
       }
     } catch(error) {
@@ -662,14 +665,29 @@
     }
     if (state.busy) { state.saveQueued=true; return; }
     state.busy=true;
+    let creating=false;
     try {
       const url=state.boardPath ? apiPath(state.boardPath) : `${API_BASE}/data/boards.json`;
       const payload=state.boardPath ? state.board : {board:state.board,updatedAt:Date.now()};
       const body=serializeBoardWithinBudget(payload);
-      const response=await fetch(url, { method:'PUT', headers:{'Content-Type':'application/json',Accept:'application/json'}, body });
+      if (!state.boardPath) {
+        if (privateBlocked) throw new Error('Rechargez la page pour vérifier le tableau privé avant de sauvegarder.');
+        if (privateWrittenBody !== null) {
+          const check=await fetch(url, {headers:{Accept:'application/json'}});
+          if (!check.ok || JSON.stringify(await readBoardResponse(check)) !== privateWrittenBody || !(privateEtag=check.headers.get('ETag'))) {
+            privateBlocked=true;
+            throw new Error('Le tableau privé a changé ou sa version est indisponible. Rechargez la page.');
+          }
+          privateWrittenBody=null;
+        }
+      }
+      creating=!state.boardPath && !privateEtag && privateWrittenBody===null;
+      const response=await fetch(url, { method:'PUT', headers:{'Content-Type':'application/json',Accept:'application/json',...(!state.boardPath && privateEtag ? {'If-Match':privateEtag} : {})}, body });
+      if (!state.boardPath && response.status===412) { privateBlocked=true; throw new Error('Le tableau privé a changé dans une autre session. Rechargez la page.'); }
       if(!response.ok) throw new Error(`La sauvegarde a échoué (HTTP ${response.status}).`);
+      if (!state.boardPath) { privateEtag=null; privateWrittenBody=body; }
       if(showMessage) status(state.boardPath ? 'Fichier Kanban enregistré dans Peergos.' : 'Tableau privé enregistré dans les données de l’application.', 'success');
-    } catch(error) { status(`${error.message} Le tableau reste modifiable; répartissez les cartes en tableaux plus petits si nécessaire.`, 'error'); }
+    } catch(error) { if(creating) privateBlocked=true; status(`${error.message} Le tableau reste modifiable; répartissez les cartes en tableaux plus petits si nécessaire.`, 'error'); }
     finally { state.busy=false; if(state.saveQueued){state.saveQueued=false;void saveBoard(false);} }
   }
   function render() {
@@ -798,8 +816,23 @@
       }
     });
     $('#new-board').addEventListener('click',async()=>{
-      if(state.loadFailed&&!window.confirm('Le chargement précédent a échoué. Créer un tableau privé vide peut remplacer le tableau privé déjà enregistré. Continuer ?'))return;
-      state.board=emptyBoard();state.boardPath=null;state.loadFailed=false;$('#mode').textContent='Tableau privé';render();await saveBoard();
+      if (state.busy) return;
+      const button=$('#new-board'); button.disabled=true;
+      try {
+        const response=await fetch(`${API_BASE}/data/boards.json`, {headers:{Accept:'application/json'}});
+        let etag=null;
+        if (response.status===404) cancelResponseBody(response);
+        else {
+          if (!response.ok) { cancelResponseBody(response); throw new Error('Impossible de vérifier le tableau privé.'); }
+          etag=response.headers.get('ETag');
+          if (!etag) { cancelResponseBody(response); throw new Error('Peergos ne fournit pas de version du tableau privé.'); }
+          await readBoardResponse(response);
+          if (!window.confirm('Créer un tableau privé vide remplacera le tableau privé enregistré. Continuer ?')) return;
+        }
+        privateEtag=etag; privateWrittenBody=null; privateBlocked=false;
+        state.board=emptyBoard();state.boardPath=null;state.loadFailed=false;$('#mode').textContent='Tableau privé';render();await saveBoard();
+      } catch(error) { status(error.message,'error'); }
+      finally { button.disabled=false; }
     });
     $('#export').addEventListener('click',exportBoard);
     $('#save-card').addEventListener('click',(event)=>{event.preventDefault();saveCard();});

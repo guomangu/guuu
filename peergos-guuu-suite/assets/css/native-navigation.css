@@ -1,0 +1,133 @@
+/* Peergos colours and spacing apply only in the native application view.
+   Standalone previews keep their own styles. */
+:root[data-native-suite="true"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-2: #f6f6f6;
+  --paper: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f6f6f6;
+  --panel: #f6f6f6;
+  --panel2: #ffffff;
+  --text: #2c3e50;
+  --ink: #2c3e50;
+  --muted: #566571;
+  --line: #e1e1e1;
+  --accent: #167c69;
+  --accent2: #3b73ab;
+  --accent-ink: #ffffff;
+  --accent-dark: #dcefe9;
+  --accent-soft: #e3f3ee;
+  --soft: #e3f3ee;
+  --shadow: 0 2px 8px rgba(44, 62, 80, .08);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+:root[data-native-suite="true"][data-guuu-theme="dark"] {
+  color-scheme: dark;
+  --bg: #2c3e50;
+  --bg-2: #283744;
+  --paper: #283744;
+  --surface: #283744;
+  --surface-2: #2c3e50;
+  --panel: #283744;
+  --panel2: #2c3e50;
+  --text: #ffffff;
+  --ink: #ffffff;
+  --muted: #b6bcc1;
+  --line: #566571;
+  --accent: #63e3bd;
+  --accent2: #8fd2e8;
+  --accent-ink: #0a4533;
+  --accent-dark: #0a4533;
+  --accent-soft: #254c43;
+  --soft: #254c43;
+  --shadow: 0 2px 8px rgba(0, 0, 0, .15);
+}
+:root[data-native-suite="true"] body {
+  background: var(--bg);
+  color: var(--text);
+}
+/* Some standalone tools put their palette on body. In the native view,
+   inherit the host palette even when those tools set a theme attribute. */
+:root[data-native-suite="true"] body[data-theme] {
+  color-scheme: inherit;
+  --bg: inherit;
+  --panel: inherit;
+  --panel2: inherit;
+  --line: inherit;
+  --text: inherit;
+  --muted: inherit;
+}
+:root[data-native-suite="true"] [data-global-nav] { display: none !important; }
+:root[data-native-suite="true"] .topbar {
+  background: var(--bg);
+  border-color: var(--line);
+  box-shadow: none;
+  backdrop-filter: none;
+  top: 0;
+}
+:root[data-native-suite="true"] .topbar h1 {
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  letter-spacing: normal;
+}
+:root[data-native-suite="true"] .panel,
+:root[data-native-suite="true"] .calendar-shell,
+:root[data-native-suite="true"] .card,
+:root[data-native-suite="true"] .pane {
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: var(--shadow);
+}
+:root[data-native-suite="true"] body[data-theme] .topbar,
+:root[data-native-suite="true"] body[data-theme] .calendar-shell,
+:root[data-native-suite="true"] body[data-theme] .panel {
+  background: var(--surface);
+}
+:root[data-native-suite="true"] .intro > .eyebrow,
+:root[data-native-suite="true"] .topbar > div > .eyebrow {
+  display: none;
+}
+:root[data-native-suite="true"] .eyebrow {
+  color: var(--muted);
+  letter-spacing: normal;
+  font-weight: 600;
+}
+:root[data-native-suite="true"] .brand-mark,
+:root[data-native-suite="true"] .brand-icon {
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--accent);
+  box-shadow: none;
+}
+:root[data-native-suite="true"] .guuu-navigation-confirm {
+  width: min(440px, calc(100% - 32px));
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font: inherit;
+}
+:root[data-native-suite="true"] .guuu-navigation-confirm::backdrop {
+  background: rgba(0, 0, 0, .42);
+}
+.guuu-navigation-confirm h2 { margin: 0 0 12px; font-size: 21px; }
+.guuu-navigation-confirm p { margin: 0 0 20px; }
+.guuu-navigation-confirm > div { display: flex; justify-content: flex-end; gap: 8px; }
+.guuu-navigation-confirm button {
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.guuu-navigation-confirm button:last-child {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}

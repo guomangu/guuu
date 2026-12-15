@@ -36,6 +36,9 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   let mediaEvents = [];
   let timezoneDefinitions = [];
   let calendarDataReady = false;
+  let calendarEtag = null;
+  let calendarWrittenBody = null;
+  let calendarSaving = false;
   const timezoneCache = new Map();
   let refreshGeneration = 0;
 
@@ -601,6 +604,9 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   }
 
   async function persist(nextEvents = events, nextTimezones = timezoneDefinitions, successMessage = 'Événements enregistrés dans les données privées de l’application.') {
+    if (calendarSaving) return false;
+    calendarSaving = true;
+    let creating = false;
     try {
       if (!calendarDataReady) throw new Error('Le calendrier privé n’a pas été chargé correctement; aucun enregistrement ne sera envoyé.');
       const preparedEvents = prepareEventList(nextEvents);
@@ -613,22 +619,39 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
       }
       const body = JSON.stringify({ events: preparedEvents, timezones: preparedTimezones, updatedAt: Date.now() });
       if (utf8ByteLength(body) > MAX_STORE_BYTES) throw new Error('Le calendrier dépasse la limite de 1 Mio du stockage privé. Réduisez le nombre ou la taille des événements.');
+      // PUT responses do not carry the new ETag. Read back the exact bytes
+      // before reusing a version, and stop if another session changed it.
+      if (calendarWrittenBody !== null) {
+        const check = await fetch(DATA_URL, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        if (!check.ok || await readBoundedResponse(check, MAX_STORE_BYTES, 'Le calendrier privé') !== calendarWrittenBody) {
+          calendarDataReady = false;
+          throw new Error('Le calendrier a changé dans une autre session. Rechargez la page avant de continuer.');
+        }
+        calendarEtag = check.headers.get('ETag');
+        calendarWrittenBody = null;
+        if (!calendarEtag) { calendarDataReady = false; throw new Error('Peergos ne fournit pas de version du calendrier. Rechargez la page.'); }
+      }
+      creating = !calendarEtag && calendarWrittenBody === null;
       const response = await fetch(DATA_URL, {
         method: 'PUT',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(calendarEtag ? { 'If-Match': calendarEtag } : {}) },
         body
       });
+      if (response.status === 412) { calendarDataReady = false; throw new Error('Le calendrier a changé dans une autre session. Rechargez la page avant de continuer.'); }
       if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
+      calendarEtag = null;
+      calendarWrittenBody = body;
       events = preparedEvents;
       timezoneDefinitions = preparedTimezones;
       status(successMessage);
       refreshCalendar();
       return true;
     } catch (error) {
+      if (creating) calendarDataReady = false;
       status(`Enregistrement impossible : ${error.message}`, 'error');
       return false;
-    }
+    } finally { calendarSaving = false; }
   }
 
   async function load() {
@@ -639,6 +662,9 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
         return;
       }
       if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
+      calendarEtag = response.headers.get('ETag');
+      if (!calendarEtag) throw new Error('Peergos ne fournit pas de version du calendrier. Aucun enregistrement ne sera envoyé.');
+      calendarWrittenBody = null;
       const text = await readBoundedResponse(response, MAX_STORE_BYTES, 'Le calendrier privé');
       const value = parseBoundedJSON(text, 'Le calendrier privé');
       if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.events)) throw new Error('Le calendrier privé a un format invalide.');
