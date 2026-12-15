@@ -4,13 +4,14 @@
 import argparse
 import errno
 import ipaddress
+import math
 import socket
 import time
 
 
 def wait_for_address(address, timeout, *, bind=socket.socket, clock=time.monotonic, sleep=time.sleep):
     ip = str(ipaddress.IPv4Address(address))
-    if timeout <= 0:
+    if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("Le délai doit être positif.")
     deadline = clock() + timeout
     while True:

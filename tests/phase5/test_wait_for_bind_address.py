@@ -37,6 +37,7 @@ class WaitForBindAddressTests(unittest.TestCase):
             wait_for_address("10.8.0.4", 3, bind=lambda *args: probe)
 
     def test_rejects_invalid_address_and_timeout(self):
-        for address, timeout in [("invalid", 3), ("10.8.0.4", 0)]:
+        for address, timeout in [("invalid", 3), ("10.8.0.4", 0), ("10.8.0.4", float("nan")),
+                                 ("10.8.0.4", float("inf"))]:
             with self.assertRaises(ValueError):
                 wait_for_address(address, timeout)
