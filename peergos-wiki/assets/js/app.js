@@ -53,10 +53,11 @@
       return true;
     }
 
-    function navigateFromShell(action) {
+    async function navigateFromShell(action, shellConfirm) {
       if (typeof action !== 'function') return false;
       try {
-        if (isDirty() && !confirmAction('Les modifications non enregistrées seront perdues. Enregistrez avant de quitter. Continuer ?')) return false;
+        const ask = typeof shellConfirm === 'function' ? shellConfirm : confirmAction;
+        if (isDirty() && !await ask('Les modifications non enregistrées seront perdues. Enregistrez avant de quitter. Continuer ?')) return false;
       } catch (error) {
         return false;
       }
@@ -514,9 +515,25 @@
     }
   }
 
-  async function readText(url, signal) {
+  async function readText(url, signal, requireFile = false) {
     const result = await response(url, signal ? { signal } : {});
-    return readResponseTextLimited(result);
+    const contentType = result.headers && typeof result.headers.get === 'function'
+      ? result.headers.get('Content-Type') || '' : '';
+    if (requireFile && /(?:^|\/)\w*(?:\+)?json(?:\s*;|$)/i.test(contentType)) {
+      await cancelResponseBody(result.body);
+      throw new Error('Ce chemin désigne une réponse JSON. Sélectionnez une note Markdown dans Peergos.');
+    }
+    const text = await readResponseTextLimited(result);
+    // Some Peergos responses do not include a content type. A directory
+    // listing must never become an editable note even if its name ends in .md.
+    if (requireFile && text.trimStart().startsWith('{')) {
+      let listing;
+      try { listing = JSON.parse(text); } catch { /* Ordinary Markdown may start with a brace. */ }
+      if (listing && Array.isArray(listing.files) && Array.isArray(listing.subFolders)) {
+        throw new Error('Ce chemin désigne un dossier. Sélectionnez une note Markdown dans Peergos.');
+      }
+    }
+    return text;
   }
 
   function utf8ByteLengthAtMost(value, maxBytes = NOTE_RESOURCE_BUDGET.maxBytes) {
@@ -948,7 +965,7 @@
     setStatus(`Chargement de la note : ${file.title}`);
     try {
       const url = file.mode === 'grant' ? grantUrl(file.grantId, file.relativePath) : directUrl(file.directPath);
-      const text = await readText(url, controller ? controller.signal : undefined);
+      const text = await readText(url, controller ? controller.signal : undefined, file.mode === 'direct-file');
       // Cancellation is best-effort; tokens and editor versions remain authoritative.
       if (state.openRequestId !== requestId || state.pendingOpenId !== requestId
         || state.documentVersion !== documentVersion || state.editVersion !== editVersion) return;
@@ -1140,8 +1157,12 @@
   }
 
   async function loadDirectContext(path) {
+    // Folder launch paths may carry a trailing separator. The API expects
+    // individual absolute segments, so remove only that separator.
+    const folderLaunch = path.endsWith('/');
+    if (path !== '/') path = path.replace(/\/+$/, '');
     absoluteSegments(path);
-    if (markdownPath(path)) { await openFile({ mode: 'direct-file', directPath: path, title: path.split('/').pop() }); return; }
+    if (!folderLaunch && markdownPath(path)) { await openFile({ mode: 'direct-file', directPath: path, title: path.split('/').pop() }); return; }
     if (!beginWikiScan()) return;
     try {
       const files = await scanDirectFolder(path, newDirectoryScanBudget());

@@ -69,6 +69,18 @@ Pour un dossier, la suite présente les modules compatibles. Les autorisations
 de dossier restent demandées par l'API native Peergos au moment où le module en
 a besoin. Choisissez uniquement les dossiers nécessaires.
 
+Un chemin sans extension ni séparateur final peut désigner un fichier ou un
+dossier. La suite ne transmet pas ce chemin à un module dans ce cas. Choisissez
+l’outil, puis sélectionnez le fichier ou le dossier dans Peergos. Seuls Wiki et
+Podcaster proposent une ouverture directe de dossier avec un séparateur final.
+
+Le lancement des modules dépend de l’origine isolée de la Custom App et du
+service worker du bac à sable Peergos. La suite transmet aux pages internes le
+paramètre `pgi` fourni par Peergos lorsqu’il contient exactement 32 caractères
+hexadécimaux. Un identifiant invalide est refusé. Les autres paramètres de
+navigation non reconnus ne sont pas transmis. Si une page ne s’ouvre pas,
+réessayez depuis le Launcher et vérifiez la version du client Peergos.
+
 Le manifeste Peergos référence aussi les types génériques audio, text et video.
 Un fichier de l'un de ces types dont l'extension n'est pas prise en charge par
 un module ouvre la suite et son choix d'outils, mais son chemin n'est transmis

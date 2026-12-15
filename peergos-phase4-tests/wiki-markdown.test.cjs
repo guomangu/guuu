@@ -329,6 +329,41 @@ function editorHarness({ search = '?path=%2Fnotes%2Fexample.md', folderFiles = [
   return { appDocument, documentListeners, elements, prompts, requests, window };
 }
 
+test('Wiki refuses a directory masquerading as a Markdown file before enabling writes', async () => {
+  for (const contentType of ['application/json; charset=utf-8', null]) {
+    const bytes = new TextEncoder().encode(JSON.stringify({ files: ['note.md'], subFolders: [] }));
+    const harness = editorHarness({
+      search: '?path=%2Fnotes%2Ffolder.md', exposeTestInternals: true,
+      fetchHandler() {
+        const { response } = makeStreamResponse([bytes], { contentLength: bytes.byteLength });
+        const getHeader = response.headers.get.bind(response.headers);
+        response.headers.get = (name) => name.toLowerCase() === 'content-type' ? contentType : getHeader(name);
+        return response;
+      },
+    });
+    await harness.documentListeners.get('DOMContentLoaded')();
+    assert.equal(harness.window.__wikiTestInternals.state.current, null);
+    assert.match(harness.elements.get('#status').textContent, /JSON|dossier/);
+    await harness.elements.get('#save-note').dispatch('click');
+    assert.equal(harness.requests.some((request) => request.method === 'PUT'), false);
+  }
+});
+
+test('Wiki opens a launched folder with a trailing separator as a read-only listing', async () => {
+  for (const folder of ['/notes', '/notes.md']) {
+    const harness = editorHarness({
+      search: `?path=${encodeURIComponent(`${folder}/`)}`, exposeTestInternals: true,
+      fetchHandler() {
+        const bytes = new TextEncoder().encode(JSON.stringify({ files: ['a.md'], subFolders: [] }));
+        return makeStreamResponse([bytes], { contentLength: bytes.byteLength }).response;
+      },
+    });
+    await harness.documentListeners.get('DOMContentLoaded')();
+    assert.equal(harness.window.__wikiTestInternals.state.directFolder, folder);
+    assert.equal(harness.window.__wikiTestInternals.state.files[0].mode, 'direct-readonly');
+  }
+});
+
 test('Wiki renders its documented safe Markdown subset with allowlisted DOM elements', () => {
   const { renderer } = rendererHarness();
   const target = node('div');

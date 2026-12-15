@@ -14,10 +14,52 @@
   const activeTitle = $('#active-title');
   const activeIcon = $('#active-icon');
   const shellStatus = $('#shell-status');
+  const confirmDialog = $('#navigation-confirm');
+  const confirmCancel = $('#navigation-cancel');
+  const confirmAccept = $('#navigation-accept');
   const route = { ...api.routeContext(window.location.search) };
   let activeModule = null;
   let pendingModule = null;
   let frameLoaded = false;
+  let expectedFrameUrl = null;
+  let changePending = false;
+  let confirmation = null;
+
+  function finishConfirmation(accepted) {
+    if (!confirmation) return;
+    const { resolve, previousFocus } = confirmation;
+    confirmation = null;
+    if (confirmDialog.open) confirmDialog.close();
+    if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
+      previousFocus.focus({ preventScroll: true });
+    }
+    resolve(accepted);
+  }
+
+  function confirmNavigation(message) {
+    // Fail closed if a second request arrives or the dialog cannot be opened.
+    if (confirmation || !confirmDialog || typeof confirmDialog.showModal !== 'function') return Promise.resolve(false);
+    return new Promise((resolve) => {
+      confirmation = { resolve, previousFocus: document.activeElement };
+      $('#navigation-confirm-message').textContent = message;
+      try {
+        confirmDialog.showModal();
+        confirmCancel.focus();
+      } catch {
+        finishConfirmation(false);
+      }
+    });
+  }
+
+  confirmCancel.addEventListener('click', () => finishConfirmation(false));
+  confirmAccept.addEventListener('click', () => finishConfirmation(true));
+  confirmDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    finishConfirmation(false);
+  });
+  confirmDialog.addEventListener('close', () => {
+    if (!confirmDialog.open) finishConfirmation(false);
+  });
 
   function announce(message) {
     if (shellStatus) shellStatus.textContent = message;
@@ -87,10 +129,12 @@
       description.textContent = 'Ce fichier correspond à un outil. Vous pouvez aussi choisir un autre module dans le menu.';
       renderCatalog(route.modules);
     } else if (route.kind === 'choice') {
-      title.textContent = route.contextKind === 'folder' ? `Choisissez un outil pour « ${pathLabel} »` : `Choisissez un outil pour « ${pathLabel} »`;
+      title.textContent = `Choisissez un outil pour « ${pathLabel} »`;
       description.textContent = route.contextKind === 'folder'
         ? 'Peergos a ouvert un dossier. Choisissez l’application adaptée à son contenu.'
-        : 'Plusieurs outils peuvent ouvrir ce type de fichier.';
+        : route.contextKind === 'ambiguous'
+          ? 'Ce chemin peut désigner un fichier ou un dossier. Choisissez un outil, puis sélectionnez le chemin dans Peergos.'
+          : 'Plusieurs outils peuvent ouvrir ce type de fichier.';
       renderCatalog(route.modules);
     } else {
       title.textContent = `Aucun outil associé à « ${pathLabel} »`;
@@ -126,6 +170,8 @@
     });
     activeModule = null;
     frameLoaded = false;
+    pendingModule = null;
+    expectedFrameUrl = null;
     frame.removeAttribute('src');
     frame.title = 'Application GUUU';
     $('#module-loading').hidden = false;
@@ -139,17 +185,20 @@
   }
 
   async function authorizedChange(nextId, action) {
+    if (changePending) return false;
     const currentId = activeModule;
     if (!currentId || currentId === nextId) {
       action();
       return true;
     }
-    const allowed = await api.requestModuleChange(currentId, currentFrameWindow(), action);
-    if (!allowed) {
-      announce('Le changement a été annulé. Le module actuel reste ouvert.');
-      return false;
+    changePending = true;
+    try {
+      const allowed = await api.requestModuleChange(currentId, currentFrameWindow(), action, confirmNavigation);
+      if (!allowed) announce('Le changement a été annulé. Le module actuel reste ouvert.');
+      return allowed;
+    } finally {
+      changePending = false;
     }
-    return true;
   }
 
   function makeModuleUrl(id) {
@@ -163,6 +212,7 @@
     const module = findModule(id);
     if (!module) return;
     const action = () => {
+      const moduleUrl = makeModuleUrl(id);
       pendingModule = id;
       frameLoaded = false;
       $('#module-loading').hidden = false;
@@ -170,7 +220,8 @@
       frame.hidden = false;
       frame.title = `${module.title} — GUUU Peergos`;
       setModuleState(id);
-      frame.src = makeModuleUrl(id);
+      expectedFrameUrl = moduleUrl;
+      frame.src = expectedFrameUrl;
       $('#workspace').focus({ preventScroll: true });
       announce(`${module.title} s’ouvre dans la suite GUUU.`);
     };
@@ -184,8 +235,11 @@
     if (!pendingModule) return;
     try {
       const childDocument = frame.contentDocument;
-      if (!childDocument || childDocument.location.origin !== window.location.origin) throw new Error('A module left the suite origin.');
-      childDocument.querySelector('[data-global-nav]')?.remove();
+      const marker = childDocument && childDocument.querySelector('[data-global-nav]');
+      if (!childDocument || !api.isExpectedModuleDocument(childDocument.location.href, expectedFrameUrl, Boolean(marker), window.location.origin)) {
+        throw new Error('The requested module document was not loaded.');
+      }
+      marker.remove();
       childDocument.documentElement.style.setProperty('--global-nav-height', '0px');
       frameLoaded = true;
       $('#module-loading').hidden = true;
@@ -195,7 +249,7 @@
       $('#module-loading').hidden = true;
       $('#module-error').hidden = false;
       frame.hidden = true;
-      announce('Le module ne respecte pas l’origine locale de la suite.');
+      announce('Le document du module est introuvable ou ne respecte pas l’origine locale de la suite. Vous pouvez réessayer.');
     }
     pendingModule = null;
   });
