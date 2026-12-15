@@ -104,7 +104,7 @@ def build_suites(
         Suite(
             "Peergos native JAR assembly",
             (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_assemble_peergos_native_jar",
-             "tests.test_assemble_peergos_cycle132"),
+             "tests.test_assemble_peergos_cycle132", "tests.test_assemble_peergos_cycle134"),
         ),
         Suite(
             "Peergos native launcher regression",
