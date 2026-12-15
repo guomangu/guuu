@@ -39,7 +39,10 @@ SUITE_FILES = (
 # packager retains the historical modules for independent releases.
 MODULES = ("peergos-mediacenter", "peergos-comic-reader")
 SUITE_PERMISSIONS = frozenset({"READ_CHOSEN_FOLDER", "STORE_APP_DATA"})
-SUITE_EXTENSIONS = frozenset({"cbz", "flac", "m4a", "mkv", "mp3", "mp4", "ogg", "webm", "zip"})
+SUITE_EXTENSIONS = frozenset({
+    "aac", "avi", "cbz", "flac", "m4a", "m4b", "m4v", "mkv",
+    "mov", "mp3", "mp4", "ogg", "opus", "wav", "webm", "zip",
+})
 SUITE_FILE_TYPES = frozenset({"audio", "video"})
 SUITE_MIME_TYPES = frozenset()
 MAX_SUITE_BYTES = 1024 * 1024 * 1024

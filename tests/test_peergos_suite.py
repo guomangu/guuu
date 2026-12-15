@@ -45,7 +45,10 @@ permission_audit = load_module(
 
 MODULES = ("peergos-mediacenter", "peergos-comic-reader")
 EXPECTED_PERMISSIONS = {"READ_CHOSEN_FOLDER", "STORE_APP_DATA"}
-EXPECTED_EXTENSIONS = {"cbz", "flac", "m4a", "mkv", "mp3", "mp4", "ogg", "webm", "zip"}
+EXPECTED_EXTENSIONS = {
+    "aac", "avi", "cbz", "flac", "m4a", "m4b", "m4v", "mkv",
+    "mov", "mp3", "mp4", "ogg", "opus", "wav", "webm", "zip",
+}
 API_BASE = "https://api.example.test/peergos-api/v0"
 GENERATED_MEDIA_ASSETS = {
     "peergos-mediacenter": "assets/js/media-limits.generated.js",
@@ -89,6 +92,17 @@ def copy_synthetic_source(source_root: Path, destination: Path) -> None:
     shutil.copy2(source_root / "PEERGOS_SUITE_INSTALL.md", destination / "PEERGOS_SUITE_INSTALL.md")
     if (destination / ".env").exists() or (destination / "peergos-data").exists():
         raise AssertionError("the synthetic source unexpectedly copied private local state")
+
+
+class PeergosSuiteAssociationContractTests(unittest.TestCase):
+    def test_active_associations_cover_scanner_and_comic_archives(self):
+        manifest = suite_bundle._load_suite_manifest(PROJECT_ROOT / "peergos-guuu-suite/peergos-app.json")
+        scanner = (PROJECT_ROOT / "peergos-mediacenter/assets/js/scanner.js").read_text(encoding="utf-8")
+        groups = re.findall(r'const (?:VIDEO|AUDIO) = new Set\(\[([^\]]+)\]\)', scanner)
+        self.assertEqual(len(groups), 2)
+        media = {extension for group in groups for extension in re.findall(r'"([^"]+)"', group)}
+        comics = json.loads((PROJECT_ROOT / "peergos-comic-reader/peergos-app.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest["fileExtensions"]), media | set(comics["fileExtensions"]))
 
 
 class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
