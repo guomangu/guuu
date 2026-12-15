@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T16:25:24+01:00_
+_Dernière mise à jour : 2026-12-15T16:25:33+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -284,3 +284,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Audit des huit modules et correction des chemins du sélecteur Media Center/Podcaster. Navigation native et permissions conservées. Les cycles 126 et 127 ont résolu les délais d’installation puis de reconnexion. Huit modules vérifiés sur guuu.fr, 11/11 suites et contrôle S3 réussis. Limites dans DEPLOIEMENT_CYCLE127.md.
 - [x] **Cycle 126 — Ressources natives et intégration GUUU** (`DONE` — 2026-12-15T16:25:24+01:00)
   - Ressources clientes GUUU intégrées au serveur Peergos avec liste de chemins autorisés. Permissions utilisateur conservées. Déploiement et limites documentés dans DEPLOIEMENT_CYCLE127.md.
+- [x] **Cycle 127 — Reconnexion des bacs à sable et validation en production** (`DONE` — 2026-12-15T16:25:33+01:00)
+  - Reconnexion du service worker fiabilisée après redémarrage. Version 127b déployée sur guuu.fr, huit modules vérifiés dans BrowserOS Neo, 11/11 suites réussies et blocs S3 contrôlés. Procédure de retour arrière et limites dans DEPLOIEMENT_CYCLE127.md.
