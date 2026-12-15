@@ -41,6 +41,7 @@ Il réécrit le ZIP de manière déterministe à partir des entrées du JAR et v
 les CRC avant de publier le nouveau fichier. Aucun serveur n’est démarré.
 Les tests unitaires utilisent de petites archives synthétiques.
 
-La validation du comportement du JAR dans Peergos et le navigateur reste
-nécessaire avant tout déploiement. La vérification en lecture seule du plan
-sur le JAR 130 ne constitue pas un essai du JAR 132 en fonctionnement.
+Le candidat construit et les essais synthétiques du service worker sont décrits
+dans [QA_CYCLE132.md](../../QA_CYCLE132.md). Un démarrage de bout en bout avec
+un compte de test Peergos et les essais sur appareils de destination restent
+à effectuer avant de conclure à la compatibilité opérationnelle.
