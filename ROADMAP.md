@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T20:32:59+01:00_
+_Dernière mise à jour : 2026-12-15T20:57:23+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -290,5 +290,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - File Media Center corrigée pour éviter de multiplier les latences réseau, lecture adaptative avec modes ajuster/remplir. Diagnostic natif distinct, benchmark virtuel 669 s → 200 s pour 2,1 Go à 100 ms/requête. 11 suites et revue locale réussies. Débit réel et déploiement non mesurés.
 - [x] **Cycle 129 — Métadonnées intégrées et recherche TMDb** (`DONE` — 2026-12-15T20:32:59+01:00)
   - Tags audio bornés, recherche TMDb volontaire, choix et sauvegarde des fiches, politique native ciblée et construction JAR reproductible. 11/11 suites, BrowserOS synthétique et appel TMDb sans clé valide vérifiés. Compte réel et déploiement à valider.
-- [ ] **Cycle 130 — Diffusion privée vers un récepteur navigateur** (`IN_PROGRESS` — 2026-12-15T20:32:59+01:00)
-  - Intégrer la diffusion média par appairage explicite WebRTC, vérifier lecture et fermeture sur deux navigateurs et documenter les appareils pris en charge.
+- [x] **Cycle 130 — Diffusion privée vers un récepteur navigateur** (`DONE` — 2026-12-15T20:57:23+01:00)
+  - Appairage WebRTC navigateur avec consentement et empreinte, récepteur public dédié et politique ciblée. 11 suites et essai Chromium deux pages réussis sur média synthétique. Téléviseurs physiques et Chromecast natif non vérifiés.
