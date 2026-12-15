@@ -392,7 +392,7 @@
 
   async function chooseArchive() {
     try {
-      const result = await response(`${API}/file-picker?extension=cbz%2Czip`, { headers: { Accept: 'application/json' } });
+      const result = await response(`${API}/file-picker/?extension=cbz%2Czip`, { headers: { Accept: 'application/json' } });
       if (!PROGRESS_STORE || typeof PROGRESS_STORE.readJsonResponse !== 'function' || typeof PROGRESS_STORE.validatePickerPaths !== 'function') {
         throw new Error('Le contrôle borné du sélecteur est indisponible.');
       }

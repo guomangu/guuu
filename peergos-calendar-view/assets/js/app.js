@@ -10,7 +10,7 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
   const configuredApiBase = typeof window.PEERGOS_API_BASE === 'string' ? window.PEERGOS_API_BASE.trim() : '';
   const API_BASE = configuredApiBase.replace(/\/+$/, '') || '/peergos-api/v0';
   const DATA_URL = `${API_BASE}/data/calendar.json`;
-  const PICKER_URL = `${API_BASE}/file-picker?extension=ics`;
+  const PICKER_URL = `${API_BASE}/file-picker/?extension=ics`;
   const SAVE_URL = `${API_BASE}/save/calendar.ics`;
   const byId = (id) => document.getElementById(id);
   const dialog = byId('event-dialog');

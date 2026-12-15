@@ -243,7 +243,7 @@ export async function loadSharedMediaCatalog(apiBase, options = {}) {
   }
 
   const base = normalizedApiBase(apiBase);
-  const pickerUrl = `${base}/folders?persist=true`;
+  const pickerUrl = `${base}/folders/?persist=true`;
   const pickerResponse = await expectOk(fetchImpl, pickerUrl, 'le sélecteur de dossier');
   let grants;
   try {

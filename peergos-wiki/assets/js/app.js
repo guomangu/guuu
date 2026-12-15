@@ -422,7 +422,7 @@
 
   async function askForGrant(write = false) {
     const query = write ? '?persist=true&write=true' : '?persist=true';
-    const result = await response(`${API}/folders${query}`, { headers: { Accept: 'application/json' } });
+    const result = await response(`${API}/folders/${query}`, { headers: { Accept: 'application/json' } });
     const body = await readJsonResponseLimited(result);
     if (!Array.isArray(body) || body.some((grant) => !grant || typeof grant.grantId !== 'string' || !grant.grantId || typeof grant.stale !== 'boolean')) {
       throw new Error('Réponse du sélecteur Peergos invalide. Le catalogue actuel est conservé.');

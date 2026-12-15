@@ -160,8 +160,8 @@ class PeergosPermissionAuditTests(unittest.TestCase):
             copied_root = copy_audit_inputs(Path(temporary))
             client_path = copied_root / "peergos-mediacenter/assets/js/peergos-client.js"
             client = client_path.read_text(encoding="utf-8")
-            self.assertIn("/folders?write=true", client)
-            client_path.write_text(client.replace("/folders?write=true", "/folders?persist=true"), encoding="utf-8")
+            self.assertIn("/folders/?write=true", client)
+            client_path.write_text(client.replace("/folders/?write=true", "/folders/?persist=true"), encoding="utf-8")
 
             findings = self.auditor.audit_permissions(copied_root)
             self.assertTrue(
