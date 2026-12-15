@@ -106,3 +106,6 @@ l’image précédente avec le volume et la configuration existants, puis
 contrôler le service. Une restauration des données demande une évaluation
 distincte. Le stockage S3 des blocs et l’état local Peergos doivent rester
 cohérents. La construction ne valide pas les accès S3 ni les transferts.
+
+Pour corriger le lancement depuis la tuile du Launcher, suivre
+[le cycle 119](BUILD_CYCLE119.md).
