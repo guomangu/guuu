@@ -153,13 +153,15 @@ class NativeJarAssemblyTests(unittest.TestCase):
         checkout = self.root / "checkout"
         checkout.mkdir()
         built = checkout / "server/webroot"
+        compiled_js = (b"guuu-navigate guuu-module if (app.name === guuuSuite.appName) "
+                       b"const isGuuuLaunch = .filter(a => !a.folderAction || a.name === guuuSuite.appName)")
 
         def run_command(command, cwd):
             if command == ["test-ant", "ui"]:
                 for name in assembly.BUILD_OUTPUTS:
                     path = built / name
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(b"guuu-navigate guuu-module" if name == "js/peergos.js" else b"new asset")
+                    path.write_bytes(compiled_js if name == "js/peergos.js" else b"new asset")
 
         hashes = {"assets/apps/sandbox/sandbox.js": hashlib.sha256(b"new asset").hexdigest()}
         with patch.object(assembly, "ORIGINAL_SHA256", assembly.sha256_file(self.original)), \
@@ -180,6 +182,33 @@ class NativeJarAssemblyTests(unittest.TestCase):
             with self.assertRaises(assembly.BuildError):
                 assembly.build(self.original, checkout, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_build_rejects_missing_launcher_fix_markers(self):
+        checkout = self.root / "checkout"
+        checkout.mkdir()
+        built = checkout / "server/webroot"
+        markers = (b"guuu-navigate", b"guuu-module", b"if (app.name === guuuSuite.appName)",
+                   b"const isGuuuLaunch =", b".filter(a => !a.folderAction || a.name === guuuSuite.appName)")
+        for missing in markers:
+            with self.subTest(missing=missing):
+                def run_command(command, cwd):
+                    self.assertEqual(["test-ant", "ui"], command)
+                    for name in assembly.BUILD_OUTPUTS:
+                        path = built / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(b" ".join(m for m in markers if m != missing)
+                                         if name == "js/peergos.js" else b"new asset")
+
+                hashes = {"assets/apps/sandbox/sandbox.js": hashlib.sha256(b"new asset").hexdigest()}
+                with patch.object(assembly, "ORIGINAL_SHA256", assembly.sha256_file(self.original)), \
+                     patch.object(assembly, "SOURCE_HASHES", hashes), \
+                     patch.object(assembly, "verify_checkout"), \
+                     patch.object(assembly, "_run", side_effect=run_command) as run:
+                    with self.assertRaisesRegex(assembly.BuildError, "launcher fix"):
+                        assembly.build(self.original, checkout, self.output, "test-ant", "test-java")
+                    run.assert_called_once()
+                self.assertFalse(self.output.exists())
+                shutil.rmtree(built)
 
     def test_build_refuses_existing_build_tree_before_running_ant(self):
         checkout = self.root / "checkout"
