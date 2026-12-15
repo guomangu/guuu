@@ -11,7 +11,7 @@ import assemble_peergos_native_jar as jar
 ROOT = Path(__file__).resolve().parents[1]
 WEB_REV = "5fe0c23267e7d8cc919ff17f31fa4439f1ecd59f"
 STOCK_SHA = "68bb74546a14d7903417b158e11809c50b2f019414eb8a1051305067d0c6db81"
-PATCH_SHA = "d940e5bd2ddca2e86ee555c42a330a0cd0a8e83fbc39158a601463c56977d6de"
+PATCH_SHA = "98da09cf238b1b1a4536cad823657cc803f433596493cdf0418b6636b5b236e8"
 PATCH = ROOT / "integrations/peergos-web-ui/cycle125.patch"
 FILES = {
     "assets/apps/sandbox/sandbox.js", "assets/apps/sandbox/StreamSaver-sandbox.js",
