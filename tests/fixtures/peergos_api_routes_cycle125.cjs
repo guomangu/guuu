@@ -120,6 +120,55 @@ test('granted paths and conditional writes retain their exact host arguments', a
   assert.equal(messages[0].ifMatch, '"v1"');
 });
 
+test('range responses preserve nonempty bytes, content range, MIME and ETag', async () => {
+  const env = environment();
+  const entry = env.run('new StreamingEntry(-1)');
+  entry.setFileSize(20);
+  entry.setMimeType('video/mp4');
+  entry.etag = '"version-1"';
+  entry.bytes = new Uint8Array([0, 127, 128, 255]);
+  const response = await env.run('returnRangeRequest')(5, 8, entry, 'peergos_guuu');
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 5-8/20');
+  assert.equal(response.headers.get('Content-Length'), '4');
+  assert.equal(response.headers.get('Content-Type'), 'video/mp4');
+  assert.equal(response.headers.get('Accept-Ranges'), 'bytes');
+  assert.equal(response.headers.get('ETag'), '"version-1"');
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [0, 127, 128, 255]);
+});
+
+test('range waits for all bytes and times out with 416 for incomplete data', async () => {
+  const env = environment();
+  const entry = env.run('new StreamingEntry(-1)');
+  entry.setFileSize(20);
+  entry.setMimeType('video/mp4');
+  entry.bytes = new Uint8Array([1]);
+  let ticks = 0;
+  env.ctx.setTimeout = (callback, delay) => {
+    assert.equal(delay, 1000);
+    ticks++;
+    if (ticks === 2) entry.bytes = new Uint8Array([1, 2, 3]);
+    queueMicrotask(callback);
+  };
+  const response = await env.run('returnRangeRequest')(0, 2, entry, 'peergos_guuu');
+  assert.equal(ticks, 2);
+  assert.equal(response.status, 206);
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [1, 2, 3]);
+
+  entry.bytes = new Uint8Array([1]);
+  ticks = 0;
+  env.ctx.setTimeout = (callback, delay) => {
+    assert.equal(delay, 1000);
+    ticks++;
+    queueMicrotask(callback);
+  };
+  const timeout = await env.run('returnRangeRequest')(0, 2, entry, 'peergos_guuu');
+  assert.equal(timeout.status, 416);
+  assert.equal(timeout.headers.get('Content-Range'), 'bytes */20');
+  assert.equal((await timeout.arrayBuffer()).byteLength, 0);
+  assert.ok(ticks > 0 && ticks < 100);
+});
+
 const expected = {
   mediacenter: ['folders', 'grants', 'folder', 'data'],
   'pdf-studio': ['file-picker', 'save'],
