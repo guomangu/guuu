@@ -321,11 +321,12 @@
         || event.source !== window.parent || event.origin !== window.location.origin) return;
       const message = event.data;
       if (!message || typeof message !== 'object') return;
-      if (message.type === 'guuu-exit' && nativeMode) {
+      if (message.type === 'guuu-exit' && nativeMode && Number.isSafeInteger(message.requestId) && message.requestId > 0) {
+        window.parent.postMessage({ type: 'guuu-exit-pending', requestId: message.requestId }, window.location.origin);
         let allowed = false;
         try { allowed = await authorizedChange(null, () => {}); }
         catch { announce('Le module ne peut pas être quitté en sécurité.'); }
-        window.parent.postMessage({ type: 'guuu-exit-result', allowed: Boolean(allowed) }, window.location.origin);
+        window.parent.postMessage({ type: 'guuu-exit-result', requestId: message.requestId, allowed: Boolean(allowed) }, window.location.origin);
         return;
       }
       if (message.type !== 'guuu-navigate' || typeof message.module !== 'string' || !findModule(message.module)) return;

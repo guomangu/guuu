@@ -1,8 +1,8 @@
 diff --git a/assets/apps/sandbox/sandbox.js b/assets/apps/sandbox/sandbox.js
-index 35c24e74ef89bc8b21182deb0eb001ca64c35285..0aa60c46ac02ce94000c76b1ca039034c956da80 100644
+index 35c24e74ef89bc8b21182deb0eb001ca64c35285..6dfce476d7ad7487002b8b495564cc260c47e0d0 100644
 --- a/assets/apps/sandbox/sandbox.js
 +++ b/assets/apps/sandbox/sandbox.js
-@@ -7,11 +7,28 @@ var portReinitPending = false;
+@@ -7,11 +7,32 @@ var portReinitPending = false;
  // Set when the host is the feed rather than the full app: the page loaded is the app's tile,
  // and the only messages that cross between it and the host are the tile's own.
  var tileMode = false;
@@ -24,14 +24,18 @@ index 35c24e74ef89bc8b21182deb0eb001ca64c35285..0aa60c46ac02ce94000c76b1ca039034
 +          if (e.data && e.data.type === 'guuu-module' &&
 +              (e.data.module === '' || isGuuuModule(e.data.module)) && mainWindow != null)
 +              mainWindow.postMessage({action: 'guuu-module', module: e.data.module}, origin);
-+          else if (e.data?.type === 'guuu-exit-result' && typeof e.data.allowed === 'boolean' && mainWindow != null)
-+              mainWindow.postMessage({action: 'guuu-exit-result', allowed: e.data.allowed}, origin);
++          else if (e.data?.type === 'guuu-exit-pending' && Number.isSafeInteger(e.data.requestId) &&
++                   e.data.requestId > 0 && mainWindow != null)
++              mainWindow.postMessage({action: 'guuu-exit-pending', requestId: e.data.requestId}, origin);
++          else if (e.data?.type === 'guuu-exit-result' && Number.isSafeInteger(e.data.requestId) &&
++                   e.data.requestId > 0 && typeof e.data.allowed === 'boolean' && mainWindow != null)
++              mainWindow.postMessage({action: 'guuu-exit-result', requestId: e.data.requestId, allowed: e.data.allowed}, origin);
 +          return;
 +      }
        if (tileMode && appFrame != null && e.source === appFrame.contentWindow) {
            if (e.origin === window.location.origin && mainWindow != null)
                relayFromTile(e.data);
-@@ -23,7 +40,7 @@ let msgHandler = function (e) {
+@@ -23,7 +44,7 @@ let msgHandler = function (e) {
        // origin to the location of this document. If we get a message from an
        // unexpected host, ignore the message entirely.
        let parentDomain = window.location.host.substring(window.location.host.indexOf(".")+1)
@@ -40,19 +44,20 @@ index 35c24e74ef89bc8b21182deb0eb001ca64c35285..0aa60c46ac02ce94000c76b1ca039034
            return;
        mainWindow = e.source;
        origin = e.origin;
-@@ -32,6 +49,11 @@ let msgHandler = function (e) {
+@@ -32,6 +53,12 @@ let msgHandler = function (e) {
        } else if (e.data.type == "init") {
            load(e.data.appName, e.data.appPath, e.data.allowBrowsing, e.data.theme, e.data.chatId,
              e.data.username, e.data.props, e.data.lang);
 +      } else if (e.data.type === 'guuu-navigate' && isGuuuSandbox() && e.source === window.parent &&
 +                 isGuuuModule(e.data.module) && appFrame != null && appFrame.contentWindow != null) {
 +          appFrame.contentWindow.postMessage({type: 'guuu-navigate', module: e.data.module}, window.location.origin);
-+      } else if (e.data.type === 'guuu-exit' && isGuuuSandbox() && appFrame?.contentWindow) {
-+          appFrame.contentWindow.postMessage({type: 'guuu-exit'}, window.location.origin);
++      } else if (e.data.type === 'guuu-exit' && isGuuuSandbox() && appFrame?.contentWindow &&
++                 Number.isSafeInteger(e.data.requestId) && e.data.requestId > 0) {
++          appFrame.contentWindow.postMessage({type: 'guuu-exit', requestId: e.data.requestId}, window.location.origin);
        } else if(e.data.type == "respondToLoadedChunk") {
          respondToLoadedChunk(e.data.bytes);
        } else if (e.data.type == "setTheme" && tileMode) {
-@@ -119,6 +141,20 @@ function load(appName, appPath, allowBrowsing, theme, chatId, username, props, l
+@@ -119,6 +146,20 @@ function load(appName, appPath, allowBrowsing, theme, chatId, username, props, l
                  if (props.isPathWritable == true) {
                      path = path + '&isPathWritable=' + props.isPathWritable;
                  }
@@ -73,7 +78,7 @@ index 35c24e74ef89bc8b21182deb0eb001ca64c35285..0aa60c46ac02ce94000c76b1ca039034
                  if (tileMode) {
                      let src = tileSrc(props, theme, username, lang);
                      if (src != null)
-@@ -172,4 +208,4 @@ function sendPingRequest(url) {
+@@ -172,4 +213,4 @@ function sendPingRequest(url) {
          console.log('sendPingRequest-onerror. error:' + e.toString());
      };
      req.send();
@@ -81,7 +86,7 @@ index 35c24e74ef89bc8b21182deb0eb001ca64c35285..0aa60c46ac02ce94000c76b1ca039034
 \ No newline at end of file
 +}
 diff --git a/src/components/App.vue b/src/components/App.vue
-index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b8837148260 100644
+index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..280aee7b8e5df4a95d6007479196a2e18f93de6c 100644
 --- a/src/components/App.vue
 +++ b/src/components/App.vue
 @@ -9,7 +9,8 @@
@@ -94,7 +99,7 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
  
  		<!-- needs restyle -->
  		<section v-if="isSecretLink && this.context == null">
-@@ -115,12 +116,12 @@
+@@ -115,12 +116,19 @@
  		<!-- Main view container -->
  		<section class="content" :class="{ 'sidebar-margin': isSidebarOpen }" v-if="isLoggedIn || isSecretLink">
  			<!-- App views (pages) ex-filesystem-->
@@ -104,33 +109,42 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
 -					v-if="isLoggedIn || isSecretLink"
 -					:is="currentView"
 -				/>
-+			<AppSandbox v-if="guuuSidebarOpen && isLoggedIn" ref="guuuSandbox" :inline="true"
-+                :sandboxAppName="guuuAppName" :guuuModule="guuuInitialModule"
-+                @guuu-module-change="guuuActiveModule = $event" @guuu-exit-result="finishNativeView"
-+                @hide-app-sandbox="resetGuuuView" />
++            <template v-if="guuuSidebarOpen && isLoggedIn">
++                <header class="guuu-mobile-header">
++                    <AppButton class="mobile-menu--trigger" size="small" round icon="dot-menu"
++                               aria-label="Open menu" :aria-expanded="isSidebarOpen"
++                               @click="$store.commit('TOGGLE_SIDEBAR')" />
++                </header>
++                <AppSandbox ref="guuuSandbox" :inline="true"
++                    :sandboxAppName="guuuAppName" :guuuModule="guuuInitialModule"
++                    @guuu-module-change="guuuActiveModule = $event" @guuu-exit-result="finishNativeView"
++                    @hide-app-sandbox="resetGuuuView" />
++            </template>
 +            <transition v-else name="fade" mode="out-in">
 +				<component ref="appView" v-if="isLoggedIn || isSecretLink" :is="currentView" />
  			</transition>
  		</section>
  
-@@ -191,6 +192,8 @@ const Sync = require("../views/Sync.vue");
+@@ -191,6 +199,9 @@ const Sync = require("../views/Sync.vue");
  const Mount = require("../views/Mount.vue");
  
  const ServerMessages = require("./ServerMessages.vue");
++const AppButton = require("./AppButton.vue");
 +const AppSandbox = require("./sandbox/AppSandbox.vue");
 +const guuuSuite = require("../guuu-suite.js");
  
  const routerMixins = require("../mixins/router/index.js");
  const launcherMixin = require("../mixins/launcher/index.js");
-@@ -200,6 +203,7 @@ const i18n = require("../i18n/index.js");
+@@ -200,6 +211,8 @@ const i18n = require("../i18n/index.js");
  
  module.exports = {
  	components: {
++		AppButton,
 +		AppSandbox,
  		Toaster,
  	    AppIcon,
  		DialogClose,
-@@ -239,6 +243,11 @@ module.exports = {
+@@ -239,6 +252,11 @@ module.exports = {
  
  	data() {
  		return {
@@ -142,7 +156,7 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
  		    token: "",
                      showLinkPassword: false,
                      // the reason a secret link could not be opened, shown in place of the loading page
-@@ -299,6 +308,11 @@ module.exports = {
+@@ -299,6 +317,11 @@ module.exports = {
  	mixins: [routerMixins, sandboxAppMixins, launcherMixin, i18n, localServer, UriDecoder, offlineMixin],
  
  	watch: {
@@ -154,7 +168,7 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
  	    offline(isOffline) {
  		clearTimeout(this.offlineProbeTimer);
  		if (! isOffline)
-@@ -382,6 +396,36 @@ module.exports = {
+@@ -382,6 +405,36 @@ module.exports = {
      },
  
  	methods: {
@@ -191,6 +205,28 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
          onCoarsePointerChange(e) {
              this.$store.commit("SET_COARSE_POINTER", e.matches);
          },
+@@ -940,6 +993,21 @@ section.login-register .demo-warning a {
+ 	text-decoration: underline;
+ }
+ 
++.guuu-mobile-header { display: none; }
++
++@media screen and (max-width: 1024px) {
++    .guuu-mobile-header {
++        display: flex;
++        align-items: center;
++        justify-content: flex-end;
++        height: 64px;
++        padding: 0 16px;
++        background: var(--bg);
++        border-bottom: 1px solid var(--border-color);
++    }
++    section.content .guuu-inline { height: calc(100dvh - 64px); }
++}
++
+ section.content {
+ 	position: relative;
+ 	right: 0;
 diff --git a/src/components/navigation/AppNavigation.vue b/src/components/navigation/AppNavigation.vue
 index fbea48061e6919c07d87d87c9b796d46cd02686e..fd8202ba92058416ea1fc1d9999f4faf390a4e10 100644
 --- a/src/components/navigation/AppNavigation.vue
@@ -335,7 +371,7 @@ index 0000000000000000000000000000000000000000..437f8abc1aa0a79215b1356ce87f1328
 +.menu-item .guuu-menu-icon { width: 32px; height: 32px; vertical-align: middle; }
 +</style>
 diff --git a/src/components/navigation/NavigationMenuItem.vue b/src/components/navigation/NavigationMenuItem.vue
-index ffeea5da58bbd74933d96924c5b2831629bcb9d3..f9567da199b9a8a710bbf2ee8b4f9fbc9bd1aab4 100644
+index ffeea5da58bbd74933d96924c5b2831629bcb9d3..4e92774aa192d710461b9e4bf159d717c16d32c0 100644
 --- a/src/components/navigation/NavigationMenuItem.vue
 +++ b/src/components/navigation/NavigationMenuItem.vue
 @@ -1,6 +1,6 @@
@@ -354,6 +390,15 @@ index ffeea5da58bbd74933d96924c5b2831629bcb9d3..f9567da199b9a8a710bbf2ee8b4f9fbc
  		disabled: {
  			type: Boolean,
  			default: false,
+@@ -44,7 +45,7 @@ module.exports = {
+                     'getPath'
+ 		]),
+ 		isCurrentView() {
+-			return  this.view === this.$store.state.currentView;
++			return !this.beforeNavigate && this.view === this.$store.state.currentView;
+ 		},
+ 
+ 	},
 @@ -55,7 +56,8 @@ module.exports = {
  				// and a selection that did not come from a tap on it opened it before
  				this.$store.commit("SET_SIDEBAR", false);
@@ -365,7 +410,7 @@ index ffeea5da58bbd74933d96924c5b2831629bcb9d3..f9567da199b9a8a710bbf2ee8b4f9fbc
  	},
  };
 diff --git a/src/components/sandbox/AppSandbox.vue b/src/components/sandbox/AppSandbox.vue
-index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015ba965b8fb 100644
+index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..52fe04f14db5f19b6eec0c49f0511feba6aec2a6 100644
 --- a/src/components/sandbox/AppSandbox.vue
 +++ b/src/components/sandbox/AppSandbox.vue
 @@ -1,8 +1,9 @@
@@ -418,7 +463,7 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
  
  module.exports = {
  	mixins:[mixins, downloaderMixins, router, sandboxMixin, sandboxResponses, launcherMixin, contactsMixin, UriDecoder, offlineMixin, errorsMixin],
-@@ -205,6 +212,11 @@ module.exports = {
+@@ -205,6 +212,13 @@ module.exports = {
      },
      data: function() {
          return {
@@ -427,10 +472,12 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
 +            guuuQueuedNavigation: null,
 +            guuuQueuedExit: false,
 +            guuuExitTimer: null,
++            guuuExitSequence: 0,
++            guuuExitRequest: null,
              showSpinner: false,
              spinnerMessage: '',
              startedAt: Date.now(),
-@@ -348,6 +360,10 @@ module.exports = {
+@@ -348,6 +362,10 @@ module.exports = {
          }
      },
      computed: {
@@ -441,7 +488,7 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
          ...Vuex.mapState([
              'quotaBytes',
              'usageBytes',
-@@ -367,12 +383,13 @@ module.exports = {
+@@ -367,12 +385,13 @@ module.exports = {
          }
      },
      // openedAt: when the user asked, if what opens it looked something up first
@@ -456,16 +503,21 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
          this.keepAccessOnClose();
          window.removeEventListener('message', this.messageHandler);
          window.removeEventListener("resize", this.resizeHandler);
-@@ -500,6 +517,43 @@ module.exports = {
+@@ -500,6 +519,48 @@ module.exports = {
          }
      },
      methods: {
 +        requestGuuuExit() {
 +            if (!this.inline || !this.isGuuuSuite) return false;
++            if (this.guuuExitRequest !== null) return false;
 +            this.guuuQueuedNavigation = null;
 +            this.guuuQueuedExit = true;
++            const requestId = ++this.guuuExitSequence;
++            this.guuuExitRequest = requestId;
 +            clearTimeout(this.guuuExitTimer);
 +            this.guuuExitTimer = setTimeout(() => {
++                if (this.guuuExitRequest !== requestId) return;
++                this.guuuExitRequest = null;
 +                this.guuuQueuedExit = false;
 +                this.$emit('guuu-exit-result', false);
 +                this.showError('Le module ne répond pas. Réessayez après son ouverture.');
@@ -484,7 +536,7 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
 +            if (!iframe?.contentWindow) return;
 +            if (this.guuuQueuedExit) {
 +                this.guuuQueuedExit = false;
-+                iframe.contentWindow.postMessage({type: 'guuu-exit'}, this.frameDomain());
++                iframe.contentWindow.postMessage({type: 'guuu-exit', requestId: this.guuuExitRequest}, this.frameDomain());
 +            } else if (this.guuuQueuedNavigation) {
 +                const id = this.guuuQueuedNavigation;
 +                this.guuuQueuedNavigation = null;
@@ -500,7 +552,7 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
          getMailboxPropertiesFile: function() {
              let that = this;
              let filePath = peergos.client.PathUtils.directoryToPath([this.mailboxFolderPrefix, this.MAILBOX_CONFIG_FILENAME]);
-@@ -695,11 +749,25 @@ module.exports = {
+@@ -695,11 +756,25 @@ module.exports = {
                  console.log('App configured as NOT a FolderAction, but Path is a folder!');
                  return false;
              }
@@ -528,7 +580,7 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
                  if (!this.permissionsMap.get(this.PERMISSION_READ_CHOSEN_FOLDER)) {
                      console.log('App configured as a FolderAction, but permission READ_CHOSEN_FOLDER not set!');
                      return false;
-@@ -767,7 +835,19 @@ module.exports = {
+@@ -767,7 +842,29 @@ module.exports = {
                  that.closeSandbox();
              } else {
                  if ((e.origin === "null" || e.origin === that.frameDomain()) && e.source === iframe.contentWindow) {
@@ -541,15 +593,25 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
 +                            that.flushGuuuNavigation();
 +                        }
 +                    } else if (e.origin === that.frameDomain() && that.inline && that.isGuuuSuite &&
-+                               e.data?.action === 'guuu-exit-result' && typeof e.data.allowed === 'boolean') {
++                               e.data?.action === 'guuu-exit-pending' &&
++                               that.guuuExitRequest !== null && e.data.requestId === that.guuuExitRequest) {
++                        // Only the acknowledgement is timed. A user may take as long as needed
++                        // to answer a confirmation or finish an upload.
 +                        clearTimeout(that.guuuExitTimer);
++                        that.guuuExitTimer = null;
++                    } else if (e.origin === that.frameDomain() && that.inline && that.isGuuuSuite &&
++                               e.data?.action === 'guuu-exit-result' && typeof e.data.allowed === 'boolean' &&
++                               that.guuuExitRequest !== null && e.data.requestId === that.guuuExitRequest) {
++                        clearTimeout(that.guuuExitTimer);
++                        that.guuuExitTimer = null;
++                        that.guuuExitRequest = null;
 +                        that.guuuQueuedExit = false;
 +                        that.$emit('guuu-exit-result', e.data.allowed);
 +                    } else if (e.data.action == 'pong') {
                          that.isIframeInitialised = true;
                      } else if (e.data.action == 'pageShown') {
                          that.pageShown = true;
-@@ -846,6 +926,10 @@ module.exports = {
+@@ -846,6 +943,10 @@ module.exports = {
                  let allowUnsafeEvalInCSP = that.permissionsMap.get(that.PERMISSION_CSP_UNSAFE_EVAL) != null;
                  let props = { appDevMode: appName === localAppDev, allowUnsafeEvalInCSP: allowUnsafeEvalInCSP, isPathWritable: that.isPathWritable(),
                      htmlAnchor: that.htmlAnchor == null ? "" : that.htmlAnchor, isAppGallery: that.isAppGalleryMode};
@@ -560,7 +622,7 @@ index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015b
                  let func = function() {
                      that.postMessage({type: 'init', appName: appName, appPath: that.appPath,
                      allowBrowsing: that.browserMode, theme: theme, chatId: that.currentChatId,
-@@ -4578,4 +4662,15 @@ module.exports = {
+@@ -4578,4 +4679,15 @@ module.exports = {
  }
  </script>
  <style>
