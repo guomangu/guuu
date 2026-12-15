@@ -1,0 +1,36 @@
+--- a/apps/sandbox/guuu-sw-sandbox.js
++++ b/apps/sandbox/guuu-sw-sandbox.js
+@@ -467,15 +467,30 @@
+     }));
+ }
+ // Every response, as a same-origin page without it would let an app reach WebRTC
+-function withConnectionAllowlist(response) {
++// Only the registered, full GUUU Media Center document may open WebRTC.
++// The resulting client must already be bound to the resolved sandbox instance.
++function isGuuuCastSource(event, response) {
++    if (event.request.mode !== 'navigate' || event.request.method !== 'GET' ||
++        !event.resultingClientId || response.status !== 200 ||
++        !/^text\/html(?:;|$)/i.test(response.headers.get('Content-Type') || '')) return false;
++    const url = new URL(event.request.url);
++    const id = clientInstances.get(event.resultingClientId);
++    const inst = instances.get(id);
++    return url.origin === self.location.origin &&
++        url.pathname === '/modules/peergos-mediacenter/assets/index.html' &&
++        url.searchParams.getAll('pgi').length === 1 && url.searchParams.get('pgi') === id &&
++        inst != null && inst.id === id && inst.appName === 'peergos_guuu' && !inst.tile;
++}
++function withConnectionAllowlist(response, event) {
+     if (response.type == 'error' || response.type == 'opaqueredirect')
+         return response;
+     const headers = new Headers(response.headers);
+-    headers.set('Connection-Allowlist', '(response-origin)');
++    headers.set('Connection-Allowlist', isGuuuCastSource(event, response) ?
++        '(response-origin); webrtc=allow' : '(response-origin)');
+     return new Response(response.body, {status: response.status, statusText: response.statusText, headers: headers});
+ }
+ function appFetch(event) {
+-    event.respondWith(Promise.resolve(appFetchResponse(event)).then(withConnectionAllowlist));
++    event.respondWith(Promise.resolve(appFetchResponse(event)).then(response => withConnectionAllowlist(response, event)));
+ }
+ function appFetchResponse(event) {
+     const url = event.request.url;
