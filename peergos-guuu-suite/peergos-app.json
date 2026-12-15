@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "displayName": "Peergos_GUUU",
-  "version": "1.0.0-cycle113",
+  "version": "1.0.2-cycle124",
   "description": "Suite unifiée de huit outils privés dans Peergos.",
   "author": "guuu",
   "launchable": true,

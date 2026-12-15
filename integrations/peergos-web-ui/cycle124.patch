@@ -1,0 +1,647 @@
+diff --git a/assets/apps/sandbox/sandbox.js b/assets/apps/sandbox/sandbox.js
+index 35c24e74ef89bc8b21182deb0eb001ca64c35285..0aa60c46ac02ce94000c76b1ca039034c956da80 100644
+--- a/assets/apps/sandbox/sandbox.js
++++ b/assets/apps/sandbox/sandbox.js
+@@ -7,11 +7,28 @@ var portReinitPending = false;
+ // Set when the host is the feed rather than the full app: the page loaded is the app's tile,
+ // and the only messages that cross between it and the host are the tile's own.
+ var tileMode = false;
++// Keep this list aligned with the GUUU suite manifest and shell.
++var guuuModuleIds = ['peergos-mediacenter', 'peergos-pdf-studio', 'peergos-kanban',
++    'peergos-clip-studio', 'peergos-calendar-view', 'peergos-podcaster',
++    'peergos-comic-reader', 'peergos-wiki'];
++function isGuuuModule(id) { return typeof id === 'string' && guuuModuleIds.includes(id); }
++function isGuuuSandbox() { return !tileMode && lastLoadParams && lastLoadParams[0] === 'peergos_guuu'; }
+ // Which sandbox this is, to the service worker every sandbox of this app shares. Kept across a
+ // re-registration so the document already loaded still names it.
+ var instanceId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+ let msgHandler = function (e) {
+       let appFrame = document.getElementById("appSandboxId");
++      // Only the suite's own frame can acknowledge navigation. The host can
++      // request navigation, but the app decides whether its guards allow it.
++      if (isGuuuSandbox() && appFrame != null && e.source === appFrame.contentWindow &&
++          e.origin === window.location.origin) {
++          if (e.data && e.data.type === 'guuu-module' &&
++              (e.data.module === '' || isGuuuModule(e.data.module)) && mainWindow != null)
++              mainWindow.postMessage({action: 'guuu-module', module: e.data.module}, origin);
++          else if (e.data?.type === 'guuu-exit-result' && typeof e.data.allowed === 'boolean' && mainWindow != null)
++              mainWindow.postMessage({action: 'guuu-exit-result', allowed: e.data.allowed}, origin);
++          return;
++      }
+       if (tileMode && appFrame != null && e.source === appFrame.contentWindow) {
+           if (e.origin === window.location.origin && mainWindow != null)
+               relayFromTile(e.data);
+@@ -23,7 +40,7 @@ let msgHandler = function (e) {
+       // origin to the location of this document. If we get a message from an
+       // unexpected host, ignore the message entirely.
+       let parentDomain = window.location.host.substring(window.location.host.indexOf(".")+1)
+-      if (e.origin !== (window.location.protocol + "//" + parentDomain))
++      if (e.origin !== (window.location.protocol + "//" + parentDomain) || e.source !== window.parent)
+           return;
+       mainWindow = e.source;
+       origin = e.origin;
+@@ -32,6 +49,11 @@ let msgHandler = function (e) {
+       } else if (e.data.type == "init") {
+           load(e.data.appName, e.data.appPath, e.data.allowBrowsing, e.data.theme, e.data.chatId,
+             e.data.username, e.data.props, e.data.lang);
++      } else if (e.data.type === 'guuu-navigate' && isGuuuSandbox() && e.source === window.parent &&
++                 isGuuuModule(e.data.module) && appFrame != null && appFrame.contentWindow != null) {
++          appFrame.contentWindow.postMessage({type: 'guuu-navigate', module: e.data.module}, window.location.origin);
++      } else if (e.data.type === 'guuu-exit' && isGuuuSandbox() && appFrame?.contentWindow) {
++          appFrame.contentWindow.postMessage({type: 'guuu-exit'}, window.location.origin);
+       } else if(e.data.type == "respondToLoadedChunk") {
+         respondToLoadedChunk(e.data.bytes);
+       } else if (e.data.type == "setTheme" && tileMode) {
+@@ -119,6 +141,20 @@ function load(appName, appPath, allowBrowsing, theme, chatId, username, props, l
+                 if (props.isPathWritable == true) {
+                     path = path + '&isPathWritable=' + props.isPathWritable;
+                 }
++                if (appName === 'peergos_guuu') {
++                    // Encode suite context as data, and accept only known module IDs.
++                    let query = new URLSearchParams();
++                    if (appPath.length > 0) query.set('path', appPath);
++                    query.set('theme', theme == null ? '' : theme);
++                    if (chatId.length > 0) query.set('chatId', chatId);
++                    query.set('username', username);
++                    query.set('pgi', instanceId);
++                    if (lang) query.set('lang', lang);
++                    if (props.isPathWritable == true) query.set('isPathWritable', 'true');
++                    if (isGuuuModule(props.guuuModule)) query.set('module', props.guuuModule);
++                    if (props.guuuInline === true) query.set('native', '1');
++                    path = '?' + query.toString();
++                }
+                 if (tileMode) {
+                     let src = tileSrc(props, theme, username, lang);
+                     if (src != null)
+@@ -172,4 +208,4 @@ function sendPingRequest(url) {
+         console.log('sendPingRequest-onerror. error:' + e.toString());
+     };
+     req.send();
+-}
+\ No newline at end of file
++}
+diff --git a/src/components/App.vue b/src/components/App.vue
+index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b8837148260 100644
+--- a/src/components/App.vue
++++ b/src/components/App.vue
+@@ -9,7 +9,8 @@
+ 		<component v-if="showModal" :is="currentModal"></component>
+ 
+ 		<!-- navigation -->
+-		<AppNavigation v-if="isLoggedIn" />
++		<AppNavigation v-if="isLoggedIn" :guuu-open="guuuSidebarOpen" :guuu-active-module="guuuActiveModule"
++            @open-guuu-module="openGuuuModule" @request-native-view="requestNativeView" />
+ 
+ 		<!-- needs restyle -->
+ 		<section v-if="isSecretLink && this.context == null">
+@@ -115,12 +116,12 @@
+ 		<!-- Main view container -->
+ 		<section class="content" :class="{ 'sidebar-margin': isSidebarOpen }" v-if="isLoggedIn || isSecretLink">
+ 			<!-- App views (pages) ex-filesystem-->
+-			<transition name="fade" mode="out-in">
+-				<component
+-					ref="appView"
+-					v-if="isLoggedIn || isSecretLink"
+-					:is="currentView"
+-				/>
++			<AppSandbox v-if="guuuSidebarOpen && isLoggedIn" ref="guuuSandbox" :inline="true"
++                :sandboxAppName="guuuAppName" :guuuModule="guuuInitialModule"
++                @guuu-module-change="guuuActiveModule = $event" @guuu-exit-result="finishNativeView"
++                @hide-app-sandbox="resetGuuuView" />
++            <transition v-else name="fade" mode="out-in">
++				<component ref="appView" v-if="isLoggedIn || isSecretLink" :is="currentView" />
+ 			</transition>
+ 		</section>
+ 
+@@ -191,6 +192,8 @@ const Sync = require("../views/Sync.vue");
+ const Mount = require("../views/Mount.vue");
+ 
+ const ServerMessages = require("./ServerMessages.vue");
++const AppSandbox = require("./sandbox/AppSandbox.vue");
++const guuuSuite = require("../guuu-suite.js");
+ 
+ const routerMixins = require("../mixins/router/index.js");
+ const launcherMixin = require("../mixins/launcher/index.js");
+@@ -200,6 +203,7 @@ const i18n = require("../i18n/index.js");
+ 
+ module.exports = {
+ 	components: {
++		AppSandbox,
+ 		Toaster,
+ 	    AppIcon,
+ 		DialogClose,
+@@ -239,6 +243,11 @@ module.exports = {
+ 
+ 	data() {
+ 		return {
++		    guuuSidebarOpen: false,
++            guuuAppName: guuuSuite.appName,
++            guuuInitialModule: '',
++            guuuActiveModule: '',
++            guuuPendingView: null,
+ 		    token: "",
+                     showLinkPassword: false,
+                     // the reason a secret link could not be opened, shown in place of the loading page
+@@ -299,6 +308,11 @@ module.exports = {
+ 	mixins: [routerMixins, sandboxAppMixins, launcherMixin, i18n, localServer, UriDecoder, offlineMixin],
+ 
+ 	watch: {
++        isLoggedIn(loggedIn) {
++            if (!loggedIn) {
++                this.resetGuuuView();
++            }
++        },
+ 	    offline(isOffline) {
+ 		clearTimeout(this.offlineProbeTimer);
+ 		if (! isOffline)
+@@ -382,6 +396,36 @@ module.exports = {
+     },
+ 
+ 	methods: {
++        resetGuuuView() {
++            this.guuuSidebarOpen = false;
++            this.guuuInitialModule = '';
++            this.guuuActiveModule = '';
++            this.guuuPendingView = null;
++        },
++        requestNativeView(view) {
++            if (!this.guuuSidebarOpen || this.guuuPendingView !== null) return;
++            this.guuuPendingView = view;
++            if (!this.$refs.guuuSandbox?.requestGuuuExit()) this.guuuPendingView = null;
++        },
++        finishNativeView(allowed) {
++            const view = this.guuuPendingView;
++            this.guuuPendingView = null;
++            if (!allowed || view === null) return;
++            this.resetGuuuView();
++            this.openFileOrDir(view, this.context.username, {filename: ""});
++        },
++        openGuuuModule(id) {
++            if (this.guuuPendingView !== null) return;
++            if (!guuuSuite.isModule(id) || !guuuSuite.installed(this.$store.state.sandboxedApps?.appsInstalled))
++                return;
++            if (this.guuuSidebarOpen) {
++                this.$refs.guuuSandbox?.navigateGuuuModule(id);
++                return;
++            }
++            this.guuuInitialModule = id;
++            this.guuuActiveModule = id;
++            this.guuuSidebarOpen = true;
++        },
+         onCoarsePointerChange(e) {
+             this.$store.commit("SET_COARSE_POINTER", e.matches);
+         },
+diff --git a/src/components/navigation/AppNavigation.vue b/src/components/navigation/AppNavigation.vue
+index fbea48061e6919c07d87d87c9b796d46cd02686e..fd8202ba92058416ea1fc1d9999f4faf390a4e10 100644
+--- a/src/components/navigation/AppNavigation.vue
++++ b/src/components/navigation/AppNavigation.vue
+@@ -14,15 +14,17 @@
+ 		/>
+ 
+ 		<ul class="nav-list">
+-            <MenuItem :label="translate('APPNAV.LAUNCHER')" icon="launcher" view="Launcher" />
+-			<MenuItem :label="translate('APPNAV.DRIVE')" icon="folder" view="Drive" />
+-            <MenuItem :label="translate('APPNAV.SHAREDWITH')" icon="shared" view="SharedWith" />
+-            <MenuItem :label="translate('APPNAV.SYNC')" icon="sync" view="Sync"/>
+-            <MenuItem :label="translate('APPNAV.MOUNT')" icon="drive" view="Mount"/>
+-			<MenuItem :label="translate('APPNAV.NEWSFEED')" icon="news" view="NewsFeed" />
+-			<MenuItem :label="translate('APPNAV.SOCIAL')" icon="social" view="Social" />
+-			<MenuItem :label="translate('APPNAV.CAL')" icon="calendar" view="Calendar" />
+-			<MenuItem :label="translate('APPNAV.ADDRESSBOOK')" icon="address-book" view="AddressBook" />
++            <MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.LAUNCHER')" icon="launcher" view="Launcher" />
++            <GuuuSuiteMenu v-if="guuuInstalled" :active-module="guuuOpen ? guuuActiveModule : ''"
++                @open-guuu-module="openGuuuModule" />
++			<MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.DRIVE')" icon="folder" view="Drive" />
++            <MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.SHAREDWITH')" icon="shared" view="SharedWith" />
++            <MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.SYNC')" icon="sync" view="Sync"/>
++            <MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.MOUNT')" icon="drive" view="Mount"/>
++			<MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.NEWSFEED')" icon="news" view="NewsFeed" />
++			<MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.SOCIAL')" icon="social" view="Social" />
++			<MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.CAL')" icon="calendar" view="Calendar" />
++			<MenuItem :before-navigate="guuuOpen ? requestNativeView : null" :label="translate('APPNAV.ADDRESSBOOK')" icon="address-book" view="AddressBook" />
+ 		</ul>
+ 
+ 
+@@ -36,6 +38,8 @@
+ const AppButton = require("../AppButton.vue");
+ const AppIcon = require("../AppIcon.vue");
+ const MenuItem = require('./NavigationMenuItem.vue');
++const GuuuSuiteMenu = require('./GuuuSuiteMenu.vue');
++const guuuSuite = require('../../guuu-suite.js');
+ const NavigationStorage = require('./NavigationStorage.vue');
+ const loopback = require("../../mixins/loopback/index.js");
+ const lockPage = require("../dialog/page-lock.js");
+@@ -46,8 +50,14 @@ module.exports = {
+ 	    AppButton,
+     	AppIcon,
+ 		MenuItem,
++        GuuuSuiteMenu,
+ 		NavigationStorage,
+ 	},
++        props: {
++            guuuOpen: {type: Boolean, default: false},
++            guuuActiveModule: {type: String, default: ''},
++        },
++        emits: ['open-guuu-module', 'request-native-view'],
+         mixins:[i18n],
+         mounted: function() {
+                 // a phone's panel starts closed however the last desktop session left it:
+@@ -71,6 +81,10 @@ module.exports = {
+ 		},
+ 	},
+ 	computed: {
++        guuuInstalled() {
++            const apps = this.$store.state.sandboxedApps;
++            return apps != null && guuuSuite.installed(apps.appsInstalled);
++        },
+ 		isOpen() {
+ 			return this.$store.state.isSidebarOpen;
+ 		},
+@@ -88,6 +102,13 @@ module.exports = {
+ 		},
+ 	},
+ 	methods: {
++        openGuuuModule(id) {
++            if (this.$store.getters.isMobile) this.$store.commit("SET_SIDEBAR", false);
++            this.$emit('open-guuu-module', id);
++        },
++        requestNativeView(view) {
++            this.$emit('request-native-view', view);
++        },
+ 		toggleSidebar() {
+ 			this.$store.commit("TOGGLE_SIDEBAR");
+ 			// only a desktop's rail is a preference worth keeping: a phone's panel opens
+@@ -149,6 +170,14 @@ module.exports = {
+ 	flex-direction: column;
+ 	min-height: 0;
+ }
++.app-navigation.expanded .nav-list { overflow-y: auto; }
++
++/* With the suite installed, the rail can exceed the available height. */
++@media (min-width: 1025px) and (max-height: 900px) {
++    .app-navigation:not(.expanded) .nav-list { overflow-y: auto; overflow-x: hidden; }
++    .app-navigation:not(.expanded) .menu__tooltip { display: none; }
++}
++
+ 
+ 
+ 
+diff --git a/src/components/navigation/GuuuSuiteMenu.vue b/src/components/navigation/GuuuSuiteMenu.vue
+new file mode 100644
+index 0000000000000000000000000000000000000000..437f8abc1aa0a79215b1356ce87f132879993351
+--- /dev/null
++++ b/src/components/navigation/GuuuSuiteMenu.vue
+@@ -0,0 +1,42 @@
++<template>
++    <li v-for="module in modules" :key="module.id" class="menu-item" :class="{active: activeModule === module.id}">
++        <AppButton :aria-label="module.title" :title="module.title" :aria-current="activeModule === module.id ? 'page' : undefined"
++                   @click="$emit('open-guuu-module', module.id)">
++            <svg class="guuu-menu-icon" viewBox="0 0 32 32" fill="none" stroke="currentColor"
++                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
++                <path :d="icons[module.id]" />
++            </svg>
++            <span class="menu__name">{{ module.title }}</span>
++        </AppButton>
++        <span class="menu__tooltip">{{ module.title }}</span>
++    </li>
++</template>
++
++<script>
++const AppButton = require('../AppButton.vue');
++const suite = require('../../guuu-suite.js');
++module.exports = {
++    components: {AppButton},
++    props: {activeModule: {type: String, default: ''}},
++    emits: ['open-guuu-module'],
++    data() {
++        return {
++            modules: suite.modules,
++            icons: {
++                'peergos-mediacenter': 'M4 6h24v20H4z M4 21l7-7 5 5 4-4 8 8 M21 11h.1',
++                'peergos-pdf-studio': 'M8 3h11l6 6v20H8z M19 3v7h6 M12 17h9 M12 22h9',
++                'peergos-kanban': 'M4 5h24v22H4z M10 10v12 M16 10v7 M22 10v10',
++                'peergos-clip-studio': 'M4 8h24v19H4z M4 8l5-5h19v5 M13 13l8 5-8 5z',
++                'peergos-calendar-view': 'M5 7h22v21H5z M10 3v8 M22 3v8 M5 14h22 M11 20h3 M18 20h3',
++                'peergos-podcaster': 'M12 8a4 4 0 0 1 8 0v9a4 4 0 0 1-8 0z M8 15v2a8 8 0 0 0 16 0v-2 M16 25v4 M11 29h10',
++                'peergos-comic-reader': 'M3 6h10l3 3 3-3h10v20H19l-3 3-3-3H3z M16 9v20 M6 11h6 M20 11h6',
++                'peergos-wiki': 'M5 4h19v24H5z M9 9h11 M9 14h11 M9 19h8 M24 8h3v20h-3',
++            },
++        };
++    },
++};
++</script>
++
++<style>
++.menu-item .guuu-menu-icon { width: 32px; height: 32px; vertical-align: middle; }
++</style>
+diff --git a/src/components/navigation/NavigationMenuItem.vue b/src/components/navigation/NavigationMenuItem.vue
+index ffeea5da58bbd74933d96924c5b2831629bcb9d3..f9567da199b9a8a710bbf2ee8b4f9fbc9bd1aab4 100644
+--- a/src/components/navigation/NavigationMenuItem.vue
++++ b/src/components/navigation/NavigationMenuItem.vue
+@@ -1,6 +1,6 @@
+ <template>
+ 	<li class="menu-item" :class="{ 'active': isCurrentView }">
+-		<AppButton @click="setView(view)" :disabled="disabled">
++		<AppButton @click="setView(view)" :disabled="disabled" :title="label" :aria-label="label">
+ 			<AppIcon class="menu__icon" :icon="icon"></AppIcon>
+ 			<span class="menu__name">{{ label }} </span>
+ 		</AppButton>
+@@ -30,6 +30,7 @@ module.exports = {
+ 			type: String,
+ 			default: "",
+ 		},
++        beforeNavigate: {type: Function, default: null},
+ 		disabled: {
+ 			type: Boolean,
+ 			default: false,
+@@ -55,7 +56,8 @@ module.exports = {
+ 				// and a selection that did not come from a tap on it opened it before
+ 				this.$store.commit("SET_SIDEBAR", false);
+ 			}
+-			this.openFileOrDir(view, this.context.username, {filename:""});
++			if (this.beforeNavigate) this.beforeNavigate(view);
++            else this.openFileOrDir(view, this.context.username, {filename:""});
+ 		},
+ 	},
+ };
+diff --git a/src/components/sandbox/AppSandbox.vue b/src/components/sandbox/AppSandbox.vue
+index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..b9c5c0f5d4acf622e6b28870fec2015ba965b8fb 100644
+--- a/src/components/sandbox/AppSandbox.vue
++++ b/src/components/sandbox/AppSandbox.vue
+@@ -1,8 +1,9 @@
+ <template>
+ <transition name="modal">
+-    <div class="pg-viewer__mask" :class="{'pg-viewer__mask--full': fullscreenMode}" @click="browserMode && closeAppFromToolbar()">
++    <div :class="{'pg-viewer__mask': !inline, 'pg-viewer__mask--full': fullscreenMode && !inline, 'guuu-inline': inline}" @click="browserMode && closeAppFromToolbar()">
+         <!-- a click beside an app closes it only when it is a page: an app can hold unsaved work -->
+-        <section class="pg-viewer" role="dialog" aria-modal="true" :aria-label="frameTitle()" @click.stop>
++        <section :class="{'pg-viewer': !inline, 'guuu-inline__view': inline}" :role="inline ? undefined : 'dialog'"
++                 :aria-modal="inline ? undefined : 'true'" :aria-label="frameTitle()" @click.stop>
+         <Group
+                 v-if="showGroupMembership"
+                 v-on:hide-group="closeGroupMembership"
+@@ -116,7 +117,7 @@
+                 :consumer_func="file_picker_consumer_func"
+             />
+             <!-- hidden rather than removed: its close button holds the keyboard and the page lock -->
+-            <header v-show="!fullscreenMode" class="pg-viewer__bar">
++            <header v-show="!fullscreenMode && !inline" class="pg-viewer__bar">
+                 <span class="pg-viewer__icon" aria-hidden="true">
+                     <svg v-if="browserMode && ! isAppGalleryMode" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+                     <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+@@ -125,6 +126,11 @@
+                     <h2 class="pg-viewer__title">{{ frameTitle() }}</h2>
+                     <span v-if="fullPathForDisplay.length > 0" class="pg-viewer__path">{{ getFullPathForDisplay() }}</span>
+                 </div>
++                <select v-if="isGuuuSuite && !browserMode" aria-label="GUUU" :value="guuuCurrentModule"
++                        @change="selectGuuuModule($event)">
++                    <option value="" disabled>GUUU</option>
++                    <option v-for="module in guuuModules" :key="module.id" :value="module.id">{{ module.title }}</option>
++                </select>
+                 <button v-if="canBookmark()" type="button" class="pg-icon-btn" aria-label="Bookmark"
+                         :aria-pressed="displayToBookmark ? 'false' : 'true'"
+                         :title="displayToBookmark ? 'Bookmark' : 'Remove bookmark'"
+@@ -141,7 +147,7 @@
+             <div>
+                 <iframe id="print-data-container" style="display:none" aria-hidden="true" tabindex="-1"></iframe>
+             </div>
+-            <div id="sandbox-container" class="pg-viewer__body">
++            <div id="sandbox-container" :class="inline ? 'guuu-inline__body' : 'pg-viewer__body'">
+                 <!-- until the page is in: starting an app, or reading a page from the server, can take seconds -->
+                 <Spinner v-if="!pageShown && !showSpinner" :since="openedAt || startedAt" :absolutePosition="true"></Spinner>
+             </div>
+@@ -182,6 +188,7 @@ const contactsMixin = require("../../mixins/contacts/index.js");
+ const UriDecoder = require('../../mixins/uridecoder/index.js');
+ const offlineMixin = require("../../mixins/offline/index.js");
+ const errorsMixin = require("../../mixins/errors/index.js");
++const guuuSuite = require("../../guuu-suite.js");
+ 
+ module.exports = {
+ 	mixins:[mixins, downloaderMixins, router, sandboxMixin, sandboxResponses, launcherMixin, contactsMixin, UriDecoder, offlineMixin, errorsMixin],
+@@ -205,6 +212,11 @@ module.exports = {
+     },
+     data: function() {
+         return {
++            guuuCurrentModule: guuuSuite.isModule(this.guuuModule) ? this.guuuModule : '',
++            guuuReady: false,
++            guuuQueuedNavigation: null,
++            guuuQueuedExit: false,
++            guuuExitTimer: null,
+             showSpinner: false,
+             spinnerMessage: '',
+             startedAt: Date.now(),
+@@ -348,6 +360,10 @@ module.exports = {
+         }
+     },
+     computed: {
++        isGuuuSuite() {
++            return this.sandboxAppName === guuuSuite.appName && guuuSuite.installed(this.sandboxedApps?.appsInstalled);
++        },
++        guuuModules() { return guuuSuite.modules; },
+         ...Vuex.mapState([
+             'quotaBytes',
+             'usageBytes',
+@@ -367,12 +383,13 @@ module.exports = {
+         }
+     },
+     // openedAt: when the user asked, if what opens it looked something up first
+-    props: ['sandboxAppName', 'currentFile', 'currentPath', 'currentProps', 'sandboxAppChatId', 'htmlAnchor',
++    props: ['sandboxAppName', 'currentFile', 'currentPath', 'currentProps', 'sandboxAppChatId', 'htmlAnchor', 'guuuModule', 'inline',
+             'archiveResolver', 'openedAt'],
+     // Vue 3's name for the hook: as beforeDestroy it never ran, and a sandbox left by a view
+     // change kept its window listeners, so the next app's requests were answered twice.
+     beforeUnmount: function() {
+         clearTimeout(this.pageShownTimer);
++        clearTimeout(this.guuuExitTimer);
+         this.keepAccessOnClose();
+         window.removeEventListener('message', this.messageHandler);
+         window.removeEventListener("resize", this.resizeHandler);
+@@ -500,6 +517,43 @@ module.exports = {
+         }
+     },
+     methods: {
++        requestGuuuExit() {
++            if (!this.inline || !this.isGuuuSuite) return false;
++            this.guuuQueuedNavigation = null;
++            this.guuuQueuedExit = true;
++            clearTimeout(this.guuuExitTimer);
++            this.guuuExitTimer = setTimeout(() => {
++                this.guuuQueuedExit = false;
++                this.$emit('guuu-exit-result', false);
++                this.showError('Le module ne répond pas. Réessayez après son ouverture.');
++            }, 20000);
++            this.flushGuuuNavigation();
++            return true;
++        },
++        navigateGuuuModule(id) {
++            if (!this.isGuuuSuite || !guuuSuite.isModule(id) || this.guuuQueuedExit) return;
++            this.guuuQueuedNavigation = id;
++            this.flushGuuuNavigation();
++        },
++        flushGuuuNavigation() {
++            if (!this.guuuReady) return;
++            const iframe = document.getElementById('sandboxId');
++            if (!iframe?.contentWindow) return;
++            if (this.guuuQueuedExit) {
++                this.guuuQueuedExit = false;
++                iframe.contentWindow.postMessage({type: 'guuu-exit'}, this.frameDomain());
++            } else if (this.guuuQueuedNavigation) {
++                const id = this.guuuQueuedNavigation;
++                this.guuuQueuedNavigation = null;
++                iframe.contentWindow.postMessage({type: 'guuu-navigate', module: id}, this.frameDomain());
++            }
++        },
++        selectGuuuModule(event) {
++            const id = event.target.value;
++            // Reflect the selection only after the app has accepted its guards.
++            event.target.value = this.guuuCurrentModule;
++            this.navigateGuuuModule(id);
++        },
+         getMailboxPropertiesFile: function() {
+             let that = this;
+             let filePath = peergos.client.PathUtils.directoryToPath([this.mailboxFolderPrefix, this.MAILBOX_CONFIG_FILENAME]);
+@@ -695,11 +749,25 @@ module.exports = {
+                 console.log('App configured as NOT a FolderAction, but Path is a folder!');
+                 return false;
+             }
+-            if (props.folderAction && !this.isAppPathAFolder) {
++            // GUUU can start at its landing page or on an associated file.
++            // Keep the actual path and folder flags unchanged for permission checks.
++            const isGuuu = props.folderAction && !this.isAppPathAFolder &&
++                this.sandboxAppName === guuuSuite.appName && this.currentAppName === guuuSuite.appName &&
++                this.currentProps == null;
++            const isGuuuLaunch = isGuuu && this.currentFile == null && this.currentPath == null;
++            const isGuuuFile = isGuuu && this.currentFile != null &&
++                typeof this.currentPath === 'string' && this.currentPath.length > 0 &&
++                typeof this.appPath === 'string' && this.appPath.length > 0 &&
++                this.availableAppsForFile(this.currentFile).some(app => app.name === guuuSuite.appName);
++            if (isGuuuFile && !this.permissionsMap.get(this.PERMISSION_EDIT_CHOSEN_FILE)) {
++                console.log('GUUU file action requires EDIT_CHOSEN_FILE permission!');
++                return false;
++            }
++            if (props.folderAction && !this.isAppPathAFolder && !isGuuuLaunch && !isGuuuFile) {
+                 console.log('App configured as a FolderAction, but Path is not a folder!');
+                 return false;
+             }
+-            if (this.isAppPathAFolder) {
++            if (this.isAppPathAFolder || isGuuuLaunch) {
+                 if (!this.permissionsMap.get(this.PERMISSION_READ_CHOSEN_FOLDER)) {
+                     console.log('App configured as a FolderAction, but permission READ_CHOSEN_FOLDER not set!');
+                     return false;
+@@ -767,7 +835,19 @@ module.exports = {
+                 that.closeSandbox();
+             } else {
+                 if ((e.origin === "null" || e.origin === that.frameDomain()) && e.source === iframe.contentWindow) {
+-                    if (e.data.action == 'pong') {
++                    if (e.origin === that.frameDomain() && that.isGuuuSuite && e.data?.action === 'guuu-module') {
++                        if (e.data.module === '' || guuuSuite.isModule(e.data.module)) {
++                            that.guuuCurrentModule = e.data.module;
++                            that.guuuReady = true;
++                            if (that.inline) that.$emit('guuu-module-change', e.data.module);
++                            that.flushGuuuNavigation();
++                        }
++                    } else if (e.origin === that.frameDomain() && that.inline && that.isGuuuSuite &&
++                               e.data?.action === 'guuu-exit-result' && typeof e.data.allowed === 'boolean') {
++                        clearTimeout(that.guuuExitTimer);
++                        that.guuuQueuedExit = false;
++                        that.$emit('guuu-exit-result', e.data.allowed);
++                    } else if (e.data.action == 'pong') {
+                         that.isIframeInitialised = true;
+                     } else if (e.data.action == 'pageShown') {
+                         that.pageShown = true;
+@@ -846,6 +926,10 @@ module.exports = {
+                 let allowUnsafeEvalInCSP = that.permissionsMap.get(that.PERMISSION_CSP_UNSAFE_EVAL) != null;
+                 let props = { appDevMode: appName === localAppDev, allowUnsafeEvalInCSP: allowUnsafeEvalInCSP, isPathWritable: that.isPathWritable(),
+                     htmlAnchor: that.htmlAnchor == null ? "" : that.htmlAnchor, isAppGallery: that.isAppGalleryMode};
++                if (that.isGuuuSuite && guuuSuite.isModule(that.guuuModule)) {
++                    props.guuuModule = that.guuuModule;
++                    props.guuuInline = that.inline === true;
++                }
+                 let func = function() {
+                     that.postMessage({type: 'init', appName: appName, appPath: that.appPath,
+                     allowBrowsing: that.browserMode, theme: theme, chatId: that.currentChatId,
+@@ -4578,4 +4662,15 @@ module.exports = {
+ }
+ </script>
+ <style>
+-</style>
+\ No newline at end of file
++.guuu-inline, .guuu-inline__view {
++    display: flex;
++    flex: 1 1 auto;
++    flex-direction: column;
++    min-height: 0;
++    min-width: 0;
++}
++.guuu-inline { height: 100dvh; }
++.guuu-inline__body { display: flex; position: relative; flex: 1 1 auto; min-height: 0; }
++.guuu-inline__body > iframe { flex: 1 1 auto; width: 100%; height: 100%; border: 0; }
++.guuu-inline__body > .pg-spinner { position: absolute; inset: 0; }
++</style>
+diff --git a/src/guuu-suite.js b/src/guuu-suite.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..0975df3bc45c5df01529ba7012018b07f42601c0
+--- /dev/null
++++ b/src/guuu-suite.js
+@@ -0,0 +1,17 @@
++// The installer derives this identity from the suite manifest's displayName.
++const appName = 'peergos_guuu';
++const modules = Object.freeze([
++    {id: 'peergos-mediacenter', title: 'Media Center'},
++    {id: 'peergos-pdf-studio', title: 'PDF Studio'},
++    {id: 'peergos-kanban', title: 'Kanban'},
++    {id: 'peergos-clip-studio', title: 'Clip Studio'},
++    {id: 'peergos-calendar-view', title: 'Agenda'},
++    {id: 'peergos-podcaster', title: 'Podcaster'},
++    {id: 'peergos-comic-reader', title: 'Comics & Manga'},
++    {id: 'peergos-wiki', title: 'Wiki'},
++].map(Object.freeze));
++
++const isModule = id => typeof id === 'string' && modules.some(module => module.id === id);
++const installed = apps => Array.isArray(apps) && apps.some(app => app && app.name === appName && app.launchable === true && !app.template);
++
++module.exports = {appName, modules, isModule, installed};
+diff --git a/src/mixins/router/index.js b/src/mixins/router/index.js
+index c575dcdc598caca09a150ffa33527b0898ee19dd..374090cc8ec335415c8676033e12aa87be4c060d 100644
+--- a/src/mixins/router/index.js
++++ b/src/mixins/router/index.js
+@@ -1,3 +1,5 @@
++const guuuSuite = require("../../guuu-suite.js");
++
+ module.exports = {
+     methods: {
+         canonical(path){
+@@ -100,7 +102,7 @@ module.exports = {
+             let combinedMapping = currentFileExtensionMapping
+                 .concat(currentMimeTypeMapping)
+                 .concat(currentFileTypeMapping)
+-                .filter(a => !a.folderAction);
++                .filter(a => !a.folderAction || a.name === guuuSuite.appName);
+             let dedupedItems = [];
+             combinedMapping.forEach(item => {
+                 let foundIndex = dedupedItems.findIndex(v => v.name === item.name);
+diff --git a/src/views/Launcher.vue b/src/views/Launcher.vue
+index 31aca317cf8f9f58d4336c11133b699f8511d1ad..1b09fb53165a80726a9c084edbcde74775bd19dd 100644
+--- a/src/views/Launcher.vue
++++ b/src/views/Launcher.vue
+@@ -199,6 +199,7 @@ const AppIcon = require("../components/AppIcon.vue");
+ const i18n = require("../i18n/index.js");
+ const sortColumn = require("../mixins/sortcolumn/index.js");
+ const transfers = require("../mixins/transfers/index.js");
++const guuuSuite = require("../guuu-suite.js");
+ module.exports = {
+     components: {
+         AppIcon,
+@@ -448,6 +449,12 @@ module.exports = {
+             this.showReplace = true;
+         },
+         launchAppFromUI: function(app) {
++            // The suite opens its own modules from the launcher tile. File and
++            // folder actions remain available through Peergos file menus.
++            if (app.name === guuuSuite.appName) {
++                this.launchApp(app.name);
++                return;
++            }
+             let that = this;
+             if (app.createFile) {
+                 this.prompt_consumer_func = function (prompt_result, folder) {
