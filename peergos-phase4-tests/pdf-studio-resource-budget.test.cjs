@@ -212,7 +212,7 @@ function appHarness({ paths = [], pickerResponses = [], deviceMemory = 1, fileRe
     const method = request.method || 'GET';
     fetchCalls.push({ url, method, body: request.body });
     if (method === 'PUT') return { ok: true, status: 201 };
-    if (String(url).includes('/file-picker?extension=pdf')) {
+    if (String(url).includes('/file-picker/?extension=pdf')) {
       if (responseQueue.length) return responseQueue.shift();
       const selected = selectedPaths.shift();
       return streamedJsonResponse(selected ? [selected] : []);

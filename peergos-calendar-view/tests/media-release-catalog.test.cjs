@@ -234,7 +234,7 @@ test('le picker annulé ne déclenche aucune lecture de catalogue', async () => 
 
   assert.equal(result.cancelled, true);
   assert.equal(requests.length, 1);
-  assert.match(requests[0].url, /\/folders\?persist=true$/);
+  assert.match(requests[0].url, /\/folders\/\?persist=true$/);
   assert.equal(requests[0].options.method, 'GET');
 });
 

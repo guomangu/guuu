@@ -778,6 +778,13 @@ class PreviewAPIHandler(BaseHTTPRequestHandler):
             return
         _path, segments, query = parsed
 
+        # Peergos 1.46's sandbox routes these selectors by their slash-terminated
+        # prefixes. Accepting a missing slash here hides a production 404.
+        selector_segments = segments[1:] if segments[:1] == [UPLOAD_TEST_ROUTE] else segments
+        if selector_segments in (["folders"], ["file-picker"]) and not _path.endswith("/"):
+            self._error(404, "selector route requires a trailing slash")
+            return
+
         if segments[:1] == [UPLOAD_TEST_ROUTE]:
             if not self.upload_test_enabled:
                 self._error(404, "preview upload-test route is disabled")

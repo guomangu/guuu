@@ -371,7 +371,7 @@ def audit_permissions(project_root: Path) -> list[str]:
     if (
         "peergos-mediacenter" in loaded
         and (
-            "/folders?write=true" not in media_sources
+            "/folders/?write=true" not in media_sources
             or "grant.write === true" not in media_sources
             or "grant.stale === false" not in media_sources
             or not re.search(r"grant\.write\s*===\s*true", media_sources)

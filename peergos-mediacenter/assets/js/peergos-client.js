@@ -782,7 +782,7 @@
 
   async function requestGrant(options) {
     if (!options || options.persist !== true) throw new TypeError("Media Center requires an explicit persistent folder grant");
-    const endpoint = API_ROOT + "/folders?persist=true";
+    const endpoint = API_ROOT + "/folders/?persist=true";
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
     const body = await boundedApiJsonResponse(response, "grants", endpoint);
     // Closing the native picker is an ordinary cancellation, represented by an empty array.
@@ -798,7 +798,7 @@
   async function requestUploadGrant() {
     const testBase = previewUploadBase();
     const endpointBase = testBase || API_ROOT;
-    const endpoint = endpointBase + "/folders?write=true";
+    const endpoint = endpointBase + "/folders/?write=true";
     const response = await expectOk(endpoint, { method: "GET", headers: { Accept: "application/json" } });
     const body = await boundedApiJsonResponse(response, "grants", endpoint);
     if (Array.isArray(body) && body.length === 0) return null;

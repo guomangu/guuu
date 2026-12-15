@@ -935,7 +935,7 @@ test('Wiki cancels a listing with oversized Content-Length before reading it', a
 test('Wiki prechecks oversized grants and folder-picker responses before reading either stream', async () => {
   const { window } = rendererHarness();
   const { maxResponseBytes } = directoryBudget(window, undefined);
-  for (const route of ['/peergos-api/v0/grants/', '/peergos-api/v0/folders?persist=true']) {
+  for (const route of ['/peergos-api/v0/grants/', '/peergos-api/v0/folders/?persist=true']) {
     const oversized = makeBoundedJsonResponse([{ grantId: 'untrusted', stale: false, write: true }], {
       contentLength: maxResponseBytes + 1,
     });
@@ -997,7 +997,7 @@ test('Wiki reads grants, folder picker and folder listings through bounded JSON 
     search: '',
     fetchHandler(request) {
       if (request.url === '/peergos-api/v0/grants/') return exact([{ grantId: 'existing', stale: false, write: true }]);
-      if (request.url === '/peergos-api/v0/folders?persist=true') return exact([{ grantId: 'picked', stale: false, write: true }]);
+      if (request.url === '/peergos-api/v0/folders/?persist=true') return exact([{ grantId: 'picked', stale: false, write: true }]);
       if (request.url === '/peergos-api/v0/folder/existing/') return exact({ files: ['existing.md'], subFolders: [] });
       if (request.url === '/peergos-api/v0/folder/picked/') return exact({ files: ['picked.md'], subFolders: [] });
       if (request.url.endsWith('.md')) return makeBoundedJsonResponse('# note').response;
@@ -1493,7 +1493,7 @@ test('Wiki releases the scan lock when the folder picker is canceled', async () 
       if (request.url === '/peergos-api/v0/old-folder') {
         return makeBoundedJsonResponse({ files: ['old.md'], subFolders: [] }).response;
       }
-      if (request.url === '/peergos-api/v0/folders?persist=true') return pickerGate.promise;
+      if (request.url === '/peergos-api/v0/folders/?persist=true') return pickerGate.promise;
       return makeBoundedJsonResponse({}).response;
     },
   });
@@ -1522,7 +1522,7 @@ test('Wiki releases the scan lock after a selected grant listing fails without c
       if (request.url === '/peergos-api/v0/old-folder') {
         return makeBoundedJsonResponse({ files: ['old.md'], subFolders: [] }).response;
       }
-      if (request.url === '/peergos-api/v0/folders?persist=true&write=true') {
+      if (request.url === '/peergos-api/v0/folders/?persist=true&write=true') {
         return makeBoundedJsonResponse([{ grantId: 'new', stale: false, write: true }]).response;
       }
       if (request.url === '/peergos-api/v0/folder/new/') return listingGate.promise;

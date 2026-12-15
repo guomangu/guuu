@@ -296,7 +296,7 @@
   }
 
   async function requestGrant() {
-    const url = `${API}/folders?persist=true`;
+    const url = `${API}/folders/?persist=true`;
     const response = await fetchChecked(url, { headers: { Accept: 'application/json' } });
     const { body } = await readBoundedJson(response, { kind: 'grant', endpoint: url });
     if (!Array.isArray(body) || body.length > MAX_GRANTS) throw resourceError('PODCAST_RESPONSE_INVALID', 'La réponse du sélecteur Peergos est invalide.');

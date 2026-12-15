@@ -340,7 +340,7 @@
 
   async function pickFromPeergos() {
     try {
-      const response = await fetch(`${API_BASE}/file-picker?extension=mp4,mkv,avi,mov,webm`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      const response = await fetch(`${API_BASE}/file-picker/?extension=mp4,mkv,avi,mov,webm`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (!response.ok) throw new Error(`Le sélecteur Peergos a répondu HTTP ${response.status}.`);
       const paths = await readPickerJson(response);
       if (!Array.isArray(paths)) throw new Error('Réponse inattendue du sélecteur Peergos.');

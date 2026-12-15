@@ -773,7 +773,7 @@ function calendarEditorHarness({
       exportedICS = String(request.body || '');
       return { ok: true, status: 200, json: async () => ({}) };
     }
-    if (request.url.includes('/file-picker?extension=ics') && request.method === 'GET') {
+    if (request.url.includes('/file-picker/?extension=ics') && request.method === 'GET') {
       const picker = calendarStreamResponse(pickerBody, { status: pickerStatus, headers: pickerHeaders, chunkSize: pickerChunkSize });
       responseMetrics.push(picker.metrics);
       return picker.response;
@@ -931,7 +931,7 @@ function clipStudioHarness({
   const fetch = async (url, options = {}) => {
     const request = { url: String(url), options };
     requests.push(request);
-    if (String(url).includes('/file-picker?extension=mp4,mkv,avi,mov,webm')) {
+    if (String(url).includes('/file-picker/?extension=mp4,mkv,avi,mov,webm')) {
       return pickerResponseQueue.shift() || clipJsonResponse([]);
     }
     if ((options.method || 'GET') === 'GET') {
@@ -1253,7 +1253,7 @@ test('PDF Studio minimal read permission, controls, text signature and PDF opera
 
 test('Peergos integrations use the documented picker, selected-path, app-data, and save routes', () => {
   const pdf = read('peergos-pdf-studio/assets/js/app.js');
-  assert.match(pdf, /\$\{API_BASE\}\/file-picker\?extension=pdf/);
+  assert.match(pdf, /\$\{API_BASE\}\/file-picker\/\?extension=pdf/);
   assert.match(pdf, /\$\{API_BASE\}\/\$\{safePath\}/);
   assert.match(pdf, /\$\{API_BASE\}\/save\//);
   assert.match(pdf, /200 \* 1024 \* 1024/, 'PDF memory limit is surfaced in code');
@@ -1268,9 +1268,9 @@ test('Peergos integrations use the documented picker, selected-path, app-data, a
 test('all eight app clients normalize the injected API base and preserve same-origin fallback routes', () => {
   const clients = {
     'peergos-mediacenter': ['assets/js/peergos-client.js', 'API_ROOT', 'API_ROOT + "/grants/"'],
-    'peergos-pdf-studio': ['assets/js/app.js', 'API_BASE', '${API_BASE}/file-picker?extension=pdf'],
+    'peergos-pdf-studio': ['assets/js/app.js', 'API_BASE', '${API_BASE}/file-picker/?extension=pdf'],
     'peergos-kanban': ['assets/js/app.js', 'API_BASE', '${API_BASE}/data/boards.json'],
-    'peergos-clip-studio': ['assets/js/app.js', 'API_BASE', '${API_BASE}/file-picker?extension=mp4,mkv,avi,mov,webm'],
+    'peergos-clip-studio': ['assets/js/app.js', 'API_BASE', '${API_BASE}/file-picker/?extension=mp4,mkv,avi,mov,webm'],
     'peergos-calendar-view': ['assets/js/app.js', 'API_BASE', '${API_BASE}/data/calendar.json'],
     'peergos-podcaster': ['assets/js/app.js', 'API', '${API}/data/audiobooks-state.json'],
     'peergos-comic-reader': ['assets/js/app.js', 'API', '${API}/data/comics-progress.json'],
@@ -1917,7 +1917,7 @@ test('Podcaster exposes required audio controls and saves private progress/bookm
   assert.match(source, /saved\.bookmarks\.push/);
   assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\/, ''\) \|\| '\/peergos-api\/v0'/);
   assert.match(source, /\$\{API\}\/grants\//);
-  assert.match(source, /\$\{API\}\/folders\?persist=true/);
+  assert.match(source, /\$\{API\}\/folders\/\?persist=true/);
   assert.match(source, /\$\{API\}\/folder\//);
 });
 
@@ -2938,7 +2938,7 @@ test('Wiki renders Markdown as text nodes and uses only documented file/grant/sa
   assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\/, ''\) \|\| '\/peergos-api\/v0'/);
   assert.match(source, /\$\{API\}\/grants\//);
   assert.match(source, /const query = write \? '\?persist=true&write=true' : '\?persist=true'/);
-  assert.match(source, /\$\{API\}\/folders\$\{query\}/);
+  assert.match(source, /\$\{API\}\/folders\/\$\{query\}/);
   assert.match(source, /\$\{API\}\/folder\//);
   assert.match(source, /\$\{API\}\/save\//);
   assert.match(source, /write\s*===\s*true/);
@@ -2966,7 +2966,7 @@ test('Comic Reader local JSZip is pinned, licensed and passes an archive roundtr
 test('Comic Reader supports safe picker/context paths, persistence, natural sorting and view modes', () => {
   const source = comicReaderAppSource();
   assert.match(source, /configuredApiBase\.replace\(\/\\\/\+\$\/, ''\) \|\| '\/peergos-api\/v0'/);
-  assert.match(source, /\$\{API\}\/file-picker\?extension=cbz%2Czip/);
+  assert.match(source, /\$\{API\}\/file-picker\/\?extension=cbz%2Czip/);
   assert.match(source, /\$\{API\}\/data\/comics-progress\.json/);
   assert.match(source, /localeCompare\(b\.name, undefined, \{ numeric: true/);
   assert.match(source, /state\.mode === 'double'/);
@@ -3023,7 +3023,7 @@ test('Calendar keeps vendor assets local, pins hashes and licenses, and uses no 
   assert.match(notices, /MPL-2\.0/);
   const source = read(`${app}/assets/js/app.js`);
   assert.match(source, /\$\{API_BASE\}\/data\/calendar\.json/);
-  assert.match(source, /\$\{API_BASE\}\/file-picker\?extension=ics/);
+  assert.match(source, /\$\{API_BASE\}\/file-picker\/\?extension=ics/);
   assert.match(source, /\$\{API_BASE\}\/save\/calendar\.ics/);
   assert.doesNotMatch(source, /\/peergos-api\/v0\/[^'"`]*caldav/i);
   assert.match(source, /new window\.FullCalendar\.Calendar/);
@@ -3855,7 +3855,7 @@ test('Clip Studio reads one valid Peergos selection through a chunked, bounded U
   assert.equal(picker.metrics.jsonCalls, 0, 'file picker never calls Response.json()');
   assert.ok(picker.metrics.chunks > 1, 'the picker body is consumed in multiple chunks');
   assert.equal(harness.requests.length, 2, 'one valid selection triggers one picker GET and one file GET');
-  assert.ok(harness.requests[0].url.includes('/file-picker?extension=mp4,mkv,avi,mov,webm'));
+  assert.ok(harness.requests[0].url.includes('/file-picker/?extension=mp4,mkv,avi,mov,webm'));
   assert.ok(harness.requests[1].url.endsWith('/library/film-%C3%A9pisode.mkv'));
   assert.match(harness.elements.get('source-name').textContent, /film-épisode\.mkv/);
 });
@@ -3902,7 +3902,7 @@ test('Clip Studio rejects oversized and malformed picker responses before fetchi
       await harness.elements.get('drive-picker').dispatch('click');
 
       assert.equal(harness.requests.length, 1, `${label}: invalid response must not fetch a selected file`);
-      assert.ok(harness.requests[0].url.includes('/file-picker?extension='));
+      assert.ok(harness.requests[0].url.includes('/file-picker/?extension='));
       assert.equal(harness.elements.get('source-name').textContent, priorSource, `${label}: existing source remains selected`);
       assert.equal(harness.elements.get('status').dataset.kind, 'error');
       assert.equal(picker.metrics.jsonCalls, 0, `${label}: never use Response.json()`);

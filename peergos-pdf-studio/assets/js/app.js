@@ -53,7 +53,7 @@
     return segments.map(encodeURIComponent).join('/');
   };
   async function pickPdf() {
-    const response = await fetch(`${API_BASE}/file-picker?extension=pdf`, { method: 'GET', headers: { Accept: 'application/json' } });
+    const response = await fetch(`${API_BASE}/file-picker/?extension=pdf`, { method: 'GET', headers: { Accept: 'application/json' } });
     if (!response.ok) throw apiError(response);
     if (!ResourceBudget || typeof ResourceBudget.readPickerJson !== 'function') throw new Error('La lecture bornée du sélecteur Peergos est indisponible.');
     const selected = await ResourceBudget.readPickerJson(response);

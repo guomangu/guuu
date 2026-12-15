@@ -151,7 +151,7 @@ async function openSyntheticArchive({
   const fetch = async (url, options = {}) => {
     fetchCalls.push({ url: String(url), method: options.method || 'GET' });
     if (String(url).includes('comics-progress.json')) return progressResponse || responseForJson({ items: {} });
-    if (String(url).includes('/file-picker?extension=cbz%2Czip')) return pickerResponse || responseForJson([]);
+    if (String(url).includes('/file-picker/?extension=cbz%2Czip')) return pickerResponse || responseForJson([]);
     const response = responseForArchive(bytes);
     const originalArrayBuffer = response.arrayBuffer;
     response.arrayBuffer = async () => {
@@ -318,7 +318,7 @@ test('Comic Reader opens only a validated CBZ selected by the bounded picker res
   await harness.click('#open-archive');
 
   assert.deepEqual(harness.fetchCalls.map(({ url }) => url), [
-    '/peergos-api/v0/file-picker?extension=cbz%2Czip',
+    '/peergos-api/v0/file-picker/?extension=cbz%2Czip',
     '/peergos-api/v0/data/comics-progress.json',
     '/peergos-api/v0/library/selected.cbz',
   ]);
@@ -334,7 +334,7 @@ test('Comic Reader rejects an unsafe picker path before requesting any archive',
 
   await harness.click('#open-archive');
 
-  assert.deepEqual(harness.fetchCalls.map(({ url }) => url), ['/peergos-api/v0/file-picker?extension=cbz%2Czip']);
+  assert.deepEqual(harness.fetchCalls.map(({ url }) => url), ['/peergos-api/v0/file-picker/?extension=cbz%2Czip']);
   assert.equal(harness.elements.get('#status').dataset.kind, 'error');
   assert.match(harness.elements.get('#status').textContent, /chemin.*invalide/i);
 });
@@ -348,7 +348,7 @@ test('Comic Reader cancels an oversized picker body before progression or archiv
 
   await harness.click('#open-archive');
 
-  assert.deepEqual(harness.fetchCalls.map(({ url }) => url), ['/peergos-api/v0/file-picker?extension=cbz%2Czip']);
+  assert.deepEqual(harness.fetchCalls.map(({ url }) => url), ['/peergos-api/v0/file-picker/?extension=cbz%2Czip']);
   assert.equal(oversizedPicker.metrics.reads, 0, 'the trustworthy declared size is rejected before the body is read');
   assert.equal(oversizedPicker.metrics.cancelled, true);
   assert.equal(harness.elements.get('#status').dataset.kind, 'error');

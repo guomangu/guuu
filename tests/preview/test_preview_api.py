@@ -212,9 +212,15 @@ class PreviewApiTests(unittest.TestCase):
 
         for query in ("persist=true", "persist=true&write=true"):
             with self.subTest(query=query):
-                status, _headers, selected = self.json_request("GET", f"{API_PREFIX}/folders?{query}")
+                status, _headers, selected = self.json_request("GET", f"{API_PREFIX}/folders/?{query}")
                 self.assertEqual(200, status)
                 self.assertEqual([], selected, "the mock never opens a native picker or grants new access")
+
+    def test_selectors_require_peergos_slash_terminated_prefixes(self):
+        for route in ("folders?persist=true", "file-picker?extension=pdf"):
+            with self.subTest(route=route):
+                status, _headers, _body = self.json_request("GET", f"{API_PREFIX}/{route}")
+                self.assertEqual(404, status)
 
     def test_folder_listing_and_file_picker_are_synthetic_and_allowlisted(self):
         status, _headers, listing = self.json_request("GET", f"{API_PREFIX}/folder/preview-readonly/")
@@ -249,7 +255,7 @@ class PreviewApiTests(unittest.TestCase):
         self.assertLessEqual(len(error_fixture), 128)
 
         status, _headers, selected_pdf = self.json_request(
-            "GET", f"{API_PREFIX}/file-picker?extension=pdf"
+            "GET", f"{API_PREFIX}/file-picker/?extension=pdf"
         )
         self.assertEqual(200, status)
         self.assertEqual(["/folder/preview-readonly/preview-sample.pdf"], selected_pdf)
@@ -257,7 +263,7 @@ class PreviewApiTests(unittest.TestCase):
         for extension in ("ics", "cbz%2Czip", "mp4,mkv,avi,mov,webm"):
             with self.subTest(extension=extension):
                 status, _headers, selected = self.json_request(
-                    "GET", f"{API_PREFIX}/file-picker?extension={extension}"
+                    "GET", f"{API_PREFIX}/file-picker/?extension={extension}"
                 )
                 self.assertEqual(200, status)
                 self.assertEqual([], selected, "fixtures do not select a real user file")
@@ -611,7 +617,7 @@ class PreviewApiTests(unittest.TestCase):
 
         for method, target, allowed in (
             ("POST", f"{API_PREFIX}/grants/", "GET"),
-            ("PUT", f"{API_PREFIX}/folders?persist=true", "GET"),
+            ("PUT", f"{API_PREFIX}/folders/?persist=true", "GET"),
             ("DELETE", f"{API_PREFIX}/data/boards.json", "GET, PUT"),
             ("PATCH", f"{API_PREFIX}/save/preview.txt", "POST, PUT"),
         ):

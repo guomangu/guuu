@@ -108,7 +108,7 @@ class PreviewUploadApiTests(unittest.TestCase):
 
     def get_test_grant(self):
         status, _headers, payload = self.upload_request(
-            "GET", f"{UPLOAD_ROOT}/folders?write=true"
+            "GET", f"{UPLOAD_ROOT}/folders/?write=true"
         )
         self.assertEqual(200, status)
         grants = json.loads(payload)
@@ -129,7 +129,7 @@ class PreviewUploadApiTests(unittest.TestCase):
 
         for query in ("", "?persist=true", "?write=false", "?persist=false&write=true", "?persist=true&write=true"):
             with self.subTest(query=query):
-                status, _headers, _payload = self.upload_request("GET", f"{UPLOAD_ROOT}/folders{query}")
+                status, _headers, _payload = self.upload_request("GET", f"{UPLOAD_ROOT}/folders/{query}")
                 self.assertEqual(400, status)
 
         # The existing general Peergos preview remains read-only and never grants write access.
@@ -137,7 +137,7 @@ class PreviewUploadApiTests(unittest.TestCase):
         self.assertEqual(200, status)
         self.assertFalse(json.loads(payload)[0]["write"])
         status, _headers, payload = request(
-            self.server, "GET", f"{API_PREFIX}/folders?persist=true&write=true"
+            self.server, "GET", f"{API_PREFIX}/folders/?persist=true&write=true"
         )
         self.assertEqual(200, status)
         self.assertEqual([], json.loads(payload))
@@ -160,7 +160,7 @@ class PreviewUploadApiTests(unittest.TestCase):
             status, _headers, _payload = request(
                 disabled_server,
                 "GET",
-                f"{UPLOAD_ROOT}/folders?write=true",
+                f"{UPLOAD_ROOT}/folders/?write=true",
                 headers={"Origin": ALLOWED_ORIGIN},
             )
             self.assertIn(status, (404, 405))
