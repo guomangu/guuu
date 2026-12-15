@@ -2892,6 +2892,38 @@ test('Podcaster retry preserves completion and unrelated state after playback en
   assert.equal(finalState.items['podcaster-test:Other.m4b'].bookmarks[0].note, 'keep other book');
 });
 
+test('Podcaster merges completions for multiple tracks after an offline state load', async () => {
+  const serverState = {
+    items: {
+      'podcaster-test:A.m4b': { positionSeconds: 30, updatedAt: 123, bookmarks: [{ positionSeconds: 12, note: 'A' }] },
+      'podcaster-test:B.m4b': { positionSeconds: 40, updatedAt: 124, bookmarks: [{ positionSeconds: 13, note: 'B' }] },
+      'podcaster-test:Other.m4b': { positionSeconds: 22, updatedAt: 125, bookmarks: [] },
+    },
+  };
+  let stateReads = 0;
+  const app = podcasterHarness({
+    files: ['A.m4b', 'B.m4b'],
+    onStateLoad: ({ response }) => ++stateReads === 1 ? response(503) : response(200, serverState),
+  });
+  await app.initialize();
+  for (const index of [0, 1]) {
+    await app.playTrack(index);
+    app.audio.currentTime = 59;
+    app.audio.ended = true;
+    await app.audio.dispatch('ended');
+  }
+  assert.equal(app.fetchCalls.filter((call) => call.options.method === 'PUT').length, 0);
+  await app.elements.get('#retry-state').dispatch('click');
+  const writes = app.fetchCalls.filter((call) => call.options.method === 'PUT');
+  assert.equal(writes.length, 1);
+  const items = JSON.parse(writes[0].options.body).items;
+  assert.equal(items['podcaster-test:A.m4b'].positionSeconds, 0);
+  assert.equal(items['podcaster-test:B.m4b'].positionSeconds, 0);
+  assert.equal(items['podcaster-test:A.m4b'].bookmarks[0].note, 'A');
+  assert.equal(items['podcaster-test:B.m4b'].bookmarks[0].note, 'B');
+  assert.equal(items['podcaster-test:Other.m4b'].positionSeconds, 22);
+});
+
 test('Wiki renders Markdown as text nodes and uses only documented file/grant/save APIs', () => {
   const source = read('peergos-wiki/assets/js/app.js');
   assert.match(source, /window\.WikiMarkdownPreview\s*=\s*Object\.freeze\(/);
