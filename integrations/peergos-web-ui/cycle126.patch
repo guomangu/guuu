@@ -1,0 +1,136 @@
+--- a/src/components/sandbox/AppSandbox.vue
++++ b/src/components/sandbox/AppSandbox.vue
+@@ -189,6 +189,7 @@
+ const offlineMixin = require("../../mixins/offline/index.js");
+ const errorsMixin = require("../../mixins/errors/index.js");
+ const guuuSuite = require("../../guuu-suite.js");
++const guuuAssets = require("../../guuu-suite-assets.js");
+ 
+ module.exports = {
+ 	mixins:[mixins, downloaderMixins, router, sandboxMixin, sandboxResponses, launcherMixin, contactsMixin, UriDecoder, offlineMixin, errorsMixin],
+@@ -1015,6 +1016,23 @@
+                     return;
+                 }
+             }
++            // GUUU's reviewed code ships with this Peergos build. The sandbox
++            // retains its normal permission checks for every data API request.
++            // Only exact, inventoried application files can use this route.
++            if (this.isGuuuSuite && !this.browserMode && api === '' && apiMethod === 'GET' &&
++                (requestId.startsWith('GET-') || requestId.startsWith('HEAD-')) &&
++                this.assetsPrefix(path) === '/assets') {
++                const asset = guuuAssets.resource(path);
++                if (asset != null) {
++                    fetch(asset.url, {credentials: 'same-origin'}).then(response => {
++                        if (!response.ok) throw new Error('GUUU resource unavailable');
++                        return response.arrayBuffer();
++                    }).then(buffer => {
++                        that.buildResponse(headerFunc(asset.mime), new Uint8Array(buffer), that.GET_SUCCESS);
++                    }).catch(() => that.buildResponse(headerFunc(asset.mime), null, that.FILE_NOT_FOUND));
++                    return;
++                }
++            }
+             try {
+                 if (api =='/peergos-api/v0/install-app/') {
+                     that.handleInstallAppRequest(headerFunc(), path, apiMethod, data, hasFormData, params);
+--- /dev/null
++++ b/src/guuu-suite-assets.js
+@@ -0,0 +1,99 @@
++// Published GUUU application resources. The build verifies this inventory.
++const paths = new Set([
++  "/css/app.css",
++  "/css/native-navigation.css",
++  "/index.html",
++  "/js/app.js",
++  "/js/modules.js",
++  "/js/native-navigation.js",
++  "/modules/peergos-calendar-view/THIRD_PARTY_NOTICES.md",
++  "/modules/peergos-calendar-view/assets/css/app.css",
++  "/modules/peergos-calendar-view/assets/css/native-navigation.css",
++  "/modules/peergos-calendar-view/assets/index.html",
++  "/modules/peergos-calendar-view/assets/js/app.js",
++  "/modules/peergos-calendar-view/assets/js/event-color.mjs",
++  "/modules/peergos-calendar-view/assets/js/global-nav.js",
++  "/modules/peergos-calendar-view/assets/js/media-catalog-client.mjs",
++  "/modules/peergos-calendar-view/assets/js/media-catalog.mjs",
++  "/modules/peergos-calendar-view/assets/js/native-navigation.js",
++  "/modules/peergos-calendar-view/assets/vendor/FULLCALENDAR-CORE-LICENSE.md",
++  "/modules/peergos-calendar-view/assets/vendor/FULLCALENDAR-LICENSE.md",
++  "/modules/peergos-calendar-view/assets/vendor/ICALJS-LICENSE.txt",
++  "/modules/peergos-calendar-view/assets/vendor/fullcalendar-locales-all.global.min.js",
++  "/modules/peergos-calendar-view/assets/vendor/fullcalendar.global.min.js",
++  "/modules/peergos-calendar-view/assets/vendor/ical.min.js",
++  "/modules/peergos-clip-studio/THIRD_PARTY_NOTICES.md",
++  "/modules/peergos-clip-studio/assets/css/app.css",
++  "/modules/peergos-clip-studio/assets/css/native-navigation.css",
++  "/modules/peergos-clip-studio/assets/index.html",
++  "/modules/peergos-clip-studio/assets/js/app.js",
++  "/modules/peergos-clip-studio/assets/js/global-nav.js",
++  "/modules/peergos-clip-studio/assets/js/media-limits.generated.js",
++  "/modules/peergos-clip-studio/assets/js/native-navigation.js",
++  "/modules/peergos-clip-studio/assets/vendor/ffmpeg/814.ffmpeg.js",
++  "/modules/peergos-clip-studio/assets/vendor/ffmpeg/FFMPEG-CORE-LICENSE.md",
++  "/modules/peergos-clip-studio/assets/vendor/ffmpeg/FFMPEG-WASM-MIT.txt",
++  "/modules/peergos-clip-studio/assets/vendor/ffmpeg/ffmpeg-core.js",
++  "/modules/peergos-clip-studio/assets/vendor/ffmpeg/ffmpeg-core.wasm",
++  "/modules/peergos-clip-studio/assets/vendor/ffmpeg/ffmpeg.js",
++  "/modules/peergos-comic-reader/THIRD_PARTY_NOTICES.md",
++  "/modules/peergos-comic-reader/assets/css/app.css",
++  "/modules/peergos-comic-reader/assets/css/native-navigation.css",
++  "/modules/peergos-comic-reader/assets/index.html",
++  "/modules/peergos-comic-reader/assets/js/app.js",
++  "/modules/peergos-comic-reader/assets/js/global-nav.js",
++  "/modules/peergos-comic-reader/assets/js/image-limits.js",
++  "/modules/peergos-comic-reader/assets/js/native-navigation.js",
++  "/modules/peergos-comic-reader/assets/js/page-resource-window.js",
++  "/modules/peergos-comic-reader/assets/js/progress-store.js",
++  "/modules/peergos-comic-reader/assets/js/resource-budget.js",
++  "/modules/peergos-comic-reader/assets/vendor/jszip.min.js",
++  "/modules/peergos-kanban/assets/board.kanban",
++  "/modules/peergos-kanban/assets/css/app.css",
++  "/modules/peergos-kanban/assets/css/native-navigation.css",
++  "/modules/peergos-kanban/assets/index.html",
++  "/modules/peergos-kanban/assets/js/app.js",
++  "/modules/peergos-kanban/assets/js/global-nav.js",
++  "/modules/peergos-kanban/assets/js/native-navigation.js",
++  "/modules/peergos-mediacenter/assets/css/app.css",
++  "/modules/peergos-mediacenter/assets/css/native-navigation.css",
++  "/modules/peergos-mediacenter/assets/index.html",
++  "/modules/peergos-mediacenter/assets/js/app.js",
++  "/modules/peergos-mediacenter/assets/js/global-nav.js",
++  "/modules/peergos-mediacenter/assets/js/media-limits.generated.js",
++  "/modules/peergos-mediacenter/assets/js/native-navigation.js",
++  "/modules/peergos-mediacenter/assets/js/peergos-client.js",
++  "/modules/peergos-mediacenter/assets/js/scanner.js",
++  "/modules/peergos-mediacenter/assets/js/upload-queue.js",
++  "/modules/peergos-mediacenter/assets/js/upload-session-store.js",
++  "/modules/peergos-pdf-studio/THIRD_PARTY_NOTICES.md",
++  "/modules/peergos-pdf-studio/assets/css/app.css",
++  "/modules/peergos-pdf-studio/assets/css/native-navigation.css",
++  "/modules/peergos-pdf-studio/assets/index.html",
++  "/modules/peergos-pdf-studio/assets/js/app.js",
++  "/modules/peergos-pdf-studio/assets/js/global-nav.js",
++  "/modules/peergos-pdf-studio/assets/js/native-navigation.js",
++  "/modules/peergos-pdf-studio/assets/js/resource-budget.js",
++  "/modules/peergos-pdf-studio/assets/vendor/pdf-lib.min.js",
++  "/modules/peergos-podcaster/assets/css/app.css",
++  "/modules/peergos-podcaster/assets/css/native-navigation.css",
++  "/modules/peergos-podcaster/assets/index.html",
++  "/modules/peergos-podcaster/assets/js/app.js",
++  "/modules/peergos-podcaster/assets/js/global-nav.js",
++  "/modules/peergos-podcaster/assets/js/native-navigation.js",
++  "/modules/peergos-wiki/assets/css/app.css",
++  "/modules/peergos-wiki/assets/css/native-navigation.css",
++  "/modules/peergos-wiki/assets/index.html",
++  "/modules/peergos-wiki/assets/js/app.js",
++  "/modules/peergos-wiki/assets/js/global-nav.js",
++  "/modules/peergos-wiki/assets/js/native-navigation.js"
++]);
++const types = Object.freeze({html: 'text/html', css: 'text/css', js: 'text/javascript',
++    mjs: 'text/javascript', wasm: 'application/wasm', json: 'application/json',
++    md: 'text/plain', txt: 'text/plain', kanban: 'application/octet-stream'});
++function resource(path) {
++    if (!paths.has(path)) return null;
++    const extension = path.substring(path.lastIndexOf('.') + 1).toLowerCase();
++    return {url: '/apps/guuu-suite-126/assets' + path, mime: types[extension] || 'application/octet-stream'};
++}
++module.exports = {resource};
