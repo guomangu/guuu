@@ -186,6 +186,9 @@ def available_memory() -> int:
 def free_port(port: int | None = None) -> int:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            # Permit a recently closed listener's TIME_WAIT sockets. An
+            # existing listening socket still prevents this bind on Linux.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", port or 0))
             return sock.getsockname()[1]
     except OSError:
