@@ -1,0 +1,145 @@
+/* Local, bounded ID3v2 and FLAC tag reader. No network access. */
+(function (root) {
+  "use strict";
+  const PREFIX_BYTES = 65536;
+
+  function cleanText(value, max) {
+    return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
+  }
+
+  function numberTag(value) {
+    const match = typeof value === "string" && /^\s*(\d{1,4})(?:\s*\/\s*\d{1,4})?\s*$/.exec(value);
+    const number = match ? Number(match[1]) : 0;
+    return number >= 1 && number <= 9999 ? number : null;
+  }
+
+  function synchsafe(bytes, offset) {
+    if (offset + 4 > bytes.length) return -1;
+    let value = 0;
+    for (let i = offset; i < offset + 4; i += 1) {
+      if (bytes[i] & 0x80) return -1;
+      value = value * 128 + bytes[i];
+    }
+    return value;
+  }
+
+  function bigEndian(bytes, offset) {
+    if (offset + 4 > bytes.length) return -1;
+    return bytes[offset] * 0x1000000 + bytes[offset + 1] * 0x10000 + bytes[offset + 2] * 256 + bytes[offset + 3];
+  }
+
+  function littleEndian(bytes, offset) {
+    if (offset + 4 > bytes.length) return -1;
+    return bytes[offset] + bytes[offset + 1] * 256 + bytes[offset + 2] * 0x10000 + bytes[offset + 3] * 0x1000000;
+  }
+
+  function ascii(bytes, offset, length) {
+    let value = "";
+    for (let i = offset; i < offset + length && i < bytes.length; i += 1) value += String.fromCharCode(bytes[i]);
+    return value;
+  }
+
+  function decode(bytes, encoding) {
+    try {
+      const Decoder = root.TextDecoder || (typeof TextDecoder === "function" ? TextDecoder : null);
+      if (!Decoder) return "";
+      return cleanText(new Decoder(encoding).decode(bytes).replace(/^\uFEFF/, "").split("\0")[0], 300);
+    } catch (_) { return ""; }
+  }
+
+  function id3Text(bytes) {
+    if (bytes.length < 2) return "";
+    const encoding = bytes[0];
+    const value = bytes.subarray(1);
+    if (encoding === 0) return decode(value, "iso-8859-1");
+    if (encoding === 3) return decode(value, "utf-8");
+    if (encoding === 2) return decode(value, "utf-16be");
+    if (encoding === 1) {
+      if (value[0] === 0xfe && value[1] === 0xff) return decode(value.subarray(2), "utf-16be");
+      if (value[0] === 0xff && value[1] === 0xfe) return decode(value.subarray(2), "utf-16le");
+      return decode(value, "utf-16le");
+    }
+    return "";
+  }
+
+  function setTag(tags, name, value) {
+    const text = cleanText(value, 300);
+    if (!text) return;
+    if (name === "title" || name === "artist" || name === "album") {
+      if (!tags[name]) tags[name] = text;
+    } else if (name === "trackNumber" || name === "discNumber") {
+      if (!tags[name]) tags[name] = numberTag(text);
+    }
+  }
+
+  function parseId3(bytes, tags) {
+    if (bytes.length < 10 || ascii(bytes, 0, 3) !== "ID3") return;
+    const version = bytes[3];
+    // Extended headers, unsynchronisation and encrypted/compressed frames
+    // are intentionally skipped when their layout cannot be safely decoded.
+    if (![3, 4].includes(version) || (bytes[5] & 0xc0)) return;
+    const size = synchsafe(bytes, 6);
+    if (size < 0) return;
+    const end = Math.min(bytes.length, size + 10);
+    const names = { TIT2: "title", TPE1: "artist", TALB: "album", TRCK: "trackNumber", TPOS: "discNumber" };
+    let offset = 10;
+    for (let count = 0; count < 256 && offset + 10 <= end; count += 1) {
+      const id = ascii(bytes, offset, 4);
+      if (!/^[A-Z0-9]{4}$/.test(id)) break;
+      const length = version === 4 ? synchsafe(bytes, offset + 4) : bigEndian(bytes, offset + 4);
+      const flags = bytes[offset + 9];
+      if (length < 0 || offset + 10 + length > end) break;
+      if (names[id] && flags === 0 && length <= 4096) setTag(tags, names[id], id3Text(bytes.subarray(offset + 10, offset + 10 + length)));
+      offset += 10 + length;
+    }
+  }
+
+  function parseFlac(bytes, tags) {
+    if (bytes.length < 8 || ascii(bytes, 0, 4) !== "fLaC") return;
+    let offset = 4;
+    for (let block = 0; block < 64 && offset + 4 <= bytes.length; block += 1) {
+      const header = bytes[offset];
+      const size = bytes[offset + 1] * 65536 + bytes[offset + 2] * 256 + bytes[offset + 3];
+      const start = offset + 4;
+      const end = start + size;
+      if (end > bytes.length) break;
+      if ((header & 0x7f) === 4 && size >= 8) {
+        const vendor = littleEndian(bytes, start);
+        if (vendor < 0 || start + 8 + vendor > end) return;
+        let pos = start + 4 + vendor;
+        const count = littleEndian(bytes, pos);
+        pos += 4;
+        if (count < 0 || count > 256) return;
+        const names = { TITLE: "title", ARTIST: "artist", ALBUM: "album", TRACKNUMBER: "trackNumber", DISCNUMBER: "discNumber" };
+        for (let i = 0; i < count && pos + 4 <= end; i += 1) {
+          const length = littleEndian(bytes, pos);
+          pos += 4;
+          if (length < 0 || pos + length > end) return;
+          if (length <= 4096) {
+            const entry = decode(bytes.subarray(pos, pos + length), "utf-8");
+            const split = entry.indexOf("=");
+            const name = split > 0 ? names[entry.slice(0, split).toUpperCase()] : "";
+            if (name) setTag(tags, name, entry.slice(split + 1));
+          }
+          pos += length;
+        }
+      }
+      offset = end;
+      if (header & 0x80) break;
+    }
+  }
+
+  // Parse only a bounded prefix. Unsupported or incomplete tags yield an
+  // empty record, allowing sidecars and filenames to remain usable.
+  function parseAudioTags(bytes, _filename) {
+    const tags = { title: "", artist: "", album: "", trackNumber: null, discNumber: null };
+    if (!ArrayBuffer.isView(bytes)) return tags;
+    const prefix = new Uint8Array(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, PREFIX_BYTES));
+    parseId3(prefix, tags);
+    parseFlac(prefix, tags);
+    return tags;
+  }
+
+  // The shared scanner consumes this narrow compatibility interface.
+  root.MediaMetadata = Object.freeze({ PREFIX_BYTES, parseAudioTags });
+})(window);
