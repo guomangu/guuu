@@ -481,9 +481,12 @@
             itemCount += 1;
           }
         } else {
+          // A music sidecar in a mixed folder must not rename video files
+          // after the album or attach the album's metadata to them.
+          const videoMetadata = metadata.type === "music" ? emptyMetadata() : metadata;
           for (const file of videoFiles) {
             if (itemCount >= MAX_ITEMS) throw scanLimitError("d’éléments");
-            current.push(makeRecord(grant.grantId, folderPath, file, "movie", metadata, folderAssets));
+            current.push(makeRecord(grant.grantId, folderPath, file, "movie", videoMetadata, folderAssets));
             itemCount += 1;
           }
         }
