@@ -216,8 +216,8 @@ sans plancher : l’argument conserve la part configurée, puis le hard cap fixe
 démarrage de 256 MiB. Le readback `memory.swap.max=0` reste vérifié séparément.
 Le quota CPU reste `max(0,01 CPU, PEERGOS_RESOURCE_SHARE_PERCENT × CPU idle)`
 sous le plafond dur; les paliers host-swap ne le réduisent pas. Il
-applique `memory.high` via la réservation mémoire Podman et `cpu.max` via
-`podman update`, puis relit les contrôles cgroup effectifs. Il ne réduit
+applique `memory.high` aux cgroups validés et `cpu.max` via `podman update`,
+puis relit les contrôles cgroup effectifs. Il ne réduit
 jamais `memory.max` sous un processus vivant. Si le quota de survie CPU
 dépasse le quota proportionnel, `cpu_floor_applied` le rend visible. Les états
 `memory_high_below_startup_minimum` et `memory_high_below_current` signalent
@@ -226,6 +226,13 @@ throttling peuvent ralentir Peergos au point qu’aucune opération utile ne soi
 garantie.
 Ces contrôles ne limitent pas les processus hors du conteneur et les délais de
 réaction dépendent de l’hôte.
+
+Le cycle 117 vérifie en régime stable l’identité du processus et des cgroups
+depuis les interfaces locales du noyau. La capture initiale utilise les
+diagnostics Podman et systemd. Une identité ou une limite impossible à
+vérifier entraîne un arrêt ciblé. Une mise à jour CPU au résultat incertain
+n’est pas répétée. Les détails et les conditions de reprise figurent dans
+`QA_CYCLE117.md`.
 
 Pour un essai Peergos rootless, `tools/run_peergos_podman.py` utilise Podman
 directement; il ne lance ni Compose ni Caddy. Avant le démarrage, le lanceur
@@ -237,7 +244,8 @@ valeurs effectives de `memory.max`, `memory.high`, `memory.swap.max` ou
 `cpu.max` ne correspondent pas aux plafonds/budgets calculés, le serveur
 Peergos n’est jamais lancé. Après son démarrage, le lanceur relit les mêmes
 valeurs et s’arrête gracieusement si les limites effectives diffèrent. Le
-contrôleur runtime s’arrête fermé si Podman ou un readback cgroup échoue.
+contrôleur runtime arrête le conteneur identifié si les contrôles nécessaires
+ne peuvent plus être vérifiés ou si une mise à jour reste incertaine.
 
 Le lanceur transmet à Peergos seulement l’image, le domaine, les options
 non secrètes, le chemin de données et les plafonds. Les paramètres S3 ne sont
