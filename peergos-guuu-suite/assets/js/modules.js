@@ -6,7 +6,7 @@
   'use strict';
 
   const modules = Object.freeze([
-    Object.freeze({ id: 'peergos-mediacenter', title: 'Media Center', icon: '▶', category: 'Médias', description: 'Films, séries et musique dans votre bibliothèque.', extensions: ['mp4', 'webm', 'mkv', 'mp3', 'flac', 'ogg', 'm4a'], folderAction: false }),
+    Object.freeze({ id: 'peergos-mediacenter', title: 'Media Center', icon: '▶', category: 'Médias', description: 'Films, séries et musique dans votre bibliothèque.', extensions: ['mp4', 'webm', 'mkv', 'mp3', 'flac', 'ogg', 'm4a'], folderAction: true }),
     Object.freeze({ id: 'peergos-comic-reader', title: 'Comics & Manga', icon: '▧', category: 'Lecture', description: 'Lisez vos archives CBZ et ZIP.', extensions: ['cbz', 'zip'], folderAction: false }),
   ]);
   const moduleIds = new Set(modules.map((item) => item.id));
