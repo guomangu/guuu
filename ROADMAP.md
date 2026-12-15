@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T21:48:53+01:00_
+_Dernière mise à jour : 2026-12-15T21:59:12+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -298,3 +298,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Version 132 active sur guuu.fr. Sauvegarde locale vérifiée, empreintes JavaScript décompressées identiques au JAR sur HTTP local et public. Deux pages actives HTTP 200 et six anciennes HTTP 404. Données privées conservées. Contrôle de disponibilité VPN ajouté après un redémarrage de l’hôte. Voir DEPLOIEMENT_CYCLE132.md.
 - [ ] **Cycle 133 — Recette sur deux instances Peergos standard** (`IN_PROGRESS` — 2026-12-15T21:48:53+01:00)
   - Installer le même ZIP Media Center sur deux origines locales indépendantes avec comptes et données synthétiques, vérifier les parcours MC-01 à MC-09 réalisables et documenter les limites.
+- [ ] **Cycle 134 — métadonnées audio Ogg et MP4** (`IN_PROGRESS` — 2026-12-15T21:59:12+01:00)
+  - Lecture bornée des balises embarquées et candidat natif épinglé construits. Tests unitaires et comparaison des entrées réussis. Restent validation intégrée, seconde construction et mise en service contrôlée.
