@@ -11,6 +11,8 @@
   const MAX_METADATA_SCAN_BYTES = 32 * MIB;
   const METADATA_SCAN_CAPS = Object.freeze({ unknown: 8 * MIB, low: 8 * MIB, moderate: 16 * MIB, high: 24 * MIB, veryHigh: 32 * MIB });
   const MAX_METADATA_FILE_BYTES = 4 * MIB;
+  const MAX_AUDIO_TAG_SCAN_BYTES = 32 * MIB;
+  const AUDIO_TAG_PREFIX_BYTES = 65536;
 
   function extension(filename) {
     const dot = filename.lastIndexOf(".");
@@ -118,6 +120,19 @@
     return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : "";
   }
 
+  function metadataSource(value) {
+    if (!value || value.provider !== "TMDb" || !["movie", "tv"].includes(value.mediaType)
+      || !Number.isSafeInteger(value.id) || value.id < 1 || value.id > 999999999
+      || typeof value.retrievedAt !== "string" || value.retrievedAt.length > 32
+      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value.retrievedAt)
+      || !Number.isFinite(Date.parse(value.retrievedAt))) return null;
+    return {
+      provider: "TMDb", id: value.id, mediaType: value.mediaType,
+      url: "https://www.themoviedb.org/" + value.mediaType + "/" + value.id,
+      retrievedAt: value.retrievedAt,
+    };
+  }
+
   function seasonNumberFromFolderName(value) {
     const match = typeof value === "string" && value.trim().match(/^(?:saison|season)\s*0*(\d+)$/i);
     if (!match) return null;
@@ -173,6 +188,7 @@
       album: cleanText(raw.album, "", 300),
       trackNumber: Number.isInteger(raw.trackNumber) ? boundedNumber(raw.trackNumber, 1, 9999) : null,
       discNumber: Number.isInteger(raw.discNumber) ? boundedNumber(raw.discNumber, 1, 999) : null,
+      source: metadataSource(raw.source),
       tracks: raw.type === "music" && Array.isArray(raw.tracks)
         ? (() => {
           const seen = new Set();
@@ -274,6 +290,7 @@
     }
     if (kind === "movie" && meta.releaseDate) record.releaseDate = meta.releaseDate;
     if (kind === "episode" && meta.airDate) record.airDate = meta.airDate;
+    if (meta.source) record.source = meta.source;
     return record;
   }
 
@@ -286,6 +303,38 @@
     }
     // Legacy, single-track sidecars keep their original title and numbering.
     return metadata;
+  }
+
+  async function audioMetadata(client, grantId, folderPath, filename, metadata, tracksByFilename, budget) {
+    // Sidecars remain authoritative. Embedded tags fill missing fields, and
+    // filenames remain available when a file has no supported tags.
+    const sidecar = metadata.type && metadata.type !== "music"
+      ? emptyMetadata()
+      : metadataForAudioFile(metadata, filename, tracksByFilename);
+    const track = tracksByFilename.get(filename);
+    const declaredTitle = metadata.type === "music"
+      ? (track && track.title) || (metadata.audioFile === filename ? metadata.title : "")
+      : (!metadata.type ? metadata.title : "");
+    let tags = {};
+    const parser = root.MediaMetadata;
+    if (["mp3", "flac"].includes(extension(filename)) && parser && typeof parser.parseAudioTags === "function"
+      && typeof client.readFilePrefix === "function" && budget.remaining > 0) {
+      const limit = Math.min(AUDIO_TAG_PREFIX_BYTES, budget.remaining);
+      // Reserve before reading, even on failure, to bound total network work.
+      budget.remaining -= limit;
+      try {
+        const bytes = await client.readFilePrefix(grantId, joinPath(folderPath, filename), limit);
+        tags = parser.parseAudioTags(bytes, filename) || {};
+      } catch (_) { /* Missing or malformed tags must not hide a playable file. */ }
+    }
+    return {
+      ...sidecar,
+      title: cleanText(declaredTitle || tags.title || sidecar.title, titleFromFilename(filename), 300),
+      artist: cleanText(sidecar.artist || tags.artist, "", 300),
+      album: cleanText(sidecar.album || tags.album, "", 300),
+      trackNumber: sidecar.trackNumber || tags.trackNumber || null,
+      discNumber: sidecar.discNumber || tags.discNumber || null,
+    };
   }
 
   async function readMetadata(client, grantId, path, hasMetadata, budget) {
@@ -343,6 +392,7 @@
     let directoryCount = 0;
     let itemCount = 0;
     const metadataBudget = { remaining: getMetadataScanBudget() };
+    const audioTagBudget = { remaining: MAX_AUDIO_TAG_SCAN_BYTES };
     const records = [];
     const visited = new Set();
     const visitedAbsolute = new Set();
@@ -411,6 +461,7 @@
           children: [],
         };
         if (metadata.airDate) series.airDate = metadata.airDate;
+        if (metadata.source) series.source = metadata.source;
         for (const subfolder of listing.subFolders) {
           const descendants = await walk(grant, rootPath, joinPath(folderPath, subfolder), depth + 1);
           series.children.push(...descendants);
@@ -438,7 +489,8 @@
         }
         for (const file of audioFiles) {
           if (itemCount >= MAX_ITEMS) throw scanLimitError("d’éléments");
-          current.push(makeRecord(grant.grantId, folderPath, file, "music", metadataForAudioFile(metadata, file, tracksByFilename), folderAssets));
+          const audioMeta = await audioMetadata(client, grant.grantId, folderPath, file, metadata, tracksByFilename, audioTagBudget);
+          current.push(makeRecord(grant.grantId, folderPath, file, "music", audioMeta, folderAssets));
           itemCount += 1;
         }
         for (const subfolder of listing.subFolders) {
