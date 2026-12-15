@@ -140,10 +140,16 @@ index 35c24e7..3d04760 100644
 \ No newline at end of file
 +}
 diff --git a/assets/apps/sandbox/sw-sandbox.js b/assets/apps/sandbox/sw-sandbox.js
-index 67e9db8..624df6c 100644
+index 67e9db8..fbc1e0a 100644
 --- a/assets/apps/sandbox/sw-sandbox.js
 +++ b/assets/apps/sandbox/sw-sandbox.js
-@@ -41,8 +41,6 @@ self.onmessage = event => {
+@@ -35,14 +35,11 @@ let printRequest = apiRequest + "/print/";
+ let profileRequest = apiRequest + "/profile/";
+ let installAppRequest = apiRequest + "/install-app/";
+ 
+-var host = null;
+ self.onmessage = event => {
+   if (event.data === 'ping') {
      return
    }
  
@@ -152,7 +158,7 @@ index 67e9db8..624df6c 100644
    const data = event.data
    const port = event.ports[0]
  
-@@ -63,7 +61,15 @@ self.onmessage = event => {
+@@ -63,7 +60,15 @@ self.onmessage = event => {
    let id = typeof instance.id === 'string' && instance.id.length > 0 ? instance.id : 'legacy-' + Math.random();
    let sourceId = event.source ? event.source.id : null;
    setupNewApp(newInstance(id, port, appName, instance.tile === true, sourceId));
@@ -169,7 +175,7 @@ index 67e9db8..624df6c 100644
  
  }
  
-@@ -322,8 +328,12 @@ async function instanceIdFor(event) {
+@@ -322,8 +327,12 @@ async function instanceIdFor(event) {
  // Only a navigation is taken at its word, and only for the document it creates: a sub-resource
  // naming an id in its own url would otherwise pick which host answers it.
  async function requesterInstanceId(event) {
@@ -184,7 +190,29 @@ index 67e9db8..624df6c 100644
      if (event.request.mode === 'navigate') {
          let id = instanceIdFromUrl(event.request.url);
          if (id != null && event.resultingClientId)
-@@ -484,7 +494,11 @@ function appResponse(event, inst) {
+@@ -403,6 +412,12 @@ let cspWithUnsafeEval = defaultSrcCSP + scriptSrcWithUnsafeCSP + remainderCSP;
+ self.onfetch = event => {
+     const url = event.request.url;
+     let requestURL = new URL(url);
++    // The sandbox serves only its own origin. Never derive that origin from
++    // the first request, which can be a cross-origin subresource.
++    if (requestURL.origin !== self.location.origin) {
++        event.respondWith(new Response('', {status: 403}));
++        return;
++    }
+     let cacheKey = requestURL.pathname.substring(1);
+     let isInCache = precachedAssets.indexOf(cacheKey) > -1;
+     if (isInCache) {
+@@ -476,15 +491,16 @@ function appResponse(event, inst) {
+     ];
+ 
+     const requestedResource = new URL(url);
+-    if (host == null) {
+-        host = requestedResource.host;
+-    }
+-    if (requestedResource.host != host) {
++    if (requestedResource.origin !== self.location.origin) {
+         return new Response('', {
              status: 404
          });
      }
@@ -197,7 +225,7 @@ index 67e9db8..624df6c 100644
      if (event.request.mode === 'navigate' && event.request.method == 'GET' && filePath.startsWith('/peergos/') && !filePath.startsWith('/peergos/recommended-apps/')) {
          respHeaders.push(['Content-type', 'text/html']);
          respHeaders.push(['content-security-policy', csp]);
-@@ -529,7 +543,8 @@ function appResponse(event, inst) {
+@@ -529,7 +545,8 @@ function appResponse(event, inst) {
      } else {
          let params = new Map();
          requestedResource.searchParams.forEach( (value, key) => {
@@ -207,7 +235,7 @@ index 67e9db8..624df6c 100644
          });
  
          var ignoreBody = false;
-@@ -754,7 +769,7 @@ function returnAppData(inst, method, filePath, uniqueId, ignoreBody) {
+@@ -754,7 +771,7 @@ function returnAppData(inst, method, filePath, uniqueId, ignoreBody) {
  function decodeSegments(path) {
      try {
          let segments = path.split('/').map(decodeURIComponent);
