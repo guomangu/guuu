@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T21:37:06+01:00_
+_Dernière mise à jour : 2026-12-15T21:48:22+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -294,5 +294,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Appairage WebRTC navigateur avec consentement et empreinte, récepteur public dédié et politique ciblée. 11 suites et essai Chromium deux pages réussis sur média synthétique. Téléviseurs physiques et Chromecast natif non vérifiés.
 - [x] **Cycle 132 — Media Center autonome et retrait des six modules** (`DONE` — 2026-12-15T21:36:48+01:00)
   - Paquet autonome reproductible et guide livrés, audit des 26 candidats et retrait du menu natif actif intégrés. JAR 132 reproductible, SHA-256 203eb0ea589a24673b7935020ba654fd3c97968ed4a067f062717a30c8db55d4, validation 14/14, BrowserOS et WebRTC synthétiques réussis. Installation sur deux origines et appareils physiques non validées. Mise en service à contrôler séparément.
-- [ ] **Mise en service contrôlée de la version 132** (`IN_PROGRESS` — 2026-12-15T21:37:06+01:00)
-  - Préparer le candidat vérifié, contrôler l’activité réseau, sauvegarder les données et vérifier les réponses locales et publiques après bascule. Retour à 127 en cas d’échec.
+- [x] **Mise en service contrôlée de la version 132** (`DONE` — 2026-12-15T21:48:22+01:00)
+  - Version 132 active sur guuu.fr. Sauvegarde locale vérifiée, empreintes JavaScript décompressées identiques au JAR sur HTTP local et public. Deux pages actives HTTP 200 et six anciennes HTTP 404. Données privées conservées. Contrôle de disponibilité VPN ajouté après un redémarrage de l’hôte. Voir DEPLOIEMENT_CYCLE132.md.
