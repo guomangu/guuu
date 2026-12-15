@@ -74,6 +74,13 @@
       modules: modules.filter((item) => item.folderAction).map((item) => item.id) });
   }
 
+  function requestedModule(search) {
+    // The native menu supplies one exact module ID. Unknown, repeated or
+    // malformed values leave the suite on its normal landing/context view.
+    const values = asParams(typeof search === 'string' || search instanceof URLSearchParams ? search : '').getAll('module');
+    return values.length === 1 && moduleIds.has(values[0]) ? values[0] : null;
+  }
+
   function resolveTheme(theme, prefersDark) {
     if (typeof theme === 'string') {
       const value = theme.toLowerCase();
@@ -168,6 +175,7 @@
     modulesForPath,
     routeContext,
     folderContext,
+    requestedModule,
     resolveTheme,
     contextForModule,
     moduleUrl,

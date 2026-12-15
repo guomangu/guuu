@@ -15,6 +15,33 @@ const PODCASTER = 'peergos-podcaster';
 const COMIC_READER = 'peergos-comic-reader';
 const WIKI = 'peergos-wiki';
 
+test('native menu accepts only one exact allowlisted module ID', () => {
+  for (const { id } of moduleMap.modules) {
+    assert.equal(moduleMap.requestedModule(`?module=${id}&theme=&lang=fr`), id);
+  }
+  for (const query of ['', '?module=', '?module=unknown', '?module=PEERGOS-WIKI',
+    '?module=peergos-wiki&module=peergos-wiki', '?module=https%3A%2F%2Fexample.test', '?module=..%2Fpeergos-wiki']) {
+    assert.equal(moduleMap.requestedModule(query), null, query);
+  }
+});
+
+test('native menu selection preserves safe context without forwarding arbitrary parameters', () => {
+  const pgi = '0123456789abcdef0123456789abcdef';
+  const search = `?module=${WIKI}&path=${encodeURIComponent('/alice/notes.md')}&theme=&lang=fr&pgi=${pgi}&redirect=https%3A%2F%2Fother.test`;
+  const id = moduleMap.requestedModule(search);
+  const route = moduleMap.routeContext(search);
+  const url = new URL(moduleMap.moduleUrl(id, route, `https://suite.example.test/index.html${search}`));
+  assert.equal(url.origin, 'https://suite.example.test');
+  assert.equal(url.searchParams.get('path'), '/alice/notes.md');
+  assert.equal(url.searchParams.get('theme'), '');
+  assert.equal(url.searchParams.get('lang'), 'fr');
+  assert.equal(url.searchParams.get('pgi'), pgi);
+  assert.equal(url.searchParams.has('module'), false);
+  assert.equal(url.searchParams.has('redirect'), false);
+  const other = new URL(moduleMap.moduleUrl(PDF_STUDIO, route, `https://suite.example.test/index.html${search}`));
+  assert.equal(other.searchParams.has('path'), false, 'unrelated modules never receive the path');
+});
+
 test('suite themes honor Peergos settings and system preference', () => {
   assert.equal(moduleMap.resolveTheme('dark-mode', false), 'dark');
   assert.equal(moduleMap.resolveTheme('', true), 'light');
@@ -183,14 +210,20 @@ test('shell dialog cancels, restores focus, prevents concurrent changes and retr
     close() { this.open = false; }
   }
   document = {
-    baseURI: 'https://suite.example.test/index.html',
+    baseURI: 'https://suite.example.test/index.html?module=peergos-pdf-studio',
     querySelector(selector) {
       if (!elements.has(selector)) elements.set(selector, new Element());
       return elements.get(selector);
     },
     createElement() { return new Element(); },
   };
-  const window = { GUUUModules: moduleMap, location: { search: '', origin: 'https://suite.example.test' } };
+  const messages = [];
+  const windowEvents = new Map();
+  const parent = { postMessage(message, origin) { messages.push({ message, origin }); } };
+  const window = {
+    GUUUModules: moduleMap, location: { search: '?module=peergos-pdf-studio', origin: 'https://suite.example.test' }, parent,
+    addEventListener(type, callback) { windowEvents.set(type, callback); },
+  };
   const source = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/js/app.js'), 'utf8');
   vm.runInNewContext(source, { window, document, URL, URLSearchParams });
   const get = (selector) => document.querySelector(selector);
@@ -203,25 +236,34 @@ test('shell dialog cancels, restores focus, prevents concurrent changes and retr
     documentElement: { style: { setProperty() {} } },
   });
   button(PDF_STUDIO).focus();
-  button(PDF_STUDIO).emit('click');
+  assert.ok(frame.src.includes(PDF_STUDIO), 'native menu opens the requested module');
   frame.contentDocument = doc(true);
   frame.emit('load');
+  assert.equal(messages.at(-1).message.module, PDF_STUDIO);
+  assert.equal(messages.at(-1).origin, 'https://suite.example.test');
+  const receive = windowEvents.get('message');
+  await receive({ source: {}, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: KANBAN } });
+  await receive({ source: parent, origin: 'https://evil.example.test', data: { type: 'guuu-navigate', module: KANBAN } });
+  await receive({ source: parent, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: 'https://evil.example.test' } });
+  assert.ok(frame.src.includes(PDF_STUDIO), 'untrusted native messages are ignored');
   button(KANBAN).focus();
-  button(KANBAN).emit('click');
+  const canceledNativeChange = receive({ source: parent, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: KANBAN } });
   const dialog = get('#navigation-confirm');
   assert.equal(dialog.open, true);
   assert.equal(document.activeElement, get('#navigation-cancel'));
   button(WIKI).emit('click');
   let prevented = false;
   dialog.emit('cancel', { preventDefault() { prevented = true; } });
-  await new Promise((resolve) => setImmediate(resolve));
+  await canceledNativeChange;
   assert.equal(prevented, true);
   assert.equal(document.activeElement, button(KANBAN));
   assert.ok(frame.src.includes(PDF_STUDIO));
-  button(KANBAN).emit('click');
+  assert.equal(messages.at(-1).message.module, PDF_STUDIO, 'cancellation restores the native selection');
+  const nativeChange = receive({ source: parent, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: KANBAN } });
   get('#navigation-accept').emit('click');
-  await new Promise((resolve) => setImmediate(resolve));
+  await nativeChange;
   assert.ok(frame.src.includes(KANBAN));
+  assert.equal(messages.at(-1).message.module, PDF_STUDIO, 'acknowledge only after the new module loads');
   frame.contentDocument = doc(false);
   frame.emit('load');
   assert.equal(get('#module-error').hidden, false, 'a loaded error page offers retry');
@@ -229,6 +271,7 @@ test('shell dialog cancels, restores focus, prevents concurrent changes and retr
   frame.contentDocument = doc(true);
   frame.emit('load');
   assert.equal(get('#module-error').hidden, true);
+  assert.equal(messages.at(-1).message.module, KANBAN);
 });
 
 test('suite module map lists all eight modules once and routes ordinary contexts', () => {

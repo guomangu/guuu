@@ -37,6 +37,14 @@
   let changePending = false;
   let confirmation = null;
 
+  function notifyNativeModule(id) {
+    // The Peergos sandbox wrapper is the only recipient. Standalone previews
+    // have no wrapper and never send messages to another window.
+    if (!window.parent || window.parent === window || !window.location.origin || window.location.origin === 'null') return;
+    try { window.parent.postMessage({ type: 'guuu-module', module: id || '' }, window.location.origin); }
+    catch { /* The wrapper may have closed while the module was loading. */ }
+  }
+
   function finishConfirmation(accepted) {
     if (!confirmation) return;
     const { resolve, previousFocus } = confirmation;
@@ -188,6 +196,7 @@
     $('#module-loading').hidden = false;
     $('#module-error').hidden = true;
     announce('Retour aux outils GUUU.');
+    notifyNativeModule('');
     $('#workspace').focus({ preventScroll: true });
   }
 
@@ -221,7 +230,7 @@
 
   function openModule(id) {
     const module = findModule(id);
-    if (!module) return;
+    if (!module) return Promise.resolve(false);
     const action = () => {
       const moduleUrl = makeModuleUrl(id);
       pendingModule = id;
@@ -236,9 +245,14 @@
       $('#workspace').focus({ preventScroll: true });
       announce(`${module.title} s’ouvre dans la suite GUUU.`);
     };
-    if (activeModule === id && frameLoaded) return;
-    authorizedChange(id, action).catch(() => {
+    if (activeModule === id && frameLoaded) {
+      notifyNativeModule(id);
+      return Promise.resolve(true);
+    }
+    if (pendingModule === id) return Promise.resolve(true);
+    return authorizedChange(id, action).catch(() => {
       announce('Le module ne peut pas être quitté en sécurité. Réessayez après avoir enregistré ou arrêté votre travail.');
+      return false;
     });
   }
 
@@ -256,6 +270,7 @@
       $('#module-loading').hidden = true;
       $('#module-error').hidden = true;
       announce(`${findModule(pendingModule)?.title || 'Module'} est prêt.`);
+      notifyNativeModule(pendingModule);
     } catch (error) {
       $('#module-loading').hidden = true;
       $('#module-error').hidden = false;
@@ -295,6 +310,24 @@
     authorizedChange(null, hideModule).catch(() => announce('Le module ne peut pas être quitté en sécurité.'));
   });
 
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('message', async (event) => {
+      if (!window.parent || window.parent === window || !window.location.origin || window.location.origin === 'null'
+        || event.source !== window.parent || event.origin !== window.location.origin) return;
+      const message = event.data;
+      if (!message || typeof message !== 'object' || message.type !== 'guuu-navigate' || typeof message.module !== 'string' || !findModule(message.module)) return;
+      // Reuse the same confirmation, upload wait and dirty-editor guards as
+      // local navigation. A canceled request restores the wrapper's selection.
+      const allowed = await openModule(message.module);
+      if (!allowed) notifyNativeModule(activeModule);
+    });
+  }
+
   renderNavigation();
   renderLaunchContext();
+  // A native menu selection uses the same guarded entry point as the shell
+  // navigation. Invalid IDs and invalid launch paths stay on the safe view.
+  const requestedModule = api.requestedModule(window.location.search);
+  if (requestedModule && route.contextKind !== 'invalid') openModule(requestedModule);
+  else notifyNativeModule('');
 })();
