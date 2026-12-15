@@ -131,3 +131,76 @@
   border-color: var(--accent);
   color: var(--accent-ink);
 }
+
+/* Media Center uses the same compact header and surfaces as the Drive.
+   The import form remains available from its disclosure. */
+:root[data-native-module="peergos-mediacenter"] .topbar {
+  min-height: 56px;
+  padding: 8px clamp(14px, 3vw, 36px);
+  gap: clamp(12px, 2vw, 28px);
+  border-bottom: 1px solid var(--line);
+}
+:root[data-native-module="peergos-mediacenter"] .brand > span:not(.brand-native-title) { display: none; }
+:root[data-native-module="peergos-mediacenter"] .brand-native-title {
+  display: inline;
+  color: var(--text);
+  font-size: 1.15rem;
+  font-weight: 600;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+:root[data-native-module="peergos-mediacenter"] .native-media-import {
+  margin: 0 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+:root[data-native-module="peergos-mediacenter"] .native-media-import > summary {
+  padding: 11px 15px;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+:root[data-native-module="peergos-mediacenter"] .native-media-import-status {
+  margin-inline-start: 12px;
+  color: var(--muted);
+  font-size: .85rem;
+  font-weight: 400;
+}
+:root[data-native-module="peergos-mediacenter"] .upload-panel {
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--surface);
+  box-shadow: none;
+}
+:root[data-native-module="peergos-mediacenter"] .upload-heading h2 {
+  font-size: 1.25rem;
+  letter-spacing: normal;
+}
+:root[data-native-module="peergos-mediacenter"] .upload-heading .eyebrow { display: none; }
+:root[data-native-module="peergos-mediacenter"] .upload-source-card {
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+:root[data-native-module="peergos-mediacenter"] .hero:not(.has-art) {
+  min-height: 190px;
+  margin-bottom: 24px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+:root[data-native-module="peergos-mediacenter"] .hero:not(.has-art) .hero-shade { display: none; }
+:root[data-native-module="peergos-mediacenter"] .hero:not(.has-art) .hero-content {
+  padding: 20px 24px;
+  background: transparent;
+}
+:root[data-native-module="peergos-mediacenter"] .hero:not(.has-art) h2 {
+  color: var(--text);
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  letter-spacing: normal;
+}
+:root[data-native-module="peergos-mediacenter"] .hero:not(.has-art) .hero-meta,
+:root[data-native-module="peergos-mediacenter"] .hero:not(.has-art) .hero-overview { color: var(--muted); }

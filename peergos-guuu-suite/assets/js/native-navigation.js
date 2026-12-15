@@ -48,6 +48,34 @@
     return url.href;
   }
 
+  function prepareMediaImport(doc, win) {
+    const panel = doc.querySelector('#upload-panel');
+    const progress = doc.querySelector('#upload-progress-summary');
+    const active = doc.querySelector('#upload-active-item');
+    if (!panel || !progress || !panel.parentNode) return;
+    const details = doc.createElement('details');
+    details.className = 'native-media-import';
+    const summary = doc.createElement('summary');
+    const title = doc.createElement('span');
+    title.textContent = 'Import de médias';
+    const status = doc.createElement('span');
+    status.className = 'native-media-import-status';
+    status.textContent = progress.textContent;
+    summary.append(title, status);
+    details.append(summary);
+    panel.before(details);
+    details.append(panel);
+    // Keep transfer status visible when the import controls are collapsed.
+    if (typeof win.MutationObserver === 'function') {
+      const observer = new win.MutationObserver(() => {
+        const label = progress.textContent + (active && !active.hidden && active.textContent ? ' · ' + active.textContent : '');
+        if (status.textContent !== label) status.textContent = label;
+      });
+      observer.observe(progress, { childList: true, characterData: true, subtree: true });
+      if (active) observer.observe(active, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    }
+  }
+
   function install(win) {
     const doc = win.document;
     const context = nativeContext(win.location.href);
@@ -142,12 +170,14 @@
 
     const ready = () => {
       doc.documentElement.dataset.nativeSuite = 'true';
+      doc.documentElement.dataset.nativeModule = context.module;
       const theme = (context.url.searchParams.get('theme') || '').toLowerCase();
       doc.documentElement.dataset.guuuTheme = theme.includes('dark') ? 'dark'
         : theme.includes('light') ? 'light'
           : win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
       const nav = doc.querySelector('[data-global-nav]');
       if (nav) nav.remove();
+      if (context.module === 'peergos-mediacenter') prepareMediaImport(doc, win);
       doc.documentElement.style.setProperty('--global-nav-height', '0px');
       send({ type: 'guuu-module', module: context.module });
     };
