@@ -26,6 +26,7 @@ SOURCE_HASHES = {
     "src/components/navigation/GuuuSuiteMenu.vue": "53daff266fafaa2a006b554ee6f45b54e119a907698853f17f1d7fd337faa69e",
     "src/components/sandbox/AppSandbox.vue": "a661fe9b85f7d9488846287b1bcfe342760cb885bfb0f7462105d123dd1c7c2d",
     "src/guuu-suite.js": "b686d94100a38a618ac1393e25a8b943453fee61ce0249c768787757e538c4ce",
+    "src/views/Launcher.vue": "e4a2c1c106e575cd432ed2131dfe8335ba89ea91bc5fc1ed5077fb7127931e37",
 }
 REPLACEMENTS = (
     "apps/sandbox/sandbox.html",
@@ -79,7 +80,7 @@ def verify_checkout(checkout: Path) -> None:
     if _git(submodule, "rev-parse", "HEAD") != PEERGOS_REV or _git(submodule, "status", "--porcelain", "--untracked-files=all"):
         raise BuildError("Unexpected or modified Peergos submodule.")
     status = _git(checkout, "status", "--porcelain=v1", "--untracked-files=all")
-    # Git quotes paths when needed. The six reviewed paths are plain ASCII.
+    # Git quotes paths when needed. The reviewed paths are plain ASCII.
     actual = set()
     for line in status.splitlines():
         if line[:2] not in (" M", "??"):
@@ -221,8 +222,9 @@ def build(original: Path, checkout: Path, output: Path, ant: str = "ant", java: 
     if sha256_file(built / "apps/sandbox/sandbox.js") != SOURCE_HASHES["assets/apps/sandbox/sandbox.js"]:
         raise BuildError("Built sandbox does not match the reviewed source.")
     js = (built / "js/peergos.js").read_bytes()
-    if b"guuu-navigate" not in js or b"guuu-module" not in js:
-        raise BuildError("Built interface lacks the GUUU navigation.")
+    if (b"guuu-navigate" not in js or b"guuu-module" not in js
+            or b"if (app.name === guuuSuite.appName)" not in js):
+        raise BuildError("Built interface lacks the GUUU navigation or launcher fix.")
     with tempfile.TemporaryDirectory(prefix="guuu-native-") as temp:
         root = extract_webroot(original, Path(temp) / "original")
         for name in BUILD_OUTPUTS:
