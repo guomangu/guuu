@@ -27,6 +27,9 @@ class Cycle116Tests(unittest.TestCase):
             app = Path(temporary)
             manifest = app / "peergos-app.json"
             original = json.loads((ROOT / "peergos-guuu-suite/peergos-app.json").read_text(encoding="utf-8"))
+            # Exercise the historical release against its own source version.
+            # The live suite manifest advances independently of Cycle 116.
+            original["version"] = "1.0.0-cycle113"
             manifest.write_text(json.dumps(original), encoding="utf-8")
             release.update_manifest_version(app)
             updated = json.loads(manifest.read_text(encoding="utf-8"))
