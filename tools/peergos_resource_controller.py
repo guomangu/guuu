@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -45,6 +46,18 @@ class ContainerCgroupPaths:
     leaf: Path
     scope: Path
     scope_unit: str
+
+
+@dataclass(frozen=True)
+class VerifiedCgroupIdentity:
+    """Identity bound to a live init process and its original cgroup directories."""
+
+    container_id: str
+    pid: int
+    start_time: int
+    paths: ContainerCgroupPaths
+    leaf_inode: tuple[int, int]
+    scope_inode: tuple[int, int]
 
 
 def _process_environment() -> dict[str, str]:
@@ -315,13 +328,13 @@ def _parse_cgroup_sample(stdout: str) -> CgroupSample:
     return CgroupSample(memory_max, memory_current, memory_high, swap_max, cpu_limit)
 
 
-def _container_cgroup_paths(
+def _resolve_container_cgroup(
     container_id: str,
     command_runner: Callable[..., subprocess.CompletedProcess[str]],
     *,
     proc_root: Path = Path("/proc"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
-) -> ContainerCgroupPaths:
+) -> tuple[ContainerCgroupPaths, int, str]:
     """Resolve the running container process to its delegated cgroup-v2 leaf.
 
     Podman has no runtime ``--cgroup-conf`` update operation, and its
@@ -397,7 +410,86 @@ def _container_cgroup_paths(
         process_group.relative_to(scope_group)
     except (OSError, ValueError):
         raise ResourceBudgetError("The Peergos cgroup is not contained by its Podman systemd scope.") from None
-    return ContainerCgroupPaths(process_group, scope_group, scope_unit)
+    return ContainerCgroupPaths(process_group, scope_group, scope_unit), process_pid, canonical_id
+
+
+def _container_cgroup_paths(
+    container_id: str,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]],
+    *,
+    proc_root: Path = Path("/proc"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> ContainerCgroupPaths:
+    return _resolve_container_cgroup(
+        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+    )[0]
+
+
+def _process_start_time(pid: int, proc_root: Path) -> int:
+    try:
+        raw = (proc_root / str(pid) / "stat").read_bytes()
+        prefix, separator, tail = raw.rpartition(b") ")
+        fields = tail.split()
+        # Field 3 is the process state and field 22 is its start time.
+        if (not separator or not prefix.startswith(f"{pid} (".encode("ascii"))
+                or len(fields) < 20 or fields[0] in (b"Z", b"X", b"x")
+                or not fields[19].isdigit()):
+            raise ValueError
+        return int(fields[19])
+    except (OSError, ValueError):
+        raise ResourceBudgetError("Peergos init process identity is unavailable or no longer live.") from None
+
+
+def _directory_inode(path: Path) -> tuple[int, int]:
+    try:
+        info = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError
+        return info.st_dev, info.st_ino
+    except (OSError, ValueError):
+        raise ResourceBudgetError("Peergos cgroup directory identity is unavailable.") from None
+
+
+def _validate_cgroup_identity(identity: VerifiedCgroupIdentity, proc_root: Path, cgroup_root: Path) -> None:
+    """Revalidate locally without waiting for Podman or systemd under pressure."""
+    if _process_start_time(identity.pid, proc_root) != identity.start_time:
+        raise ResourceBudgetError("Peergos init process identity changed; controller failed closed.")
+    try:
+        rows = (proc_root / str(identity.pid) / "cgroup").read_text(encoding="ascii").splitlines()
+        unified = [row[3:] for row in rows if row.startswith("0::")]
+        if len(unified) != 1 or not unified[0].startswith("/"):
+            raise ValueError
+        relative = Path(unified[0].lstrip("/"))
+        if not relative.parts or any(part in ("", ".", "..") for part in relative.parts):
+            raise ValueError
+        root = cgroup_root.resolve(strict=True)
+        process_group = (root / relative).resolve(strict=True)
+        process_group.relative_to(root)
+        if process_group != identity.paths.leaf:
+            raise ValueError
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise ResourceBudgetError("Peergos init process cgroup changed or is unavailable; controller failed closed.") from None
+    if (_directory_inode(identity.paths.leaf) != identity.leaf_inode
+            or _directory_inode(identity.paths.scope) != identity.scope_inode
+            or _process_start_time(identity.pid, proc_root) != identity.start_time):
+        raise ResourceBudgetError("Peergos cgroup or process identity changed; controller failed closed.")
+
+
+def _capture_cgroup_identity(
+    container_id: str,
+    command_runner: Callable[..., subprocess.CompletedProcess[str]],
+    proc_root: Path,
+    cgroup_root: Path,
+) -> VerifiedCgroupIdentity:
+    paths, pid, canonical_id = _resolve_container_cgroup(
+        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+    )
+    identity = VerifiedCgroupIdentity(
+        canonical_id, pid, _process_start_time(pid, proc_root), paths,
+        _directory_inode(paths.leaf), _directory_inode(paths.scope),
+    )
+    _validate_cgroup_identity(identity, proc_root, cgroup_root)
+    return identity
 
 
 def _container_cgroup_directory(
@@ -527,10 +619,17 @@ def read_cgroup_sample(
     *,
     proc_root: Path = Path("/proc"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
+    identity: VerifiedCgroupIdentity | None = None,
 ) -> CgroupSample:
-    paths = _container_cgroup_paths(
-        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
-    )
+    if identity is None:
+        paths = _container_cgroup_paths(
+            container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+        )
+    else:
+        if not identity.container_id.lower().startswith(container_id.lower()) or not CONTAINER_ID_RE.fullmatch(container_id):
+            raise ResourceBudgetError("Cached Peergos identity does not match the controlled container.")
+        _validate_cgroup_identity(identity, proc_root, cgroup_root)
+        paths = identity.paths
     sample = _read_cgroup_sample_from_paths(paths)
     if sample.memory_max_bytes != memory_hard_limit_bytes:
         raise ResourceBudgetError("Peergos memory.max changed unexpectedly; adaptive control failed closed.")
@@ -543,6 +642,8 @@ def read_cgroup_sample(
     scope_cpu_limit = _finite_cpu_quota(_read_cgroup_hard_controls(paths.scope)[2])
     if scope_cpu_limit is not None and scope_cpu_limit > cpu_hard_limit_cpus + 0.001:
         raise ResourceBudgetError("Peergos scope CPU quota exceeds its hard cap; adaptive control failed closed.")
+    if identity is not None:
+        _validate_cgroup_identity(identity, proc_root, cgroup_root)
     return sample
 
 
@@ -556,6 +657,7 @@ def apply_runtime_targets(
     page_size_bytes: int | None = None,
     proc_root: Path = Path("/proc"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
+    identity: VerifiedCgroupIdentity | None = None,
 ) -> CgroupSample:
     if not CONTAINER_ID_RE.fullmatch(container_id):
         raise ResourceBudgetError("The resource controller received an invalid container ID.")
@@ -569,9 +671,15 @@ def apply_runtime_targets(
         raise ResourceBudgetError("No safe positive page-aligned memory.high target is available; controller failed closed.")
     if effective_memory_high_bytes > memory_hard_limit_bytes:
         raise ResourceBudgetError("Page-aligned memory.high exceeds the fixed Peergos hard cap; controller failed closed.")
-    paths = _container_cgroup_paths(
-        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
-    )
+    if identity is None:
+        paths = _container_cgroup_paths(
+            container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+        )
+    else:
+        if not identity.container_id.lower().startswith(container_id.lower()):
+            raise ResourceBudgetError("Cached Peergos identity does not match the controlled container.")
+        _validate_cgroup_identity(identity, proc_root, cgroup_root)
+        paths = identity.paths
     before = _read_cgroup_sample_from_paths(paths)
     if before.memory_max_bytes != memory_hard_limit_bytes:
         raise ResourceBudgetError("Peergos memory.max changed unexpectedly; adaptive control failed closed.")
@@ -595,9 +703,14 @@ def apply_runtime_targets(
         # Podman re-applies its stored memory reservation during update, even
         # when only --cpus is requested. Apply both kernel memory.high values
         # after this command so the stale leaf/scope settings cannot overwrite them.
+        if identity is not None:
+            _validate_cgroup_identity(identity, proc_root, cgroup_root)
         _run([
-            "podman", "update", "--cpus", f"{targets.cpu_limit_cpus:.3f}", container_id,
+            "podman", "update", "--cpus", f"{targets.cpu_limit_cpus:.3f}",
+            identity.container_id if identity is not None else container_id,
         ], command_runner)
+        if identity is not None:
+            _validate_cgroup_identity(identity, proc_root, cgroup_root)
         after_cpu = _read_cgroup_sample_from_paths(paths)
         leaf_controls_after_cpu = _read_cgroup_hard_controls(paths.leaf)
         scope_controls_after_cpu = _read_cgroup_hard_controls(paths.scope)
@@ -617,13 +730,19 @@ def apply_runtime_targets(
     # Avoid unnecessary cgroup writes on a memory-only or scope-only repair.
     # Podman may have reset either value, so use the fresh post-update sample.
     before_high_write = after_cpu if abs(before.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001 else before
+    if identity is not None:
+        _validate_cgroup_identity(identity, proc_root, cgroup_root)
     if before_high_write.scope_memory_high_bytes != effective_memory_high_bytes:
         _write_memory_high(paths.scope, effective_memory_high_bytes)
     if paths.leaf != paths.scope and before_high_write.memory_high_bytes != effective_memory_high_bytes:
         _write_memory_high(paths.leaf, effective_memory_high_bytes)
-    actual_paths = _container_cgroup_paths(
-        container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
-    )
+    if identity is None:
+        actual_paths = _container_cgroup_paths(
+            container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+        )
+    else:
+        _validate_cgroup_identity(identity, proc_root, cgroup_root)
+        actual_paths = identity.paths
     if actual_paths != paths:
         raise ResourceBudgetError("The controlled Peergos cgroup paths changed during adaptive update.")
     actual = _read_cgroup_sample_from_paths(actual_paths)
@@ -681,6 +800,7 @@ def control_iteration(
     page_size_bytes: int | None = None,
     proc_root: Path = Path("/proc"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
+    identity: VerifiedCgroupIdentity | None = None,
 ) -> ResourceTargets:
     targets = compute_runtime_targets(
         mem_available_bytes=mem_available_bytes,
@@ -718,6 +838,7 @@ def control_iteration(
             page_size_bytes=page_size,
             proc_root=proc_root,
             cgroup_root=cgroup_root,
+            identity=identity,
         )
     return targets
 
@@ -819,16 +940,22 @@ def run_controller(
     # running, and its initial hard/soft cgroup controls match the runner's
     # startup budget. Adaptive sampling begins only after this marker, so a
     # long configured update interval does not delay safe startup.
+    controlled_id = container_id
     try:
         if not _container_running(container_id, command_runner):
             return 0
+        # Podman and systemd establish the initial ownership boundary. Once
+        # captured, the kernel's process and cgroup identities can be checked
+        # locally on each iteration, even if those services are under pressure.
+        identity = _capture_cgroup_identity(container_id, command_runner, proc_root, cgroup_root)
+        controlled_id = identity.container_id
         initial = read_cgroup_sample(
-            container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus,
-            command_runner=command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+            controlled_id, memory_hard_limit_bytes, cpu_hard_limit_cpus,
+            command_runner=command_runner, proc_root=proc_root, cgroup_root=cgroup_root, identity=identity,
         )
         if initial.scope_memory_high_bytes != initial.memory_high_bytes:
             initial = apply_runtime_targets(
-                container_id,
+                controlled_id,
                 ResourceTargets(
                     initial.memory_high_bytes,
                     initial.cpu_limit_cpus,
@@ -841,6 +968,7 @@ def run_controller(
                 command_runner=command_runner,
                 proc_root=proc_root,
                 cgroup_root=cgroup_root,
+                identity=identity,
             )
         if (
             initial.memory_high_bytes <= 0
@@ -851,14 +979,13 @@ def run_controller(
             raise ResourceBudgetError("Initial Peergos cgroup controls exceed the verified startup budget.")
         _write_ready_file(ready_file)
     except ResourceBudgetError:
-        _safe_stop_own_container(container_id, command_runner)
+        _safe_stop_own_container(controlled_id, command_runner)
         raise
     iteration = 0
     previous_flags: tuple[bool, bool, bool] | None = None
     while max_iterations is None or iteration < max_iterations:
         try:
-            if not _container_running(container_id, command_runner):
-                return 0
+            _validate_cgroup_identity(identity, proc_root, cgroup_root)
             before = read_cpu_snapshot(proc_root, cpus)
             sleeper(interval_seconds)
             after = read_cpu_snapshot(proc_root, cpus)
@@ -870,11 +997,11 @@ def run_controller(
             if effective_cpus < 0.01:
                 raise ResourceBudgetError("Parent cgroup CPU capacity is below the 0.01 CPU survival floor.")
             sample = read_cgroup_sample(
-                container_id, memory_hard_limit_bytes, cpu_hard_limit_cpus,
-                command_runner=command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
+                controlled_id, memory_hard_limit_bytes, cpu_hard_limit_cpus,
+                command_runner=command_runner, proc_root=proc_root, cgroup_root=cgroup_root, identity=identity,
             )
             targets = control_iteration(
-                container_id=container_id,
+                container_id=controlled_id,
                 mem_available_bytes=available,
                 idle_fraction=idle_fraction,
                 effective_cpus=effective_cpus,
@@ -885,9 +1012,10 @@ def run_controller(
                 command_runner=command_runner,
                 proc_root=proc_root,
                 cgroup_root=cgroup_root,
+                identity=identity,
             )
         except ResourceBudgetError:
-            _safe_stop_own_container(container_id, command_runner)
+            _safe_stop_own_container(controlled_id, command_runner)
             raise
         flags = (
             targets.cpu_floor_applied,
