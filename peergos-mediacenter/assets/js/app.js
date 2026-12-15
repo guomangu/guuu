@@ -95,9 +95,8 @@
     const extension = extensionOf(name);
     if (!fileKinds.audio.has(extension) && !fileKinds.video.has(extension)) return null;
     try {
-      const base = new URL(window.PEERGOS_API_BASE || '/peergos-api/v0', window.location.href);
-      if (base.origin !== window.location.origin || base.username || base.password || base.search || base.hash) return null;
-      const url = `${base.href.replace(/\/+$/, '')}/${parts.map(encodeURIComponent).join('/')}`;
+      if (!state.client || typeof state.client.chosenFileUrl !== 'function') return null;
+      const url = state.client.chosenFileUrl(path, window.location.href);
       const item = { name, mediaPath: name, type: fileKinds.audio.has(extension) ? 'music' : 'movie' };
       directPlaybackUrls.set(item, url);
       return item;
@@ -1342,6 +1341,20 @@
       showPlayerMessage(details.message);
       if (details.showFallback) showCodecFallback();
       else hideCodecFallback();
+      if (!state.client || typeof state.client.probeFile !== 'function') return;
+      // A late diagnostic must not overwrite a newer playback session.
+      Promise.resolve().then(() => state.client.probeFile(url)).then((status) => {
+        if (!isCurrentPlayerSession() || state.activeView !== 'player') return;
+        if ([401, 403, 404, 503].includes(status)) {
+          hideCodecFallback();
+          const message = status === 401 || status === 403
+            ? 'Peergos refuse l’accès au média. Vérifiez le dossier autorisé et réessayez.'
+            : status === 404
+              ? 'Peergos ne retrouve pas ce média. Vérifiez le fichier et l’accès au dossier, puis actualisez la bibliothèque.'
+              : 'Le service de lecture Peergos se reconnecte. Réessayez dans quelques instants.';
+          showPlayerMessage(message);
+        }
+      }).catch(() => { /* Keep the original media error if the probe fails. */ });
     };
     player.onplay = () => {
       if (!isCurrentPlayerSession()) return;
