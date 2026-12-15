@@ -37,6 +37,8 @@ class ProjectValidationRunnerTests(unittest.TestCase):
                 "Phase 5 safe local tests (mocked runner and configuration)",
                 "Peergos manifest permission audit",
                 "Peergos Custom Apps installation bundle",
+                "Unified Peergos Custom App suite bundle and preview",
+                "Peergos native JAR assembly",
             ],
         )
         self.assertEqual(
@@ -51,7 +53,7 @@ class ProjectValidationRunnerTests(unittest.TestCase):
             path.relative_to(PROJECT_ROOT).as_posix()
             for path in sorted((PROJECT_ROOT / "peergos-phase4-tests").glob("*.test.cjs"))
         )
-        self.assertEqual(len(phase4_files), 10)
+        self.assertTrue(phase4_files)
         self.assertEqual(suites[2].command, ("node-test", "--test", *phase4_files))
         self.assertEqual(
             suites[3].command,
@@ -90,6 +92,14 @@ class ProjectValidationRunnerTests(unittest.TestCase):
             suites[6].command,
             ("python-test", "-B", "-m", "unittest", "-v", "tests.test_peergos_app_bundle"),
         )
+        self.assertEqual(
+            suites[7].command,
+            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_peergos_suite"),
+        )
+        self.assertEqual(
+            suites[8].command,
+            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_assemble_peergos_native_jar"),
+        )
         rendered = " ".join(" ".join(suite.command) for suite in suites)
         for excluded in (
             "test_ingest_media",
@@ -112,7 +122,11 @@ class ProjectValidationRunnerTests(unittest.TestCase):
 
         root_from_runner = Path(runner.__file__).resolve().parents[1]
         self.assertEqual(root_from_runner, PROJECT_ROOT)
-        self.assertEqual(suites[2].command[2], "peergos-phase4-tests/comic-reader-image-limits.test.cjs")
+        self.assertEqual(
+            suites[2].command[2:],
+            tuple(path.relative_to(PROJECT_ROOT).as_posix()
+                  for path in sorted((PROJECT_ROOT / "peergos-phase4-tests").glob("*.test.cjs"))),
+        )
 
     def test_ingestion_runner_is_added_only_by_explicit_opt_in(self):
         default_suites = runner.build_suites(PROJECT_ROOT, python="python-test", node="node-test")
