@@ -330,6 +330,9 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         proc_cgroup = self.proc_root / str(pid) / "cgroup"
         proc_cgroup.parent.mkdir(parents=True, exist_ok=True)
         proc_cgroup.write_text(f"0::{relative_cgroup}\n", encoding="ascii")
+        (proc_cgroup.parent / "stat").write_text(
+            f"{pid} (java process) S " + "0 " * 18 + "987\n", encoding="ascii",
+        )
 
         scope_dir = self.cgroup_root / scope_path.lstrip("/")
         scope_dir.mkdir(parents=True, exist_ok=True)
@@ -772,6 +775,162 @@ class ControllerPressureRegressionTests(unittest.TestCase):
         ready = self.budget.compute_startup_assessment(mem_available_bytes=required, **settings)
         self.assertTrue(ready.ready)
         self.assertGreaterEqual(ready.budget.java_heap_bytes, 64 * MIB)
+
+
+class ControllerIdentityRegressionTests(unittest.TestCase):
+    """Use synthetic proc and cgroup files to verify recovery boundaries."""
+
+    SYNTHETIC_CONTAINER_ID = PeergosResourcePreflightTests.SYNTHETIC_CONTAINER_ID
+    SYNTHETIC_MEMORY_HARD_LIMIT = PeergosResourcePreflightTests.SYNTHETIC_MEMORY_HARD_LIMIT
+    HISTORIC_MEMORY_HIGH = PeergosResourcePreflightTests.HISTORIC_MEMORY_HIGH
+    _runtime_cgroup_fixture = PeergosResourcePreflightTests._runtime_cgroup_fixture
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.proc_root = self.root / "proc"
+        self.cgroup_root = self.root / "sys" / "fs" / "cgroup"
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def run_pressure_loop(self, change=None, fail_update=False):
+        controller = load_resource_controller()
+        high = controller.align_memory_high_to_page(4 * GIB * 30 // 100, 4096)
+        pid, scope, leaf, _ = self._runtime_cgroup_fixture(memory_high=high, cpu_limit=1.0)
+        events = []
+        phase = {"running": True, "sampled": False}
+
+        def command(args, **kwargs):
+            args = list(args)
+            events.append((args, phase["sampled"]))
+            if args[:2] == ["podman", "inspect"]:
+                if not phase["running"]:
+                    return subprocess.CompletedProcess(args, 0, stdout="false\n", stderr="")
+                if phase["sampled"]:
+                    raise subprocess.TimeoutExpired("synthetic inspect", 15)
+                state = (f"{self.SYNTHETIC_CONTAINER_ID}|true|{pid}\n"
+                         if "{{.Id}}|{{.State.Running}}|{{.State.Pid}}" in args else "true\n")
+                return subprocess.CompletedProcess(args, 0, stdout=state, stderr="")
+            if args[:3] == ["systemctl", "--user", "show"]:
+                return subprocess.CompletedProcess(args, 0, stdout=f"/user.slice/libpod-{self.SYNTHETIC_CONTAINER_ID}.scope\n", stderr="")
+            if args[:2] == ["podman", "update"] and fail_update:
+                raise subprocess.TimeoutExpired("synthetic update", 15)
+            if args[:3] == ["podman", "stop", "--time"]:
+                phase["running"] = False
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            self.fail(f"unexpected synthetic command: {args!r}")
+
+        def sleep(_seconds):
+            phase["sampled"] = True
+            if change:
+                change(self.proc_root / str(pid), scope, leaf)
+
+        with (
+            mock.patch.object(controller, "allowed_cpu_ids", return_value=frozenset({0, 1, 2, 3})),
+            mock.patch.object(controller, "read_cpu_snapshot", return_value={0: (100, 50)}),
+            mock.patch.object(controller, "idle_fraction_between", return_value=1.0),
+            mock.patch.object(controller, "read_mem_available_bytes", return_value=4 * GIB),
+            mock.patch.object(controller, "effective_resource_envelope", return_value=(4 * GIB, 2.0 if fail_update else 4.0)),
+            mock.patch.object(controller, "read_parent_cgroup_envelope", return_value=(None, 4.0)),
+            mock.patch.object(controller, "_system_page_size_bytes", return_value=4096),
+            mock.patch.object(controller.time, "sleep"),
+        ):
+            try:
+                result = controller.run_controller(
+                    self.SYNTHETIC_CONTAINER_ID, self.SYNTHETIC_MEMORY_HARD_LIMIT, 1.0, 30, 5,
+                    self.root / "ready", command_runner=command, sleeper=sleep,
+                    proc_root=self.proc_root, cgroup_root=self.cgroup_root, max_iterations=1,
+                )
+                error = None
+            except controller.ResourceBudgetError as caught:
+                result, error = None, caught
+        return result, error, events, scope, leaf
+
+    def test_verified_local_loop_survives_unavailable_inspect_without_blind_grace(self):
+        result, error, events, _, _ = self.run_pressure_loop()
+        self.assertIsNone(error)
+        self.assertEqual(0, result)
+        self.assertTrue(any(args[:2] == ["podman", "inspect"] for args, _ in events))
+        self.assertFalse(any(args[:2] == ["podman", "inspect"] and sampled for args, sampled in events))
+        self.assertFalse(any(args[:2] == ["podman", "stop"] for args, _ in events))
+
+    def test_changed_identity_or_hard_limits_stop_only_owned_container(self):
+        def change_start(pid, _scope, _leaf):
+            (pid / "stat").write_text(f"{pid.name} (java process) S " + "0 " * 18 + "988\n", encoding="ascii")
+
+        def change_cgroup(pid, _scope, _leaf):
+            (pid / "cgroup").write_text("0::/another.scope/leaf\n", encoding="ascii")
+
+        def change_memory(_pid, _scope, leaf):
+            (leaf / "memory.max").write_text(f"{self.SYNTHETIC_MEMORY_HARD_LIMIT + 4096}\n", encoding="ascii")
+
+        def change_swap(_pid, _scope, leaf):
+            (leaf / "memory.swap.max").write_text("4096\n", encoding="ascii")
+
+        def change_cpu(_pid, _scope, leaf):
+            (leaf / "cpu.max").write_text("200000 100000\n", encoding="ascii")
+
+        def missing_stat(pid, _scope, _leaf):
+            (pid / "stat").unlink()
+
+        def replaced_leaf(_pid, _scope, leaf):
+            previous = leaf.with_name("old-leaf")
+            leaf.rename(previous)
+            leaf.mkdir()
+            for entry in previous.iterdir():
+                (leaf / entry.name).write_bytes(entry.read_bytes())
+
+        for change in (change_start, change_cgroup, change_memory, change_swap, change_cpu, missing_stat, replaced_leaf):
+            with self.subTest(change=change.__name__):
+                ready = self.root / "ready"
+                if ready.exists():
+                    ready.unlink()
+                result, error, events, _, _ = self.run_pressure_loop(change)
+                self.assertIsNone(result)
+                self.assertIsNotNone(error)
+                stops = [args for args, _ in events if args[:2] == ["podman", "stop"]]
+                self.assertEqual([["podman", "stop", "--time", "10", self.SYNTHETIC_CONTAINER_ID]], stops)
+
+    def test_uncertain_cpu_update_is_not_retried_and_stops(self):
+        result, error, events, _, _ = self.run_pressure_loop(fail_update=True)
+        self.assertIsNone(result)
+        self.assertIsNotNone(error)
+        self.assertIn("outcome is unknown", str(error))
+        updates = [args for args, _ in events if args[:2] == ["podman", "update"]]
+        stops = [args for args, _ in events if args[:2] == ["podman", "stop"]]
+        self.assertEqual(1, len(updates))
+        self.assertEqual([["podman", "stop", "--time", "10", self.SYNTHETIC_CONTAINER_ID]], stops)
+
+    def test_two_startup_inspect_timeouts_do_not_authorize_unverified_identity(self):
+        controller = load_resource_controller()
+        calls = []
+        stopped = False
+
+        def command(args, **kwargs):
+            nonlocal stopped
+            calls.append(list(args))
+            if args[:2] == ["podman", "inspect"]:
+                if stopped:
+                    return subprocess.CompletedProcess(args, 0, stdout="false\n", stderr="")
+                raise subprocess.TimeoutExpired("synthetic inspect", 15)
+            if args[:2] == ["podman", "stop"]:
+                stopped = True
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            self.fail(f"unexpected synthetic command: {args!r}")
+
+        ready = self.root / "ready"
+        with mock.patch.object(controller.time, "sleep"), mock.patch.object(
+            controller, "allowed_cpu_ids", return_value=frozenset({0}),
+        ), self.assertRaises(controller.ResourceBudgetError):
+            controller.run_controller(self.SYNTHETIC_CONTAINER_ID, self.SYNTHETIC_MEMORY_HARD_LIMIT,
+                                      1.0, 30, 5, ready, command_runner=command,
+                                      proc_root=self.proc_root, cgroup_root=self.cgroup_root)
+        self.assertFalse(ready.exists())
+        self.assertTrue(stopped)
+        self.assertEqual(2, sum(args[:2] == ["podman", "inspect"] for args in calls[:calls.index(
+            ["podman", "stop", "--time", "10", self.SYNTHETIC_CONTAINER_ID]
+        )]))
 
 
 if __name__ == "__main__":
