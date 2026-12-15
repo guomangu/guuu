@@ -31,6 +31,8 @@
   const state = { grants: [], tracks: [], current: null, playbackStarted: false, saved: { items: {} }, savedReady: false, timer: null, ticker: null, scanPromise: null, scanPage: 1 };
   let pendingSaveBody = null;
   let savePump = null;
+  let savedEtag = null;
+  let savedWrittenBody = null;
   const pendingPositions = new Map();
 
   function status(message, kind = 'info') {
@@ -420,6 +422,8 @@
 
   async function loadState() {
     state.savedReady = false;
+    savedEtag = null;
+    savedWrittenBody = null;
     const retry = $('#retry-state');
     retry.disabled = true;
     retry.textContent = 'Chargement…';
@@ -436,6 +440,8 @@
         cancelResponseBody(response);
         throw new Error(`HTTP ${response.status}`);
       }
+      savedEtag = response.headers.get('ETag');
+      if (!savedEtag) { cancelResponseBody(response); throw new Error('Version de la progression indisponible.'); }
       const { body } = await readBoundedJson(response, { kind: 'state', endpoint: `${API}/data/audiobooks-state.json` });
       const validState = validateSavedState(body);
       state.saved = validState;
@@ -478,15 +484,37 @@
       while (pendingSaveBody !== null) {
         const body = pendingSaveBody;
         pendingSaveBody = null;
+        let creating = false;
         try {
-          await fetchChecked(`${API}/data/audiobooks-state.json`, {
+          const endpoint = `${API}/data/audiobooks-state.json`;
+          if (savedWrittenBody !== null) {
+            const check = await fetchChecked(endpoint, { headers: { Accept: 'application/json' } });
+            const result = await readBoundedText(check, { kind: 'state', endpoint });
+            savedEtag = check.headers.get('ETag');
+            if (result.text !== savedWrittenBody || !savedEtag) {
+              state.savedReady = false;
+              throw new Error('La progression a changé dans une autre session. Rechargez-la avant de continuer.');
+            }
+            savedWrittenBody = null;
+          }
+          creating = !savedEtag && savedWrittenBody === null;
+          const response = await fetch(endpoint, {
             method: 'PUT', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(savedEtag ? { 'If-Match': savedEtag } : {}) },
             body,
           });
+          if (response.status === 412) { state.savedReady = false; throw new Error('La progression a changé dans une autre session. Rechargez-la avant de continuer.'); }
+          if (!response.ok) throw new Error(`Peergos a répondu HTTP ${response.status}.`);
+          savedEtag = null;
+          savedWrittenBody = body;
         } catch (error) {
           allSaved = false;
-          status('La progression n’a pas pu être enregistrée dans les données privées de l’application.', 'error');
+          if (creating) state.savedReady = false;
+          if (!state.savedReady) {
+            pendingSaveBody = null;
+            showSavedStateWarning('La progression n’a pas été enregistrée. Rechargez-la pour vérifier la version Peergos.');
+          }
+          status(error.message || 'La progression n’a pas pu être enregistrée dans les données privées de l’application.', 'error');
         }
       }
       savePump = null;

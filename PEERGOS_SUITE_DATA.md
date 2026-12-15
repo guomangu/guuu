@@ -41,6 +41,21 @@ Tous les modules de la suite auront toutefois accès au même espace privé grâ
 du module et conserver cette vérification pour éviter qu’un module futur
 n’écrase une clé existante.
 
+## Écritures concurrentes des données privées
+
+Agenda, Kanban et Podcaster utilisent l’ETag renvoyé par Peergos lors de la
+lecture de leur fichier privé. Après une écriture, ils relisent le contenu et
+vérifient qu’il correspond exactement à celui envoyé avant de réutiliser son
+ETag. Une réponse HTTP 412 ou une divergence bloque les écritures jusqu’au
+rechargement des données. Si une version existante ne fournit pas d’ETag,
+l’application refuse de la remplacer.
+
+L’API Peergos 1.46 applique `If-Match` à `/data/`. Elle ne fournit pas de
+création conditionnelle pour un fichier absent. Deux premières écritures
+simultanées restent donc susceptibles de se remplacer. Les fichiers choisis
+dans un dossier utilisent les autorisations et dialogues natifs de Peergos,
+sans garantie supplémentaire de comparaison de version par ces modules.
+
 ## Limites de reprise et de migration
 
 - Les anciens grants et leurs identifiants ne sont pas portables vers la suite;
