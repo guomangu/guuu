@@ -41,7 +41,12 @@ test('entry point and styles use local assets only', () => {
     1,
     'HTML must reference the expected generated public media config exactly once',
   );
+  const creditLinks = [...html.matchAll(/<a\b[^>]*\bhref=["']https:\/\/www\.themoviedb\.org\/?["'][^>]*>/gi)];
+  assert.equal(creditLinks.length, 1, 'Only the explicit TMDb attribution link may be external');
+  assert.match(creditLinks[0][0], /\brel=["']noopener noreferrer["']/i);
+  assert.match(html, /<details\b[^>]*class=["']metadata-credits["'][^>]*>[\s\S]*?<a\b[^>]*href=["']https:\/\/www\.themoviedb\.org\/?["']/i);
   for (const ref of localRefs) {
+    if (/^https:\/\/www\.themoviedb\.org\/?$/i.test(ref)) continue;
     assert.doesNotMatch(ref, /^(?:https?:)?\/\//i, `external HTML asset reference: ${ref}`);
     // This allowlisted file is generated from .env during packaging and is ignored by Git.
     // P3 checks that the stable public path is wired into HTML, not that local generation ran.
