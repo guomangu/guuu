@@ -281,5 +281,70 @@ class NativeJarAssemblyTests(unittest.TestCase):
             assembly.verify_checkout(checkout)
 
 
+class MetadataCandidateAssemblyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import assemble_peergos_cycle129
+        cls.assembly = assemble_peergos_cycle129
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_inventory_rejects_duplicates_traversal_and_symbolic_links(self):
+        inventory = self.root / "inventory"
+        sha = "a" * 64
+        for contents in ("", f"{sha}  ../secret\n", f"{sha}  a/../b\n",
+                         f"{sha}  a\n{sha}  a\n", f"{sha}  /absolute\n"):
+            inventory.write_text(contents, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.assembly.read_inventory(inventory)
+        inventory.write_text(f"{sha}  js/file.js\n", encoding="utf-8")
+        self.assertEqual(self.assembly.read_inventory(inventory), {"js/file.js": sha})
+        link = self.root / "inventory-link"
+        link.symlink_to(inventory)
+        with self.assertRaises(ValueError):
+            self.assembly.read_inventory(link)
+
+    def test_assets_must_match_exact_inventory_and_have_no_symlinks(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        (assets / "file.js").write_bytes(b"reviewed")
+        inventory = {"file.js": hashlib.sha256(b"reviewed").hexdigest()}
+        self.assertEqual(self.assembly.verified_assets(assets, inventory), {"file.js": b"reviewed"})
+        (assets / "file.js").write_bytes(b"modified")
+        with self.assertRaises(ValueError):
+            self.assembly.verified_assets(assets, inventory)
+        (assets / "file.js").write_bytes(b"reviewed")
+        (assets / "extra").write_bytes(b"extra")
+        with self.assertRaises(ValueError):
+            self.assembly.verified_assets(assets, inventory)
+        (assets / "extra").unlink()
+        (assets / "link").symlink_to(assets / "file.js")
+        with self.assertRaises(ValueError):
+            self.assembly.verified_assets(assets, inventory)
+        (assets / "link").unlink()
+        (assets / "file.js").unlink()
+        with self.assertRaises(ValueError):
+            self.assembly.verified_assets(assets, inventory)
+
+    def test_native_loader_and_integrity_updates_require_expected_markers(self):
+        loader = b'const paths = new Set([\n  "/a.js"\n]);\nconst types = Object.freeze({html: \'text/html\','
+        updated = self.assembly.update_loader(loader, {"a.js": "old"}, {"a.js": "old", "b.svg": "new"})
+        self.assertIn(b'"/b.svg"', updated)
+        self.assertIn(b"svg: 'image/svg+xml'", updated)
+        with self.assertRaises(ValueError):
+            self.assembly.update_loader(loader, {"different.js": "old"}, {"different.js": "old"})
+        old, new = b"old script", b"new script"
+        page = self.assembly.sri_tag("script.js", old).encode()
+        self.assertEqual(self.assembly.replace_tag(page, "script.js", old, new),
+                         self.assembly.sri_tag("script.js", new).encode())
+        with self.assertRaises(ValueError):
+            self.assembly.replace_tag(page + page, "script.js", old, new)
+        with self.assertRaises(ValueError):
+            self.assembly.replace_tag(b"missing", "script.js", old, new)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,7 +34,12 @@ test('entry point and styles use local assets only', () => {
 
   const html = fs.readFileSync(htmlPath, 'utf8');
   const css = fs.readFileSync(cssPath, 'utf8');
-  const localRefs = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/gi)].map((match) => match[1]);
+  const creditLinks = [...html.matchAll(/<a\b[^>]*\bhref=["']https:\/\/www\.themoviedb\.org\/?["'][^>]*>/gi)];
+  assert.equal(creditLinks.length, 1, 'Only the explicit TMDb attribution link may be external');
+  assert.match(creditLinks[0][0], /\brel=["']noopener noreferrer["']/i);
+  assert.match(html, /<details\b[^>]*class=["']metadata-credits["'][^>]*>[\s\S]*?<a\b[^>]*href=["']https:\/\/www\.themoviedb\.org\/?["']/i);
+  const assetsHtml = html.replace(creditLinks[0][0], '');
+  const localRefs = [...assetsHtml.matchAll(/(?:src|href)=["']([^"']+)["']/gi)].map((match) => match[1]);
   const generatedPublicRefs = new Set(['js/media-limits.generated.js']);
   assert.equal(
     localRefs.filter((ref) => generatedPublicRefs.has(ref)).length,
@@ -4910,7 +4915,7 @@ function loadCatalogSaveHarness(options = {}) {
       const element = catalogSaveTestElement(selector.startsWith('#') ? 'div' : 'div', focusState);
       if (selector.startsWith('#')) element.id = selector.slice(1);
       if (selector === '#player-stage') element.dataset.videoFit = 'contain';
-      if (selector === '#catalog-save-warning') element.hidden = true;
+      if (selector === '#catalog-save-warning' || selector === '#metadata-panel') element.hidden = true;
       if (selector === '#retry-catalog-save') element.textContent = 'Réessayer la sauvegarde';
       if (selector === '#detail-back') {
         const labels = buttonMarkupLabels('detail-back');
@@ -5020,6 +5025,7 @@ function loadCatalogSaveHarness(options = {}) {
     setTimeout() { return 1; },
     scrollTo() {},
   };
+  if (options.metadata) window.MediaMetadata = options.metadata;
   if (options.playerControls) {
     window.MediaCenterPlayback = { resolveTrustedFileUrl(value) { return value; } };
   }
@@ -5052,7 +5058,7 @@ function loadCatalogSaveHarness(options = {}) {
   ] : [];
   const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
     ...renderHomeInstrumentation,
-    '  window.__catalogSaveTestHooks = { state, renderUploadQueue, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, refreshGrants, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress, prepareProgressKeys, getProgressStorageKey };',
+    '  window.__catalogSaveTestHooks = { state, openMetadataPanel, resetMetadataPanel, searchMetadata, previewMetadata, applyMetadata, preserveMetadataOverrides, renderUploadQueue, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, refreshGrants, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress, prepareProgressKeys, getProgressStorageKey };',
     bootstrap,
   ].join('\n'));
   const context = {
@@ -5068,6 +5074,7 @@ function loadCatalogSaveHarness(options = {}) {
     clearTimeout() {},
     Date,
     TextEncoder,
+    AbortController,
     Map,
     Set,
   };
@@ -6105,4 +6112,89 @@ test('upload activity follows queue changes while playback remains visible', () 
   hooks.renderUploadQueue();
   assert.equal(harness.getElement('#upload-activity').hidden, true, 'completed work clears the indicator');
   assert.equal(hooks.state.activeView, 'player', 'queue updates do not navigate away from playback');
+});
+
+test('TMDb requires explicit search and selection, saves privately and preserves overrides on rescan', async () => {
+  const calls = [];
+  const writes = [];
+  const item = { id: 'grant:film.mp4', grantId: 'grant', type: 'movie', title: 'Nom local',
+    mediaPath: 'film.mp4', relativePath: 'film.mp4' };
+  const result = { id: 12, type: 'movie', title: 'Titre TMDb', year: 2020, overview: 'Synopsis',
+    genres: ['Drame'], cast: ['Actrice'], rating: 7, durationMinutes: 95,
+    source: { provider: 'TMDb', id: 12, mediaType: 'movie', retrievedAt: '2026-12-15T00:00:00.000Z' } };
+  const h = loadCatalogSaveHarness({ metadata: {
+    async search(args) { calls.push(['search', args]); return [result]; },
+    async details(args) { calls.push(['details', args]); return result; }
+  } });
+  h.hooks.state.items = [item];
+  h.hooks.state.selected = item;
+  h.hooks.state.grants = [{ grantId: 'grant', stale: false }];
+  h.hooks.state.client = { async writeData(name, data) { writes.push({ name, data: JSON.parse(JSON.stringify(data)) }); } };
+  h.hooks.openMetadataPanel();
+  assert.equal(calls.length, 0, 'opening the panel does not transmit a title');
+  assert.equal(h.getElement('#metadata-query').value, 'Nom local');
+  h.getElement('#metadata-token').value = 'secret_token_123456';
+  await h.hooks.searchMetadata({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].query, 'Nom local');
+  assert.equal(writes.length, 0, 'search does not persist');
+  const button = h.getElement('#metadata-results').children[0].children[0];
+  assert.match(button.textContent, /Titre TMDb/);
+  await button.dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][1].id, 12);
+  assert.equal(h.getElement('#metadata-token').value, '');
+  assert.equal(h.getElement('#metadata-preview').hidden, false);
+  assert.equal(writes.length, 0, 'preview does not persist');
+  await h.hooks.applyMetadata();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].name, 'catalog.json');
+  assert.equal(writes[0].data.items[0].id, item.id);
+  assert.equal(writes[0].data.items[0].title, 'Titre TMDb');
+  assert.ok(!JSON.stringify(writes).includes('secret_token_123456'));
+  assert.match(h.getElement('#metadata-save-status').textContent, /catalogue privé/);
+  const rescanned = h.hooks.preserveMetadataOverrides([{ ...item, title: 'Nouveau nom local' }], h.hooks.state.items);
+  assert.equal(rescanned[0].title, 'Titre TMDb');
+  assert.equal(rescanned[0].mediaPath, item.mediaPath);
+  assert.equal(rescanned[0].metadataOverride.id, 12);
+  const different = h.hooks.preserveMetadataOverrides([{ ...item, grantId: 'other' }], h.hooks.state.items);
+  assert.equal(different[0].title, 'Nom local', 'overrides cannot cross grants');
+});
+
+test('TMDb close aborts pending requests and failed private saves remain retryable', async () => {
+  let signal;
+  let resolveSearch;
+  let fail = true;
+  const item = { id: 'grant:film.mp4', grantId: 'grant', type: 'movie', title: 'Film', mediaPath: 'film.mp4' };
+  const result = { id: 9, type: 'movie', title: 'Fiche',
+    source: { provider: 'TMDb', id: 9, mediaType: 'movie', retrievedAt: '2026-12-15T00:00:00.000Z' } };
+  const h = loadCatalogSaveHarness({ metadata: {
+    search(args) { signal = args.signal; return new Promise(resolve => { resolveSearch = resolve; }); },
+    async details() { return result; }
+  } });
+  h.hooks.state.items = [item];
+  h.hooks.state.selected = item;
+  h.hooks.state.grants = [{ grantId: 'grant', stale: false }];
+  const writes = [];
+  h.hooks.state.client = { async writeData(name, data) { if (fail) throw Error('offline'); writes.push({ name, data }); } };
+  h.hooks.openMetadataPanel();
+  h.getElement('#metadata-token').value = 'secret_token_123456';
+  const pending = h.hooks.searchMetadata({ preventDefault() {} });
+  h.hooks.resetMetadataPanel();
+  assert.equal(signal.aborted, true);
+  assert.equal(h.getElement('#metadata-token').value, '');
+  resolveSearch([result]);
+  await pending;
+  assert.equal(h.getElement('#metadata-results').children.length, 0, 'late results are ignored');
+  h.hooks.openMetadataPanel();
+  h.getElement('#metadata-token').value = 'secret_token_123456';
+  await h.hooks.previewMetadata('movie', 9, item);
+  await h.hooks.applyMetadata();
+  assert.match(h.getElement('#metadata-save-status').textContent, /échouée/);
+  assert.ok(h.hooks.state.catalogSavePendingSnapshot);
+  fail = false;
+  assert.equal(await h.hooks.retryCatalogSave(), true);
+  assert.equal(writes.length, 1);
+  assert.ok(!JSON.stringify(writes).includes('secret_token_123456'));
 });
