@@ -24,6 +24,8 @@ Les tests du service worker appliquent le patch au code Peergos 1.46 épinglé. 
 
 Une instance Peergos locale isolée et un compte synthétique ont été utilisés. Les huit accès latéraux ont ouvert leur document dans la même zone. Le bandeau compact de Media Center et le panneau d’import replié ont été vérifiés visuellement. Le panneau peut être déplié et son résumé affiche l’état de la file. Les confirmations de sortie des outils transitoires ont été vérifiées. Sur le dossier de test accordé dans le dialogue natif, Media Center a indexé une vidéo synthétique MP4 et affiché des images décodées. Le lecteur a atteint 0:04 sur 0:04, puis les commandes de déplacement ont ramené la position à 0. Une carte Kanban créée sur ce compte a été retrouvée après navigation vers Agenda puis retour.
 
+Après actualisation du scanner, la liste Films ne présentait plus qu’une carte pour le fichier sélectionné deux fois. Une [capture de l’interface de test](qa-evidence/cycle125-media-native.jpg) montre le bandeau compact et le panneau d’import replié.
+
 Le chemin Range a été vérifié séparément par les tests du service worker. La revue BrowserOS n’a pas fourni de trace réseau brute du statut 206. Les parcours complets d’import, les formats multimédias multiples et les écritures de chaque outil n’ont pas tous été exécutés dans le navigateur. Les suites automatisées couvrent les autres cas documentés dans leurs tests.
 
 ## Livraison
