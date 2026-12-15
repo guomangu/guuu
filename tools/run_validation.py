@@ -46,7 +46,8 @@ def build_suites(
         Suite(
             "Media Center Phase 3",
             (node, "--test", "peergos-mediacenter/tests/phase3.test.cjs",
-             "peergos-mediacenter/tests/cycle125-chosen-file-url.test.cjs"),
+             "peergos-mediacenter/tests/cycle125-chosen-file-url.test.cjs",
+             "peergos-mediacenter/tests/cycle125-scanner-dedup.test.cjs"),
         ),
         Suite(
             "Calendar release catalog",
