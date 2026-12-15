@@ -734,6 +734,20 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     if (await persist(nextEvents, timezoneDefinitions)) dialog.close();
   }
 
+  function safeICSPath(path) {
+    if (typeof path !== 'string' || path.length > 2048 || !path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) throw new Error('Choisissez un fichier iCalendar valide.');
+    const segments = path.slice(1).split('/');
+    if (segments.some((part) => !part || part === '.' || part === '..' || part.startsWith('.')) || !/\.ics$/i.test(segments[segments.length - 1])) throw new Error('Choisissez un fichier .ics, pas un dossier.');
+    return '/' + segments.map(encodeURIComponent).join('/');
+  }
+
+  async function readICSPath(path) {
+    const encoded = safeICSPath(path);
+    const fileResponse = await fetch(`${API_BASE}${encoded}`, { credentials: 'same-origin' });
+    if (!fileResponse.ok) throw new Error(`Lecture du fichier refusée (HTTP ${fileResponse.status}).`);
+    return readBoundedResponse(fileResponse, getImportByteLimit(), 'Le fichier iCalendar');
+  }
+
   async function readPickedICS() {
     const response = await fetch(PICKER_URL, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     if (!response.ok) throw new Error(`Le sélecteur Peergos a répondu HTTP ${response.status}.`);
@@ -742,15 +756,7 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
     if (!Array.isArray(paths)) throw new Error('Réponse inattendue du sélecteur Peergos.');
     if (paths.length > 1000) throw new Error('Le sélecteur Peergos a retourné trop de chemins.');
     if (!paths.length) return '';
-    if (typeof paths[0] !== 'string' || !paths[0].startsWith('/') || paths[0].startsWith('//')) throw new Error('Le chemin retourné par Peergos est invalide.');
-    let segments;
-    try { segments = paths[0].slice(1).split('/').map((part) => decodeURIComponent(part)); }
-    catch { throw new Error('Le chemin retourné par Peergos contient un encodage invalide.'); }
-    if (segments.some((part) => !part || part === '.' || part === '..' || part.startsWith('.') || part.includes('/') || part.includes('\\'))) throw new Error('Le chemin retourné par Peergos contient un segment interdit.');
-    const encoded = '/' + segments.map((part) => encodeURIComponent(part)).join('/');
-    const fileResponse = await fetch(`${API_BASE}${encoded}`, { credentials: 'same-origin' });
-    if (!fileResponse.ok) throw new Error(`Lecture du fichier refusée (HTTP ${fileResponse.status}).`);
-    return readBoundedResponse(fileResponse, getImportByteLimit(), 'Le fichier iCalendar');
+    return readICSPath(paths[0]);
   }
 
   async function importText(text) {
@@ -884,6 +890,22 @@ import { expandMediaReleaseEvents } from './media-catalog.mjs';
       try { const text = await readPickedICS(); if (text) await importText(text); }
       catch (error) { status(`Import Peergos impossible : ${error.message}`, 'error'); }
     });
+    const contextPath = params.get('path');
+    if (contextPath) {
+      try {
+        safeICSPath(contextPath);
+        const importContext = document.createElement('button');
+        importContext.type = 'button';
+        importContext.textContent = 'Importer le fichier ouvert dans Peergos';
+        byId('import-drive').insertAdjacentElement('afterend', importContext);
+        importContext.addEventListener('click', async () => {
+          importContext.disabled = true;
+          try { await importText(await readICSPath(contextPath)); }
+          catch (error) { status(`Import Peergos impossible : ${error.message}`, 'error'); }
+          finally { importContext.disabled = false; }
+        });
+      } catch (error) { status(error.message, 'error'); }
+    }
     byId('import-file').addEventListener('change', async (event) => {
       const file = event.target.files && event.target.files[0];
       if (!file) return;

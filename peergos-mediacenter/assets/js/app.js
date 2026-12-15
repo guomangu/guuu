@@ -84,6 +84,25 @@
     audio: new Set(['mp3', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'wav', 'm4b']),
     video: new Set(['mp4', 'webm', 'mkv', 'mov', 'avi', 'm4v'])
   };
+  // Only items created from a validated launch context can use a direct URL.
+  const directPlaybackUrls = new WeakMap();
+
+  function directLaunchItem(path) {
+    if (typeof path !== 'string' || path.length > 2048 || !path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) return null;
+    const parts = path.slice(1).split('/');
+    if (parts.some((part) => !part || part.startsWith('.'))) return null;
+    const name = parts[parts.length - 1];
+    const extension = extensionOf(name);
+    if (!fileKinds.audio.has(extension) && !fileKinds.video.has(extension)) return null;
+    try {
+      const base = new URL(window.PEERGOS_API_BASE || '/peergos-api/v0', window.location.href);
+      if (base.origin !== window.location.origin || base.username || base.password || base.search || base.hash) return null;
+      const url = `${base.href.replace(/\/+$/, '')}/${parts.map(encodeURIComponent).join('/')}`;
+      const item = { name, mediaPath: name, type: fileKinds.audio.has(extension) ? 'music' : 'movie' };
+      directPlaybackUrls.set(item, url);
+      return item;
+    } catch (_) { return null; }
+  }
 
   const FUSE_MOUNT_STORAGE_KEY = 'guuu.media-center.fuse-mount-root.v1';
   const pathControls = /[\u0000-\u001f\u007f]/;
@@ -372,6 +391,7 @@
   }
 
   function safeFileUrl(item, relativePath) {
+    if (item && directPlaybackUrls.has(item) && relativePath === mediaPath(item)) return directPlaybackUrls.get(item);
     if (!item || !item.grantId || !relativePath || !state.client || typeof state.client.fileUrl !== 'function') return '';
     try {
       const value = state.client.fileUrl(item.grantId, relativePath);
@@ -1162,6 +1182,7 @@
   }
 
   function persistProgress(item, player, completed = false) {
+    if (item && directPlaybackUrls.has(item)) return Promise.resolve(false);
     if (!item || !player || !state.client || typeof state.client.writeData !== 'function') return Promise.resolve(false);
     const key = getProgressStorageKey(item);
     if (!key) {
@@ -1328,7 +1349,7 @@
       state.playerPlaybackStarted = true;
       $('#player-message').hidden = true;
       hideCodecFallback();
-      if (state.progressTimer === null) {
+      if (!directPlaybackUrls.has(item) && state.progressTimer === null) {
         state.progressTimer = window.setInterval(() => {
           if (isCurrentPlayerSession() && playbackStarted) persistProgress(item, player);
         }, 15000);
@@ -2343,6 +2364,24 @@
       renderUploadQueue();
       state.grants = Array.isArray(result?.grants) ? result.grants : [];
       await refreshGrants();
+      const contextPath = new URLSearchParams(window.location.search).get('path');
+      if (contextPath) {
+        renderHome();
+        renderLibrary();
+        const item = directLaunchItem(contextPath);
+        if (!item) {
+          showStatus('Media Center ne peut pas ouvrir ce chemin directement. Choisissez un dossier média avec le bouton ＋, puis lancez le scan.', 'info');
+          return;
+        }
+        showStatus('Fichier ouvert depuis Peergos. La progression de cette lecture ne sera pas enregistrée.', 'info');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button';
+        button.textContent = 'Lire ce fichier';
+        button.addEventListener('click', () => openPlayer(item));
+        $('#status-banner').append(button);
+        return;
+      }
       await loadCatalogCache();
       await loadProgress();
       renderHome();
