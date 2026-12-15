@@ -672,4 +672,3 @@ test('Wiki uses the shell asynchronous confirmation and preserves dirty state on
   harness.listeners.get('beforeunload')(event);
   assert.equal(event.prevented, false);
 });
-
