@@ -191,7 +191,10 @@
       const location = root.location;
       const controller = root.navigator && root.navigator.serviceWorker && root.navigator.serviceWorker.controller;
       const script = controller && new URL(controller.scriptURL, location.href);
-      return Boolean(location && script && script.origin === location.origin && /\/sw-sandbox\.js$/.test(script.pathname));
+      const page = new URL(location.href);
+      return Boolean(script && script.origin === page.origin && /\/guuu-sw-sandbox\.js$/.test(script.pathname)
+        && page.pathname === "/modules/peergos-mediacenter/assets/index.html"
+        && /^[0-9a-fA-F]{32}$/.test(page.searchParams.get("pgi") || ""));
     } catch (_) { return false; }
   }
 
