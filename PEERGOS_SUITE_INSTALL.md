@@ -63,16 +63,18 @@ isolé requis par la version Peergos utilisée.
 
 Le Launcher affiche la suite comme une seule application. La navigation interne
 ouvre ses huit modules sans quitter l'origine isolée de la Custom App. Un
-fichier associé ouvert depuis le gestionnaire Peergos transmet son chemin à la
-suite; les extensions utilisées par plusieurs outils présentent un choix.
-Pour un dossier, la suite présente les modules compatibles. Les autorisations
+chemin ouvert depuis le gestionnaire Peergos est présenté dans la suite avant
+le lancement d’un module. Choisissez un outil pour utiliser le chemin comme
+fichier, ou choisissez **Utiliser comme dossier** pour afficher Wiki et Podcaster.
+Les autorisations
 de dossier restent demandées par l'API native Peergos au moment où le module en
 a besoin. Choisissez uniquement les dossiers nécessaires.
 
-Un chemin sans extension ni séparateur final peut désigner un fichier ou un
-dossier. La suite ne transmet pas ce chemin à un module dans ce cas. Choisissez
-l’outil, puis sélectionnez le fichier ou le dossier dans Peergos. Seuls Wiki et
-Podcaster proposent une ouverture directe de dossier avec un séparateur final.
+Peergos peut transmettre un dossier sans séparateur final, même si son nom
+contient un point. La suite demande donc de choisir son interprétation et ne
+lance aucun module automatiquement. Pour un fichier sans extension reconnue,
+ouvrez l’outil voulu et sélectionnez le fichier dans son sélecteur Peergos.
+Le choix dossier ajoute un séparateur final pour Wiki et Podcaster.
 
 Le lancement des modules dépend de l’origine isolée de la Custom App et du
 service worker du bac à sable Peergos. La suite transmet aux pages internes le

@@ -83,8 +83,67 @@ test('module URLs resolve from root, index and preview directories', () => {
     assert.equal(new URL(moduleMap.moduleUrl(PDF_STUDIO, {}, base)).pathname, `${prefix}modules/${PDF_STUDIO}/assets/index.html`);
   }
   const ambiguous = moduleMap.routeContext('?path=%2Falice%2Fnotes%2FREADME');
-  assert.equal(ambiguous.contextKind, 'ambiguous');
+  assert.equal(ambiguous.contextKind, 'launch');
   assert.equal(moduleMap.contextForModule(WIKI, ambiguous).path, null, 'an extensionless file is never assumed to be a writable folder');
+});
+
+test('launcher paths require an explicit file or folder choice, including dotted folders', () => {
+  for (const path of ['/alice/Mon dossier', '/alice/Photos.2025', '/alice/notes.md']) {
+    const launch = moduleMap.routeContext(`?path=${encodeURIComponent(path)}&theme=&lang=fr`);
+    assert.equal(launch.kind, 'choice');
+    assert.equal(launch.contextKind, 'launch');
+    assert.equal(moduleMap.contextForModule(PODCASTER, launch).path, null);
+    const folder = moduleMap.folderContext(launch);
+    assert.deepEqual(folder.modules.sort(), [PODCASTER, WIKI].sort());
+    assert.equal(moduleMap.contextForModule(WIKI, folder).path, `${path}/`);
+    assert.equal(moduleMap.contextForModule(PDF_STUDIO, folder).path, null);
+    assert.equal(folder.theme, '');
+    assert.equal(folder.lang, 'fr');
+  }
+  for (const path of ['/alice/../secret', '//other/path', '/alice//file', '/alice/evil\\file']) {
+    const launch = moduleMap.routeContext(`?path=${encodeURIComponent(path)}`);
+    assert.equal(launch.contextKind, 'invalid');
+    assert.equal(launch.path, null);
+    assert.throws(() => moduleMap.folderContext(launch), /Invalid/);
+  }
+});
+
+test('shell never opens a launch path before a user selects an tool or folder', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/js/app.js'), 'utf8');
+  for (const path of ['/alice/Mon dossier', '/alice/Photos.2025', '/alice/notes.md']) {
+    const elements = new Map();
+    class Element {
+      constructor() { this.children = []; this.dataset = {}; this.listeners = new Map(); this.classList = { toggle() {}, add() {}, remove() {} }; }
+      addEventListener(type, callback) { this.listeners.set(type, callback); }
+      emit(type) { this.listeners.get(type)?.({ preventDefault() {} }); }
+      append(...nodes) { this.children.push(...nodes); }
+      replaceChildren(...nodes) { this.children = nodes; }
+      querySelectorAll() { return this.children; }
+      setAttribute() {}
+      removeAttribute() {}
+      focus() {}
+    }
+    const document = {
+      baseURI: 'https://suite.example.test/index.html?pgi=0123456789abcdef0123456789abcdef',
+      documentElement: { dataset: {} },
+      querySelector(selector) { if (!elements.has(selector)) elements.set(selector, new Element()); return elements.get(selector); },
+      createElement() { return new Element(); },
+    };
+    const window = { GUUUModules: moduleMap, location: { origin: 'https://suite.example.test', search: `?path=${encodeURIComponent(path)}&theme=&lang=fr` } };
+    vm.runInNewContext(source, { window, document, URL, URLSearchParams });
+    const get = (selector) => document.querySelector(selector);
+    const frame = get('#module-frame');
+    assert.equal(frame.src, undefined, 'no automatic file read or navigation');
+    get('#use-folder').emit('click');
+    assert.equal(frame.src, undefined, 'choosing folder mode does not open a module');
+    const cards = get('#module-cards').children;
+    assert.deepEqual(cards.map((card) => card.dataset.moduleId).sort(), [PODCASTER, WIKI].sort());
+    cards.find((card) => card.dataset.moduleId === WIKI).emit('click');
+    const url = new URL(frame.src);
+    assert.equal(url.searchParams.get('path'), `${path}/`);
+    assert.equal(url.searchParams.get('theme'), '');
+    assert.equal(url.searchParams.get('pgi'), '0123456789abcdef0123456789abcdef');
+  }
 });
 
 test('only a valid Peergos sandbox identifier is forwarded to a same-origin module', () => {
@@ -190,7 +249,7 @@ test('suite module map lists all eight modules once and routes ordinary contexts
     ['/alice/video/source.avi', CLIP_STUDIO],
   ]) {
     const context = moduleMap.routeContext(`?path=${encodeURIComponent(file)}`);
-    assert.equal(context.kind, 'direct', file);
+    assert.equal(context.kind, 'choice', file);
     assert.deepEqual(context.modules, [moduleId], file);
     assert.equal(context.path, file, 'Peergos path is preserved as context, not used as a URL path');
   }
@@ -258,7 +317,8 @@ test('file extensions shared by modules present an explicit chooser', () => {
 });
 
 test('folder, unknown-file, and launch query contexts are explicit and safely forwarded', () => {
-  const folder = moduleMap.routeContext('?path=%2Falice%2FMedia%2F&theme=light&lang=fr-CA');
+  const launch = moduleMap.routeContext('?path=%2Falice%2FMedia%2F&theme=light&lang=fr-CA');
+  const folder = moduleMap.folderContext(launch);
   assert.equal(folder.kind, 'choice');
   assert.equal(folder.path, '/alice/Media/');
   assert.equal(folder.theme, 'light');
@@ -272,10 +332,10 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   assert.ok(!folder.modules.includes(KANBAN));
 
   const unknown = moduleMap.routeContext('?path=%2Falice%2Ffile.unknown');
-  assert.equal(unknown.kind, 'unsupported');
+  assert.equal(unknown.kind, 'choice');
   assert.deepEqual(unknown.modules, []);
   const genericText = moduleMap.routeContext('?path=%2Falice%2Fnotes%2Fplain.txt');
-  assert.equal(genericText.kind, 'unsupported', 'generic Peergos text association does not guess the Markdown editor');
+  assert.equal(genericText.kind, 'choice', 'generic Peergos text association does not guess the Markdown editor');
   assert.deepEqual(genericText.modules, []);
 
   const context = moduleMap.routeContext(

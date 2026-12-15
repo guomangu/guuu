@@ -18,6 +18,7 @@
   const confirmCancel = $('#navigation-cancel');
   const confirmAccept = $('#navigation-accept');
   const route = { ...api.routeContext(window.location.search) };
+  const launchRoute = { ...route };
   const colorPreference = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function applyTheme() {
     if (document.documentElement && document.documentElement.dataset) {
@@ -127,6 +128,7 @@
 
   function renderLaunchContext() {
     if (route.kind === 'landing') {
+      contextPanel.hidden = true;
       renderCatalog([]);
       return;
     }
@@ -134,22 +136,20 @@
     const title = $('#context-title');
     const description = $('#context-description');
     const pathLabel = route.path ? route.path.split(/[\\/]/).filter(Boolean).pop() || route.path : '';
-    if (route.kind === 'direct') {
-      const module = findModule(route.modules[0]);
-      title.textContent = `Ouvrir « ${pathLabel} » avec ${module ? module.title : 'un outil GUUU'}`;
-      description.textContent = 'Ce fichier correspond à un outil. Vous pouvez aussi choisir un autre module dans le menu.';
-      renderCatalog(route.modules);
-    } else if (route.kind === 'choice') {
+    const folderButton = $('#use-folder');
+    folderButton.hidden = route.contextKind === 'invalid';
+    if (route.kind === 'choice') {
       title.textContent = `Choisissez un outil pour « ${pathLabel} »`;
+      folderButton.textContent = route.contextKind === 'folder' ? 'Revenir au choix de fichier' : 'Utiliser comme dossier';
       description.textContent = route.contextKind === 'folder'
-        ? 'Peergos a ouvert un dossier. Choisissez l’application adaptée à son contenu.'
-        : route.contextKind === 'ambiguous'
-          ? 'Ce chemin peut désigner un fichier ou un dossier. Choisissez un outil, puis sélectionnez le chemin dans Peergos.'
-          : 'Plusieurs outils peuvent ouvrir ce type de fichier.';
+        ? 'Ce chemin sera utilisé comme dossier. Choisissez Wiki ou Podcaster.'
+        : route.modules.length
+          ? 'Choisissez un outil pour ouvrir ce chemin comme fichier, ou utilisez-le comme dossier.'
+          : 'Aucun outil ne correspond à cette extension. Utilisez ce chemin comme dossier ou ouvrez un outil avec son sélecteur Peergos.';
       renderCatalog(route.modules);
     } else {
-      title.textContent = `Aucun outil associé à « ${pathLabel} »`;
-      description.textContent = 'Peergos a ouvert ce fichier par type générique. Choisissez un outil, puis utilisez son sélecteur Peergos pour ouvrir le fichier; son chemin ne sera pas transmis automatiquement.';
+      title.textContent = 'Chemin Peergos invalide';
+      description.textContent = 'Choisissez un outil et utilisez son sélecteur Peergos. Aucun chemin ne sera transmis.';
       renderCatalog([]);
     }
   }
@@ -279,8 +279,16 @@
     route.path = null;
     route.modules = [];
     route.kind = 'landing';
+    route.contextKind = null;
     renderCatalog([]);
     announce('Contexte Peergos ignoré. Tous les outils sont affichés.');
+  });
+  $('#use-folder').addEventListener('click', () => {
+    if (launchRoute.kind !== 'choice' || !launchRoute.path || route.kind === 'landing') return;
+    if (route.contextKind === 'folder') Object.assign(route, launchRoute);
+    else Object.assign(route, api.folderContext(launchRoute));
+    renderLaunchContext();
+    announce(route.contextKind === 'folder' ? 'Chemin choisi comme dossier.' : 'Choix de fichier rétabli.');
   });
   $('[data-home-link]').addEventListener('click', (event) => {
     event.preventDefault();
@@ -289,5 +297,4 @@
 
   renderNavigation();
   renderLaunchContext();
-  if (route.kind === 'direct' && route.modules[0]) openModule(route.modules[0]);
 })();
