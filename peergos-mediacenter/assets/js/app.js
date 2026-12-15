@@ -69,6 +69,12 @@
     scanningLibrary: false
   };
 
+  // The token is read from the password field only for a user-initiated
+  // request. It is never part of catalog state or a persisted snapshot.
+  let metadataRequest = null;
+  let metadataRequestId = 0;
+  let metadataCandidate = null;
+
   const uploadRowNodes = new Map();
   let libraryItemsCache = {
     catalog: null,
@@ -605,6 +611,7 @@
   }
 
   function setView(view) {
+    if (view !== 'details') resetMetadataPanel();
     state.activeView = view;
     updateUploadVisibility();
     if (view === 'home' && state.resumeRowDirty) renderResumeRow();
@@ -737,6 +744,7 @@
   }
 
   function showDetails(item) {
+    resetMetadataPanel();
     state.detailReturnView = state.activeView;
     state.selected = item;
     const type = normalizeType(item);
@@ -745,6 +753,12 @@
     $('#detail-meta').textContent = metaLine(item);
     $('#detail-overview').textContent = item.overview || 'Aucun synopsis disponible.';
     $('#detail-cast').textContent = item.cast && item.cast.length ? `Avec ${item.cast.join(' · ')}` : '';
+    const editableMetadata = ['movie', 'series'].includes(type) && Boolean(catalogItemByKey(catalogKey(item)));
+    $('#metadata-tools').hidden = !editableMetadata;
+    const source = item.metadataOverride?.source;
+    $('#metadata-source').hidden = !source || source.provider !== 'TMDb';
+    $('#metadata-source').textContent = source?.provider === 'TMDb' ? 'Fiche enrichie avec les données TMDB.' : '';
+
     const tags = $('#detail-tags');
     tags.replaceChildren(...(item.genres || []).map((genre) => {
       const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = genre; return tag;
@@ -760,6 +774,233 @@
     renderEpisodes(item);
     setView('details');
     focusViewStart('details');
+  }
+
+  function catalogKey(item) {
+    return item && typeof item.id === 'string' && typeof item.grantId === 'string'
+      ? JSON.stringify([item.grantId, item.id]) : '';
+  }
+
+  function catalogItemByKey(key, items = state.items) {
+    if (!key) return null;
+    for (const item of items) {
+      if (catalogKey(item) === key) return item;
+      if (item && Array.isArray(item.children)) {
+        const found = catalogItemByKey(key, item.children);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  function cleanMetadataOverride(value, expectedType) {
+    if (!value || typeof value !== 'object' || value.type !== expectedType
+      || !['movie', 'series'].includes(expectedType)
+      || !Number.isSafeInteger(value.id) || value.id < 1
+      || value.source?.provider !== 'TMDb' || value.source.id !== value.id
+      || value.source.mediaType !== (expectedType === 'series' ? 'tv' : 'movie')) return null;
+    const text = (input, max) => typeof input === 'string' ? input.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
+    const list = (input) => Array.isArray(input) ? input.filter((entry) => typeof entry === 'string').slice(0, 50).map((entry) => text(entry, 200)).filter(Boolean) : [];
+    const date = (input) => typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input) ? input : '';
+    const title = text(value.title, 300);
+    if (!title) return null;
+    const mediaType = expectedType === 'series' ? 'tv' : 'movie';
+    return {
+      id: value.id, type: expectedType, title,
+      year: Number.isInteger(value.year) && value.year >= 1000 && value.year <= 9999 ? value.year : null,
+      overview: text(value.overview, 5000), genres: list(value.genres), cast: list(value.cast),
+      rating: Number.isFinite(value.rating) && value.rating >= 0 && value.rating <= 10 ? value.rating : null,
+      durationMinutes: Number.isInteger(value.durationMinutes) && value.durationMinutes > 0 && value.durationMinutes <= 1440 ? value.durationMinutes : null,
+      releaseDate: date(value.releaseDate), airDate: date(value.airDate),
+      source: {
+        provider: 'TMDb', id: value.id, mediaType,
+        url: `https://www.themoviedb.org/${mediaType}/${value.id}`,
+        retrievedAt: text(value.source.retrievedAt, 40)
+      }
+    };
+  }
+
+  function withMetadataOverride(item, override) {
+    const clean = cleanMetadataOverride(override, normalizeType(item));
+    if (!clean) return item;
+    // Preserve Peergos identity, file paths, grants, children and artwork.
+    const { id, type, ...fields } = clean;
+    const available = Object.fromEntries(Object.entries(fields).filter(([, value]) =>
+      value !== null && value !== '' && (!Array.isArray(value) || value.length > 0)));
+    return { ...item, ...available, metadataOverride: clean };
+  }
+
+  function mapCatalog(items, transform) {
+    return items.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const mapped = Array.isArray(item.children) ? { ...item, children: mapCatalog(item.children, transform) } : item;
+      return transform(mapped);
+    });
+  }
+
+  function preserveMetadataOverrides(scanned, previous) {
+    const overrides = new Map();
+    mapCatalog(previous, (item) => {
+      const key = catalogKey(item);
+      if (!key) return item;
+      const override = cleanMetadataOverride(item.metadataOverride, normalizeType(item));
+      if (key && override) overrides.set(key, override);
+      return item;
+    });
+    if (!overrides.size) return scanned;
+    return mapCatalog(scanned, (item) => withMetadataOverride(item, overrides.get(catalogKey(item))));
+  }
+
+  function cancelMetadataRequest() {
+    metadataRequestId += 1;
+    if (metadataRequest) metadataRequest.abort();
+    metadataRequest = null;
+  }
+
+  function resetMetadataPanel() {
+    cancelMetadataRequest();
+    metadataCandidate = null;
+    $('#metadata-panel').hidden = true;
+    $('#metadata-toggle').setAttribute('aria-expanded', 'false');
+    $('#metadata-token').value = '';
+    $('#metadata-query').value = '';
+    $('#metadata-results').replaceChildren();
+    $('#metadata-preview').hidden = true;
+    $('#metadata-status').textContent = '';
+    $('#metadata-save-status').textContent = '';
+    $('#metadata-search').disabled = false;
+  }
+
+  function openMetadataPanel() {
+    const panel = $('#metadata-panel');
+    if (!panel.hidden) {
+      resetMetadataPanel();
+      return;
+    }
+    resetMetadataPanel();
+    panel.hidden = false;
+    $('#metadata-toggle').setAttribute('aria-expanded', 'true');
+    $('#metadata-query').value = state.selected ? mediaTitle(state.selected).slice(0, 160) : '';
+    $('#metadata-query').focus();
+  }
+
+  function beginMetadataRequest() {
+    cancelMetadataRequest();
+    metadataRequest = typeof AbortController === 'function' ? new AbortController() : null;
+    return { id: metadataRequestId, signal: metadataRequest?.signal };
+  }
+
+  async function searchMetadata(event) {
+    event.preventDefault();
+    const item = state.selected;
+    const type = item && normalizeType(item);
+    const query = $('#metadata-query').value.trim().slice(0, 160);
+    const token = $('#metadata-token').value.trim();
+    if (!['movie', 'series'].includes(type) || !query || !token) return;
+    if (!window.MediaMetadata || typeof window.MediaMetadata.search !== 'function') {
+      $('#metadata-status').textContent = 'La recherche TMDB est indisponible dans cette version.';
+      return;
+    }
+    const request = beginMetadataRequest();
+    metadataCandidate = null;
+    $('#metadata-preview').hidden = true;
+    $('#metadata-results').replaceChildren();
+    $('#metadata-search').disabled = true;
+    $('#metadata-status').textContent = 'Recherche TMDB en cours…';
+    try {
+      const results = await window.MediaMetadata.search({ type, query, token, signal: request.signal, language: 'fr-FR' });
+      if (request.id !== metadataRequestId || state.selected !== item) return;
+      const list = $('#metadata-results');
+      for (const result of (Array.isArray(results) ? results : []).slice(0, 20)) {
+        if (!Number.isSafeInteger(result?.id) || result.id < 1 || typeof result.title !== 'string') continue;
+        const row = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button button-quiet';
+        button.textContent = `${result.title.slice(0, 300)}${result.year ? ' · ' + String(result.year).slice(0, 4) : ''} — Prévisualiser`;
+        button.addEventListener('click', () => { void previewMetadata(type, result.id, item); });
+        row.append(button);
+        list.append(row);
+      }
+      $('#metadata-status').textContent = Array.isArray(results) && results.length
+        ? 'Choisissez le résultat correspondant à votre média.' : 'Aucun résultat trouvé. Modifiez le titre et réessayez.';
+    } catch (error) {
+      if (request.id === metadataRequestId) {
+        $('#metadata-token').value = '';
+        const known = [
+          'La recherche TMDb nécessite le bac à sable Peergos connecté.',
+          'Accès TMDb refusé.', 'Limite de requêtes TMDb atteinte.', 'Service TMDb indisponible.',
+          'Délai de recherche TMDb dépassé.'
+        ];
+        $('#metadata-status').textContent = known.includes(error?.message)
+          ? error.message : 'Recherche impossible. Vérifiez le jeton et la connexion, puis réessayez.';
+      }
+    } finally {
+      if (request.id === metadataRequestId) {
+        metadataRequest = null;
+        $('#metadata-search').disabled = false;
+      }
+    }
+  }
+
+  async function previewMetadata(type, id, item) {
+    const token = $('#metadata-token').value.trim();
+    if (!token || !window.MediaMetadata || typeof window.MediaMetadata.details !== 'function') {
+      $('#metadata-status').textContent = 'Saisissez un jeton valide et relancez la recherche.';
+      return;
+    }
+    const request = beginMetadataRequest();
+    metadataCandidate = null;
+    $('#metadata-preview').hidden = true;
+    $('#metadata-status').textContent = 'Chargement de la fiche TMDB…';
+    try {
+      const result = await window.MediaMetadata.details({ type, id, token, signal: request.signal, language: 'fr-FR' });
+      if (request.id !== metadataRequestId || state.selected !== item) return;
+      const clean = cleanMetadataOverride(result, type);
+      if (!clean || clean.id !== id) throw new Error('Invalid metadata');
+      metadataCandidate = clean;
+      $('#metadata-preview-title').textContent = clean.title;
+      $('#metadata-preview-overview').textContent = clean.overview || 'Aucun synopsis disponible.';
+      $('#metadata-preview-facts').textContent = [clean.year, ...clean.genres, clean.rating === null ? '' : `${clean.rating}/10`].filter(Boolean).join(' · ');
+      $('#metadata-preview').hidden = false;
+      $('#metadata-status').textContent = 'Vérifiez la fiche avant de l’enregistrer.';
+      $('#metadata-apply').focus();
+    } catch (_) {
+      if (request.id === metadataRequestId) $('#metadata-status').textContent = 'Impossible de charger cette fiche. Relancez la recherche avec votre jeton.';
+    } finally {
+      if (request.id === metadataRequestId) {
+        metadataRequest = null;
+        $('#metadata-token').value = '';
+      }
+    }
+  }
+
+  async function applyMetadata() {
+    const item = state.selected;
+    const key = catalogKey(item);
+    const candidate = metadataCandidate;
+    if (!key || !candidate || !catalogItemByKey(key)) return;
+    if (state.scanningLibrary || state.catalogSavePromise || state.catalogSavePendingSnapshot) {
+      $('#metadata-status').textContent = 'Terminez ou réessayez la sauvegarde du catalogue avant de modifier cette fiche.';
+      return;
+    }
+    const items = mapCatalog(state.items, (entry) => catalogKey(entry) === key ? withMetadataOverride(entry, candidate) : entry);
+    const updated = catalogItemByKey(key, items);
+    if (!updated || !updated.metadataOverride) return;
+    state.items = items;
+    const returnView = state.detailReturnView;
+    showDetails(updated);
+    state.detailReturnView = returnView;
+    renderHome();
+    renderLibrary();
+    $('#metadata-save-status').textContent = 'Sauvegarde dans le catalogue privé…';
+    const saved = await saveCatalogSnapshot({
+      items, grantIds: activeGrants().map((grant) => grant.grantId), scannedAt: Date.now()
+    });
+    if (state.selected === updated) {
+      $('#metadata-save-status').textContent = saved ? 'Fiche enregistrée dans le catalogue privé Peergos.'
+        : 'Fiche affichée localement. Sauvegarde échouée, utilisez « Réessayer la sauvegarde ».';
+    }
   }
 
   function seriesKey(item) {
@@ -1559,7 +1800,8 @@
     try {
       showStatus('Scan de vos dossiers accordés…', 'loading');
       const result = await window.MediaScanner.scan(state.client, grants);
-      state.items = Array.isArray(result) ? result : Array.isArray(result?.items) ? result.items : [];
+      const scanned = Array.isArray(result) ? result : Array.isArray(result?.items) ? result.items : [];
+      state.items = preserveMetadataOverrides(scanned, state.items);
       await prepareProgressKeys(state.items);
       state.catalogCoversActiveGrants = activeGrants().every((grant) => grants.some((scanned) => scanned.grantId === grant.grantId));
       renderHome();
@@ -2334,6 +2576,29 @@
     $('#upload-scan-library').addEventListener('click', scanAfterUpload);
     $('#hero-play').addEventListener('click', () => openPlayer(state.heroItem));
     $('#hero-details').addEventListener('click', () => state.heroItem && showDetails(state.heroItem));
+    $('#metadata-toggle').addEventListener('click', openMetadataPanel);
+    $('#metadata-cancel').addEventListener('click', () => {
+      resetMetadataPanel();
+      $('#metadata-toggle').focus();
+    });
+    $('#metadata-search-form').addEventListener('submit', searchMetadata);
+    $('#metadata-apply').addEventListener('click', () => { void applyMetadata(); });
+    $('#metadata-query').addEventListener('input', () => {
+      cancelMetadataRequest();
+      metadataCandidate = null;
+      $('#metadata-results').replaceChildren();
+      $('#metadata-preview').hidden = true;
+      $('#metadata-status').textContent = '';
+      $('#metadata-search').disabled = false;
+    });
+    $('#metadata-token').addEventListener('input', () => {
+      cancelMetadataRequest();
+      metadataCandidate = null;
+      $('#metadata-results').replaceChildren();
+      $('#metadata-preview').hidden = true;
+      $('#metadata-status').textContent = '';
+      $('#metadata-search').disabled = false;
+    });
     $('#detail-play').addEventListener('click', () => {
       if (!state.selected) return;
       const item = normalizeType(state.selected) === 'series' ? firstPlayableEpisode(state.selected) : state.selected;
@@ -2382,6 +2647,7 @@
       if (event.key === 'Escape' && state.activeView === 'details') returnFromDetails();
     });
     window.addEventListener('pagehide', () => {
+      resetMetadataPanel();
       if (state.activeMedia && state.playerPlaybackStarted) {
         persistProgress(state.activeMedia, $('#video-player').hidden ? $('#audio-player') : $('#video-player'));
       }
