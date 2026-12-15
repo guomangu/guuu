@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,11 @@ WEB_UI_REV = "d240ea420338713aa8ac6c4c1b2bba08aaf79dd5"
 PEERGOS_REV = "9de7934d65a9cd6460468ce1cafae87808128667"
 ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "integrations/peergos-web-ui/cycle116.patch"
+PATCHES = {
+    "116": (PATCH, "e7b7529c2649a1debb4423aee0c8eb468d5b65b448bd5794bf5258817b3e19b9"),
+    "119": (ROOT / "integrations/peergos-web-ui/cycle119.patch",
+            "2492b65869fb81234e55710f827fef9fa596cffa5de674a62324439e356589e0"),
+}
 
 
 class PatchError(ValueError):
@@ -38,6 +44,9 @@ def check_checkout(checkout: Path, patch: Path = PATCH, *, apply: bool = False) 
     patch = patch.absolute()
     if not checkout.is_dir() or not patch.is_file() or patch.is_symlink():
         raise PatchError("A checkout and a regular patch file are required.")
+    expected = next((digest for path, digest in PATCHES.values() if path == patch), None)
+    if expected is None or hashlib.sha256(patch.read_bytes()).hexdigest() != expected:
+        raise PatchError("The patch does not match a reviewed cycle.")
     if Path(git(checkout, "rev-parse", "--show-toplevel")).resolve() != checkout:
         raise PatchError("The checkout must be the web-ui repository root.")
     if git(checkout, "rev-parse", "HEAD") != WEB_UI_REV:
@@ -61,13 +70,15 @@ def check_checkout(checkout: Path, patch: Path = PATCH, *, apply: bool = False) 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", required=True, type=Path, help="clean web-ui repository root")
+    parser.add_argument("--cycle", choices=tuple(PATCHES), default="116",
+                        help="reviewed patch cycle (default 116 for historical releases)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check only (default)")
     mode.add_argument("--apply", action="store_true", help="apply to this clean checkout")
     args = parser.parse_args(argv)
     try:
-        check_checkout(args.checkout, apply=args.apply)
-    except PatchError as error:
+        check_checkout(args.checkout, patch=PATCHES[args.cycle][0], apply=args.apply)
+    except (PatchError, OSError) as error:
         print(f"Patch refused. {error}", file=sys.stderr)
         return 2
     print("Patch applied to the checkout." if args.apply else "Checkout and patch verified.")
