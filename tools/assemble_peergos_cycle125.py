@@ -11,7 +11,7 @@ import assemble_peergos_native_jar as jar
 ROOT = Path(__file__).resolve().parents[1]
 WEB_REV = "5fe0c23267e7d8cc919ff17f31fa4439f1ecd59f"
 STOCK_SHA = "68bb74546a14d7903417b158e11809c50b2f019414eb8a1051305067d0c6db81"
-PATCH_SHA = "1d1988e5786cb9cab50339cb88d4c78469f94d75d277376d80ae0f3d8c685384"
+PATCH_SHA = "d940e5bd2ddca2e86ee555c42a330a0cd0a8e83fbc39158a601463c56977d6de"
 PATCH = ROOT / "integrations/peergos-web-ui/cycle125.patch"
 FILES = {
     "assets/apps/sandbox/sandbox.js", "assets/apps/sandbox/StreamSaver-sandbox.js",
@@ -54,7 +54,7 @@ def build(stock, source, output, ant, java):
         for name in BUILD_OUTPUTS:
             shutil.copyfile(checkout / "server/webroot" / name, root / name)
         js = (root / "js/peergos.js").read_bytes()
-        if not all(token in js for token in (b"guuu-navigate", b"guuu-module", b"guuu-exit-result", b"guuu-navigate-result")):
+        if not all(token in js for token in (b"guuu-navigate", b"guuu-module", b"guuu-exit-result", b"guuu-navigate-result", b"guuuNavigationTarget")):
             raise ValueError("Built UI lacks GUUU navigation.")
         run([java, "AddSri.java", str(root)], checkout)
         run([java, "AddSri.java", str(root), "-check"], checkout)
