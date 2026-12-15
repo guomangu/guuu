@@ -22,6 +22,22 @@ import package_peergos_cycle116 as release
 
 
 class Cycle116Tests(unittest.TestCase):
+    def test_release_version_preserves_identity_and_permissions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            manifest = app / "peergos-app.json"
+            original = json.loads((ROOT / "peergos-guuu-suite/peergos-app.json").read_text(encoding="utf-8"))
+            manifest.write_text(json.dumps(original), encoding="utf-8")
+            release.update_manifest_version(app)
+            updated = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual("1.0.1", updated.pop("version"))
+            original.pop("version")
+            self.assertEqual(original, updated)
+            before = manifest.read_bytes()
+            with self.assertRaises(ValueError):
+                release.update_manifest_version(app)
+            self.assertEqual(before, manifest.read_bytes())
+
     def test_pinned_upstream_patch_applies_and_native_bridge_runs(self):
         provenance = json.loads(PROVENANCE.read_text(encoding="utf-8"))
         self.assertEqual(COMMIT, provenance["commit"])

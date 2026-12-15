@@ -37,6 +37,8 @@ Pour installer l’application, suivre `INSTALLATION.md` et importer uniquement
 et autorisations restent liées à l’identité Peergos de l’application.
 Vérifier l’identité et les autorisations affichées avant toute mise à jour.
 Les anciennes applications et leurs données restent en place.
+Le générateur publie la version `1.0.1` avec l’identité `Peergos_GUUU` conservée.
+Peergos peut ainsi reconnaître une mise à jour de la version `1.0.0-cycle113`.
 
 ## Préparer les sources Peergos
 

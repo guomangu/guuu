@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ REMOVED = (
     "ffmpeg.js",
 )
 SCRIPT = '  <script defer src="vendor/ffmpeg/ffmpeg.js"></script>\n'
+RELEASE_VERSION = "1.0.1"
 SUSPENDED = """async function processMedia() {
     byId('process').disabled = true;
     byId('progress-text').textContent = 'Traitement suspendu';
@@ -71,6 +73,16 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def update_manifest_version(app: Path) -> None:
+    """Publish the compact suite as an update with the same Peergos identity."""
+    path = app / "peergos-app.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if manifest.get("displayName") != "Peergos_GUUU" or manifest.get("version") != "1.0.0-cycle113":
+        raise ValueError("The suite identity or source version changed; review the release version.")
+    manifest["version"] = RELEASE_VERSION
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
 def build_release(output: Path, *, archive: bool = False) -> Path:
     output = Path(os.path.abspath(output.expanduser()))
     if (suite._path_has_symlink_component(output) or output.exists()
@@ -91,7 +103,9 @@ def build_release(output: Path, *, archive: bool = False) -> Path:
     with tempfile.TemporaryDirectory(prefix="guuu-cycle116-", dir=output.parent) as temp:
         payload = Path(temp) / "release"
         suite.build_bundle(ROOT, payload)
-        compact_clip(payload / "upload/peergos-guuu-suite")
+        app = payload / "upload/peergos-guuu-suite"
+        update_manifest_version(app)
+        compact_clip(app)
         for source, relative in required:
             target = payload / relative
             target.parent.mkdir(parents=True, exist_ok=True)
