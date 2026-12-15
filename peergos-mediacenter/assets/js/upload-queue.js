@@ -6,15 +6,9 @@
   const DEFAULT_CHUNK_BYTES = 1 * 1024 * 1024;
   const CONSERVATIVE_CHUNK_BYTES = 256 * 1024;
   const MODERATE_CHUNK_BYTES = 512 * 1024;
-  const MIN_ADAPTIVE_CHUNK_BYTES = 64 * 1024;
-  const CHUNK_RECOVERY_STEP_BYTES = 64 * 1024;
   const MAX_UPLOAD_DUTY_CYCLE_PERCENT = 30;
   const DEFAULT_UPLOAD_DUTY_CYCLE_PERCENT = 30;
-  const PACING_SLICE_MS = 25;
-  const EVENT_LOOP_LAG_REDUCTION_THRESHOLD_MS = 50;
-  const EVENT_LOOP_LAG_RECOVERY_THRESHOLD_MS = 25;
-  const DUTY_CYCLE_RECOVERY_INTERVAL_MS = 30_000;
-  const DUTY_CYCLE_RECOVERY_STEP_PERCENT = 1;
+  const MAX_PACING_WAIT_MS = 25;
   const MAX_QUEUE_FILES = 1000;
   const MAX_QUEUE_BYTES = 2 * 1024 * 1024 * 1024 * 1024;
   const MEDIA_RESOURCE_LOCK_NAME = "guuu-media-resource-v1";
@@ -316,7 +310,7 @@
         navigatorHints.hardwareConcurrency,
         configuredChunkSize,
       );
-    let chunkSize = chunkSizeCeiling;
+    const chunkSize = chunkSizeCeiling;
     const requestedDutyCycle = Number(
       settings.uploadDutyCyclePercent
       ?? PUBLIC_LIMITS.uploadDutyCyclePercent
@@ -362,11 +356,9 @@
     let lastProgressEmit = 0;
     let progressEmitTimer = null;
     let orderRevision = 0;
-    let effectiveUploadDutyCyclePercent = deviceUploadDutyCycleCeilingPercent;
+    const effectiveUploadDutyCyclePercent = deviceUploadDutyCycleCeilingPercent;
     let lastEventLoopLagMs = 0;
-    let lastDutyCycleAdjustmentPercent = 0;
-    let responsiveSleepMsSinceRecovery = 0;
-    let responsiveSleepMsSinceChunkRecovery = 0;
+    const lastDutyCycleAdjustmentPercent = 0;
     let restoredSession = false;
     let expectedDestinationFingerprint = null;
     let activeDestinationFingerprint = null;
@@ -888,67 +880,23 @@
       }
     }
 
-    async function paceAfterUploadStep(activeDurationMs) {
-      // Timer wake delay is an event-loop responsiveness signal, not CPU
-      // measurement. Recompute the remaining target after every actual wake.
-      const paceStartedAt = now();
-      while (!pauseRequested) {
-        const desiredWaitMs = activeDurationMs * (100 / effectiveUploadDutyCyclePercent - 1);
-        const elapsedWaitMs = Math.max(0, now() - paceStartedAt);
-        const remainingMs = Math.max(0, desiredWaitMs - elapsedWaitMs);
-        if (remainingMs <= 0) break;
-        const sliceMs = Math.min(PACING_SLICE_MS, remainingMs);
-        const hiddenBeforeSleep = pageIsHidden();
-        const sleepStartedAt = now();
-        await sleep(sliceMs);
-        const actualSleepMs = Math.max(0, now() - sleepStartedAt);
-        if (hiddenBeforeSleep || pageIsHidden()) {
-          // Background timer throttling is expected and cannot identify event-loop pressure.
-          // Do not change adaptive limits or count this interval toward recovery.
-          emitProgress();
-          continue;
-        }
-        lastEventLoopLagMs = Math.max(0, actualSleepMs - sliceMs);
-        const previousDutyCyclePercent = effectiveUploadDutyCyclePercent;
-        const previousChunkSize = chunkSize;
-        if (lastEventLoopLagMs > EVENT_LOOP_LAG_REDUCTION_THRESHOLD_MS) {
-          effectiveUploadDutyCyclePercent = Math.max(1, effectiveUploadDutyCyclePercent / 2);
-          const minimumChunkSize = Math.min(MIN_ADAPTIVE_CHUNK_BYTES, chunkSizeCeiling);
-          const reducedChunkSize = Math.floor(chunkSize / 2 / MIN_ADAPTIVE_CHUNK_BYTES)
-            * MIN_ADAPTIVE_CHUNK_BYTES;
-          chunkSize = Math.max(minimumChunkSize, reducedChunkSize);
-          responsiveSleepMsSinceRecovery = 0;
-          responsiveSleepMsSinceChunkRecovery = 0;
-        } else if (lastEventLoopLagMs <= EVENT_LOOP_LAG_RECOVERY_THRESHOLD_MS) {
-          responsiveSleepMsSinceRecovery += actualSleepMs;
-          responsiveSleepMsSinceChunkRecovery += actualSleepMs;
-          if (responsiveSleepMsSinceRecovery >= DUTY_CYCLE_RECOVERY_INTERVAL_MS) {
-            effectiveUploadDutyCyclePercent = Math.min(
-              deviceUploadDutyCycleCeilingPercent,
-              effectiveUploadDutyCyclePercent + DUTY_CYCLE_RECOVERY_STEP_PERCENT,
-            );
-            responsiveSleepMsSinceRecovery -= DUTY_CYCLE_RECOVERY_INTERVAL_MS;
-          }
-          if (responsiveSleepMsSinceChunkRecovery >= DUTY_CYCLE_RECOVERY_INTERVAL_MS) {
-            chunkSize = Math.min(chunkSizeCeiling, chunkSize + CHUNK_RECOVERY_STEP_BYTES);
-            responsiveSleepMsSinceChunkRecovery -= DUTY_CYCLE_RECOVERY_INTERVAL_MS;
-          }
-        } else {
-          responsiveSleepMsSinceRecovery = 0;
-          responsiveSleepMsSinceChunkRecovery = 0;
-        }
-        if (effectiveUploadDutyCyclePercent !== previousDutyCyclePercent) {
-          lastDutyCycleAdjustmentPercent = effectiveUploadDutyCyclePercent - previousDutyCyclePercent;
-        }
-        if (
-          effectiveUploadDutyCyclePercent !== previousDutyCyclePercent
-          || chunkSize !== previousChunkSize
-        ) {
-          emit();
-        } else {
-          emitProgress();
-        }
+    async function paceAfterUploadStep(preparationMs, requestWaitMs) {
+      // The network wait already yields to the event loop. Charging it as
+      // active work would multiply latency on every block, even on an idle
+      // device. This is a cooperative wall-time estimate, not a CPU quota.
+      const targetIdleMs = preparationMs * (100 / effectiveUploadDutyCyclePercent - 1);
+      const waitMs = Math.min(MAX_PACING_WAIT_MS, Math.max(0, targetIdleMs - requestWaitMs));
+      if (pauseRequested || waitMs <= 0) return;
+      const hiddenBeforeSleep = pageIsHidden();
+      const sleepStartedAt = now();
+      await sleep(waitMs);
+      // A late timer is diagnostic only. It cannot reliably identify CPU
+      // pressure, particularly in background tabs, and never shrinks blocks
+      // or lowers the duty target for the rest of a long transfer.
+      if (!hiddenBeforeSleep && !pageIsHidden()) {
+        lastEventLoopLagMs = Math.max(0, now() - sleepStartedAt - waitMs);
       }
+      emitProgress();
     }
 
     function rememberCreatedFile(relativePath) {
@@ -1129,6 +1077,7 @@
           return false;
         }
 
+        const preparationStartedAt = now();
         const start = item.offset;
         const end = Math.min(item.size, start + chunkSize);
         const method = start === 0 ? "PUT" : "PATCH";
@@ -1145,12 +1094,15 @@
         item.lastAttempt = { start, end, method };
         item.derivedResumeRange = false;
         activeItemId = item.id;
-        const uploadStepStartedAt = now();
+        let preparationMs = 0;
+        let requestStartedAt = 0;
         let response;
         try {
           const url = client.uploadFileUrl(grant, item.relativePath);
           checkpoint("upload-attempt", item);
           emitProgress();
+          requestStartedAt = now();
+          preparationMs = Math.max(0, requestStartedAt - preparationStartedAt);
           response = await fetchImpl(url, { method, headers, body: chunk });
         } catch (error) {
           item.status = "needs-review";
@@ -1160,7 +1112,7 @@
           return false;
         }
         await cancelResponseBody(response);
-        const uploadStepDurationMs = Math.max(0, now() - uploadStepStartedAt);
+        const requestWaitMs = Math.max(0, now() - requestStartedAt);
         activeItemId = null;
 
         if (response.status === 409) {
@@ -1205,7 +1157,7 @@
           emit();
           return false;
         }
-        await paceAfterUploadStep(uploadStepDurationMs);
+        if (item.offset < item.size) await paceAfterUploadStep(preparationMs, requestWaitMs);
         if (pauseRequested) {
           item.status = "paused";
           emit();
