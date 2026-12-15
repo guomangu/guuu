@@ -21,6 +21,27 @@
     return parent ? parent + "/" + child : child;
   }
 
+  // Grant IDs identify capabilities, and selecting the same folder again can
+  // produce a new one. Only well-formed absolute paths may identify a folder
+  // across grants. Preserve case and Unicode exactly as Peergos supplies them.
+  function absoluteGrantPath(value) {
+    if (typeof value !== "string" || value.length > 8192 || !value.startsWith("/")) return null;
+    const path = value.endsWith("/") ? value.slice(0, -1) : value;
+    const segments = path.slice(1).split("/");
+    if (!segments.length || segments.some((segment) => !segment || segment.startsWith(".")
+      || /[\\\u0000-\u001f\u007f]/.test(segment))) return null;
+    return path;
+  }
+
+  function absoluteFolderPath(rootPath, relativePath) {
+    if (!rootPath) return null;
+    if (!relativePath) return rootPath;
+    const segments = relativePath.split("/");
+    if (segments.some((segment) => !segment || segment.startsWith(".")
+      || /[\\\u0000-\u001f\u007f]/.test(segment))) return null;
+    return rootPath + "/" + relativePath;
+  }
+
   function incompleteScan(reason) {
     const error = new Error(reason);
     error.code = "MEDIA_SCAN_INCOMPLETE";
@@ -324,13 +345,22 @@
     const metadataBudget = { remaining: getMetadataScanBudget() };
     const records = [];
     const visited = new Set();
+    const visitedAbsolute = new Set();
+    // Visit ancestors first so a series still owns its episodes when a
+    // season or episode folder was also selected independently.
+    const orderedGrants = validGrants.map((grant, index) => {
+      const path = absoluteGrantPath(grant.path);
+      return { grant, path, depth: path ? path.split("/").length : Infinity, index };
+    }).sort((left, right) => left.depth - right.depth || left.index - right.index);
 
-    async function walk(grant, folderPath, depth) {
-      const key = grant.grantId + "\u0000" + folderPath;
-      if (visited.has(key)) return [];
+    async function walk(grant, rootPath, folderPath, depth) {
+      const key = JSON.stringify([grant.grantId, folderPath]);
+      const absolute = absoluteFolderPath(rootPath, folderPath);
+      if (visited.has(key) || (absolute && visitedAbsolute.has(absolute))) return [];
       if (depth > MAX_DEPTH) throw scanLimitError("de profondeur");
       if (directoryCount >= MAX_DIRECTORIES) throw scanLimitError("de dossiers");
       visited.add(key);
+      if (absolute) visitedAbsolute.add(absolute);
       directoryCount += 1;
 
       let listing;
@@ -382,7 +412,7 @@
         };
         if (metadata.airDate) series.airDate = metadata.airDate;
         for (const subfolder of listing.subFolders) {
-          const descendants = await walk(grant, joinPath(folderPath, subfolder), depth + 1);
+          const descendants = await walk(grant, rootPath, joinPath(folderPath, subfolder), depth + 1);
           series.children.push(...descendants);
         }
         // Season folders are represented by seasonNumbers; children contain playable media records only.
@@ -412,15 +442,15 @@
           itemCount += 1;
         }
         for (const subfolder of listing.subFolders) {
-          const descendants = await walk(grant, joinPath(folderPath, subfolder), depth + 1);
+          const descendants = await walk(grant, rootPath, joinPath(folderPath, subfolder), depth + 1);
           current.push(...descendants);
         }
       }
       return current;
     }
 
-    for (const grant of validGrants) {
-      records.push(...await walk(grant, "", 0));
+    for (const { grant, path } of orderedGrants) {
+      records.push(...await walk(grant, path, "", 0));
     }
     return records;
   }
