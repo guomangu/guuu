@@ -22,6 +22,14 @@
     "src/components/sandbox/AppSandbox.vue": {
       "git_blob": "b14e009a1aa1ca9a1ac366063bb64821fe81bdd5",
       "sha256": "59aa9feb9ae9eb3b8d43df1bedce5ccefd3fba4460bd81f6ae9c4cec2721db90"
+    },
+    "src/views/Launcher.vue": {
+      "git_blob": "e8db142c38b11e209dd0951ca6c36052672ee081",
+      "sha256": "3dc6019eb9431071c39a71a0a97f4009ad38fc758081a2ae893352a52fd9c878"
+    },
+    "src/mixins/router/index.js": {
+      "git_blob": "55a4054317a54b4c88ee0fa96b32dfda3b55f1ee",
+      "sha256": "cac899d270935ada792b3c0e4c42ff1dfeb535de5a6b22fba4e4d9ce9ebd24a6"
     }
   }
 }

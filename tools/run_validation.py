@@ -100,6 +100,10 @@ def build_suites(
             "Peergos native JAR assembly",
             (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_assemble_peergos_native_jar"),
         ),
+        Suite(
+            "Peergos native launcher regression",
+            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_peergos_launcher_cycle119"),
+        ),
     ]
 
     if include_ingestion:

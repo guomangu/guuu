@@ -39,6 +39,7 @@ class ProjectValidationRunnerTests(unittest.TestCase):
                 "Peergos Custom Apps installation bundle",
                 "Unified Peergos Custom App suite bundle and preview",
                 "Peergos native JAR assembly",
+                "Peergos native launcher regression",
             ],
         )
         self.assertEqual(
@@ -99,6 +100,10 @@ class ProjectValidationRunnerTests(unittest.TestCase):
         self.assertEqual(
             suites[8].command,
             ("python-test", "-B", "-m", "unittest", "-v", "tests.test_assemble_peergos_native_jar"),
+        )
+        self.assertEqual(
+            suites[9].command,
+            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_peergos_launcher_cycle119"),
         )
         rendered = " ".join(" ".join(suite.command) for suite in suites)
         for excluded in (
