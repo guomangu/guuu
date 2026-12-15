@@ -13,7 +13,7 @@ Peergos attendent la décision des protections du module actif. Une absence de
 réponse lors de la sortie laisse le module ouvert. Les actions fichier et dossier
 restent disponibles dans le bac à sable habituel.
 
-Le shell `1.0.2-cycle124` doit être installé dans Peergos avec ce patch. Les
+Le shell `1.0.3-cycle124` doit être installé dans Peergos avec ce patch. Les
 fichiers modifiés pour le shell sont `assets/js/app.js`, `assets/css/app.css`
 et `peergos-app.json` sous `peergos-guuu-suite/`. Construire et importer le
 paquet complet avec `tools/package_peergos_suite.py` en conservant le même
