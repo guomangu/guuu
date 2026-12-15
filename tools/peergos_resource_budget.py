@@ -15,6 +15,7 @@ MIB = 1024**2
 MAX_SHARE_PERCENT = 30
 MIN_RUNTIME_MEMORY_BYTES = 256 * MIB
 MIN_RUNTIME_CPU_CPUS = 0.01
+MIN_JAVA_HEAP_BYTES = 64 * MIB
 
 
 class ResourceBudgetError(ValueError):
@@ -184,10 +185,10 @@ def compute_startup_assessment(
     raw_cpu_limit = min(cpu_cap, idle * cpus_available * cpu_share / 100)
     cpu_floor_applied = raw_cpu_limit < cpu_min
     cpu_limit = max(cpu_min, _round_down_cpu(raw_cpu_limit))
-    # Keep the hard cap independent of the pressure tier. The initial soft
-    # limit can be lower, and runtime adaptation may move it only up to the
-    # same fixed memory.max.
-    java_heap = _round_down_mib(memory_limit // 2)
+    # Leave room for native allocations and page cache under both the hard
+    # cap and the initial pressure threshold. This is a conservative budget,
+    # not a measurement of the application's native memory requirements.
+    java_heap = _round_down_mib(min(memory_limit // 2, memory_high * 3 // 4))
     active_processors = max(1, math.floor(cpu_limit))
     budget = ResourceBudget(
         memory_limit_bytes=memory_limit,
@@ -197,14 +198,18 @@ def compute_startup_assessment(
         java_heap_bytes=java_heap,
         java_active_processors=active_processors,
     )
-    # A 64 MiB JVM heap needs at least 128 MiB of hard memory.max. This is an
-    # existing startup constraint; report its effective-host-RAM equivalent
-    # instead of hiding the candidate when it is unmet.
+    # The heap needs both hard-cap and initial-high headroom. Report the
+    # effective host RAM needed for both constraints, including MiB rounding.
     required_hard_memory = max(memory_min, 128 * MIB)
     required_hard_memory = (required_hard_memory + MIB - 1) // MIB * MIB
-    required_available = (required_hard_memory * 100 + share_percent - 1) // share_percent
+    required_high_memory = (MIN_JAVA_HEAP_BYTES * 4 + 2) // 3
+    required_high_memory = (required_high_memory + MIB - 1) // MIB * MIB
+    required_available = max(
+        (required_hard_memory * 100 + share_percent - 1) // share_percent,
+        (required_high_memory * 100 + high_share - 1) // high_share,
+    )
     shortfall = max(0, required_available - mem_available)
-    ram_ready = memory_limit >= memory_min and java_heap >= 64 * MIB
+    ram_ready = memory_limit >= memory_min and java_heap >= MIN_JAVA_HEAP_BYTES
     cpu_ready = cpus_available >= cpu_min
     return ResourceAssessment(
         budget=budget,
