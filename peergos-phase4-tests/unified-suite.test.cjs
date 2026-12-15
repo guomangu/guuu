@@ -7,13 +7,9 @@ const vm = require('node:vm');
 const repoRoot = path.resolve(__dirname, '..');
 const moduleMap = require(path.join(repoRoot, 'peergos-guuu-suite/assets/js/modules.js'));
 const MEDIA_CENTER = 'peergos-mediacenter';
-const PDF_STUDIO = 'peergos-pdf-studio';
-const KANBAN = 'peergos-kanban';
-const CLIP_STUDIO = 'peergos-clip-studio';
-const AGENDA = 'peergos-calendar-view';
-const PODCASTER = 'peergos-podcaster';
 const COMIC_READER = 'peergos-comic-reader';
-const WIKI = 'peergos-wiki';
+const RETIRED = ['peergos-pdf-studio', 'peergos-kanban', 'peergos-clip-studio',
+  'peergos-calendar-view', 'peergos-podcaster', 'peergos-wiki'];
 
 test('native menu accepts only one exact allowlisted module ID', () => {
   for (const { id } of moduleMap.modules) {
@@ -27,18 +23,18 @@ test('native menu accepts only one exact allowlisted module ID', () => {
 
 test('native menu selection preserves safe context without forwarding arbitrary parameters', () => {
   const pgi = '0123456789abcdef0123456789abcdef';
-  const search = `?module=${WIKI}&path=${encodeURIComponent('/alice/notes.md')}&theme=&lang=fr&pgi=${pgi}&redirect=https%3A%2F%2Fother.test`;
+  const search = `?module=${MEDIA_CENTER}&path=${encodeURIComponent('/alice/movie.mp4')}&theme=&lang=fr&pgi=${pgi}&redirect=https%3A%2F%2Fother.test`;
   const id = moduleMap.requestedModule(search);
   const route = moduleMap.routeContext(search);
   const url = new URL(moduleMap.moduleUrl(id, route, `https://suite.example.test/index.html${search}`));
   assert.equal(url.origin, 'https://suite.example.test');
-  assert.equal(url.searchParams.get('path'), '/alice/notes.md');
+  assert.equal(url.searchParams.get('path'), '/alice/movie.mp4');
   assert.equal(url.searchParams.get('theme'), '');
   assert.equal(url.searchParams.get('lang'), 'fr');
   assert.equal(url.searchParams.get('pgi'), pgi);
   assert.equal(url.searchParams.has('module'), false);
   assert.equal(url.searchParams.has('redirect'), false);
-  const other = new URL(moduleMap.moduleUrl(PDF_STUDIO, route, `https://suite.example.test/index.html${search}`));
+  const other = new URL(moduleMap.moduleUrl(COMIC_READER, route, `https://suite.example.test/index.html${search}`));
   assert.equal(other.searchParams.has('path'), false, 'unrelated modules never receive the path');
 });
 
@@ -49,7 +45,7 @@ test('suite themes honor Peergos settings and system preference', () => {
   assert.equal(moduleMap.resolveTheme(null, true), 'dark');
   assert.equal(moduleMap.resolveTheme(null, false), 'light');
   const lightRoute = moduleMap.routeContext('?theme=');
-  const lightUrl = new URL(moduleMap.moduleUrl(PDF_STUDIO, moduleMap.contextForModule(PDF_STUDIO, lightRoute), 'https://suite.example.test/'));
+  const lightUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, moduleMap.contextForModule(MEDIA_CENTER, lightRoute), 'https://suite.example.test/'));
   assert.equal(lightUrl.searchParams.has('theme'), true);
   assert.equal(lightUrl.searchParams.get('theme'), '');
 });
@@ -86,13 +82,13 @@ test('browser factory resolves its own base and rejects external module origins'
   const source = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/js/modules.js'), 'utf8');
   vm.runInNewContext(source, sandbox);
   const api = sandbox.GUUUModules;
-  assert.equal(new URL(api.moduleUrl(PDF_STUDIO)).pathname, `/assets/modules/${PDF_STUDIO}/assets/index.html`);
-  assert.throws(() => api.moduleUrl(PDF_STUDIO, {}, 'https://other.example.test/'), /suite origin/);
+  assert.equal(new URL(api.moduleUrl(MEDIA_CENTER)).pathname, `/assets/modules/${MEDIA_CENTER}/assets/index.html`);
+  assert.throws(() => api.moduleUrl(MEDIA_CENTER, {}, 'https://other.example.test/'), /suite origin/);
 });
 
 test('module load verification rejects error pages, unexpected paths and other origins', () => {
   const origin = 'https://suite.example.test';
-  const expected = `${origin}/assets/modules/${PDF_STUDIO}/assets/index.html`;
+  const expected = `${origin}/assets/modules/${MEDIA_CENTER}/assets/index.html`;
   assert.equal(moduleMap.isExpectedModuleDocument(`${expected}?theme=dark`, expected, true, origin), true);
   assert.equal(moduleMap.isExpectedModuleDocument(expected, expected, false, origin), false, 'a 404 can retain the requested URL');
   assert.equal(moduleMap.isExpectedModuleDocument(`${origin}/404.html`, expected, true, origin), false);
@@ -107,11 +103,11 @@ test('module URLs resolve from root, index and preview directories', () => {
     ['https://suite.example.test/suite/', '/suite/'],
     ['https://suite.example.test/suite/index.html#home', '/suite/'],
   ]) {
-    assert.equal(new URL(moduleMap.moduleUrl(PDF_STUDIO, {}, base)).pathname, `${prefix}modules/${PDF_STUDIO}/assets/index.html`);
+    assert.equal(new URL(moduleMap.moduleUrl(MEDIA_CENTER, {}, base)).pathname, `${prefix}modules/${MEDIA_CENTER}/assets/index.html`);
   }
   const ambiguous = moduleMap.routeContext('?path=%2Falice%2Fnotes%2FREADME');
   assert.equal(ambiguous.contextKind, 'launch');
-  assert.equal(moduleMap.contextForModule(WIKI, ambiguous).path, null, 'an extensionless file is never assumed to be a writable folder');
+  assert.equal(moduleMap.contextForModule(COMIC_READER, ambiguous).path, null, 'an extensionless file is never assumed to be a writable folder');
 });
 
 test('launcher paths require an explicit file or folder choice, including dotted folders', () => {
@@ -119,11 +115,11 @@ test('launcher paths require an explicit file or folder choice, including dotted
     const launch = moduleMap.routeContext(`?path=${encodeURIComponent(path)}&theme=&lang=fr`);
     assert.equal(launch.kind, 'choice');
     assert.equal(launch.contextKind, 'launch');
-    assert.equal(moduleMap.contextForModule(PODCASTER, launch).path, null);
+    assert.equal(moduleMap.contextForModule(MEDIA_CENTER, launch).path, null);
     const folder = moduleMap.folderContext(launch);
-    assert.deepEqual(folder.modules.sort(), [PODCASTER, WIKI].sort());
-    assert.equal(moduleMap.contextForModule(WIKI, folder).path, `${path}/`);
-    assert.equal(moduleMap.contextForModule(PDF_STUDIO, folder).path, null);
+    assert.deepEqual(folder.modules, [MEDIA_CENTER]);
+    assert.equal(moduleMap.contextForModule(MEDIA_CENTER, folder).path, `${path}/`);
+    assert.equal(moduleMap.contextForModule(COMIC_READER, folder).path, null);
     assert.equal(folder.theme, '');
     assert.equal(folder.lang, 'fr');
   }
@@ -164,8 +160,8 @@ test('shell never opens a launch path before a user selects an tool or folder', 
     get('#use-folder').emit('click');
     assert.equal(frame.src, undefined, 'choosing folder mode does not open a module');
     const cards = get('#module-cards').children;
-    assert.deepEqual(cards.map((card) => card.dataset.moduleId).sort(), [PODCASTER, WIKI].sort());
-    cards.find((card) => card.dataset.moduleId === WIKI).emit('click');
+    assert.deepEqual(cards.map((card) => card.dataset.moduleId).sort(), [MEDIA_CENTER]);
+    cards.find((card) => card.dataset.moduleId === MEDIA_CENTER).emit('click');
     const url = new URL(frame.src);
     assert.equal(url.searchParams.get('path'), `${path}/`);
     assert.equal(url.searchParams.get('theme'), '');
@@ -175,13 +171,13 @@ test('shell never opens a launch path before a user selects an tool or folder', 
 
 test('only a valid Peergos sandbox identifier is forwarded to a same-origin module', () => {
   const pgi = 'aB0123456789abcdef0123456789ABCD';
-  const url = new URL(moduleMap.moduleUrl(PDF_STUDIO, { path: '/notes/a.pdf', pgi: 'ignored' },
+  const url = new URL(moduleMap.moduleUrl(MEDIA_CENTER, { path: '/notes/a.pdf', pgi: 'ignored' },
     `https://suite.example.test/index.html?pgi=${pgi}&other=private`));
   assert.equal(url.searchParams.get('pgi'), pgi);
   assert.equal(url.searchParams.has('other'), false);
   assert.equal(url.searchParams.get('path'), '/notes/a.pdf');
   for (const query of ['pgi=invalid', `pgi=${pgi}&pgi=${pgi}`, 'pgi=']) {
-    assert.throws(() => moduleMap.moduleUrl(PDF_STUDIO, {}, `https://suite.example.test/index.html?${query}`), /sandbox identifier/);
+    assert.throws(() => moduleMap.moduleUrl(MEDIA_CENTER, {}, `https://suite.example.test/index.html?${query}`), /sandbox identifier/);
   }
 });
 
@@ -210,7 +206,7 @@ test('shell dialog cancels, restores focus, prevents concurrent changes and retr
     close() { this.open = false; }
   }
   document = {
-    baseURI: 'https://suite.example.test/index.html?module=peergos-pdf-studio',
+    baseURI: 'https://suite.example.test/index.html?module=peergos-mediacenter',
     querySelector(selector) {
       if (!elements.has(selector)) elements.set(selector, new Element());
       return elements.get(selector);
@@ -221,7 +217,7 @@ test('shell dialog cancels, restores focus, prevents concurrent changes and retr
   const windowEvents = new Map();
   const parent = { postMessage(message, origin) { messages.push({ message, origin }); } };
   const window = {
-    GUUUModules: moduleMap, location: { search: '?module=peergos-pdf-studio', origin: 'https://suite.example.test' }, parent,
+    GUUUModules: moduleMap, location: { search: '?module=peergos-mediacenter', origin: 'https://suite.example.test' }, parent,
     addEventListener(type, callback) { windowEvents.set(type, callback); },
   };
   const source = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/js/app.js'), 'utf8');
@@ -235,35 +231,40 @@ test('shell dialog cancels, restores focus, prevents concurrent changes and retr
     querySelector() { return marker ? { remove() {} } : null; },
     documentElement: { style: { setProperty() {} } },
   });
-  button(PDF_STUDIO).focus();
-  assert.ok(frame.src.includes(PDF_STUDIO), 'native menu opens the requested module');
+  button(MEDIA_CENTER).focus();
+  assert.ok(frame.src.includes(MEDIA_CENTER), 'native menu opens the requested module');
+  frame.contentWindow = { MediaCenterUploadNavigation: { async navigateFromShell(action, ask) {
+    if (!await ask('Un transfert est en cours. Continuer ?')) return false;
+    action();
+    return true;
+  } } };
   frame.contentDocument = doc(true);
   frame.emit('load');
-  assert.equal(messages.at(-1).message.module, PDF_STUDIO);
+  assert.equal(messages.at(-1).message.module, MEDIA_CENTER);
   assert.equal(messages.at(-1).origin, 'https://suite.example.test');
   const receive = windowEvents.get('message');
-  await receive({ source: {}, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: KANBAN } });
-  await receive({ source: parent, origin: 'https://evil.example.test', data: { type: 'guuu-navigate', module: KANBAN } });
+  await receive({ source: {}, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: COMIC_READER } });
+  await receive({ source: parent, origin: 'https://evil.example.test', data: { type: 'guuu-navigate', module: COMIC_READER } });
   await receive({ source: parent, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: 'https://evil.example.test' } });
-  assert.ok(frame.src.includes(PDF_STUDIO), 'untrusted native messages are ignored');
-  button(KANBAN).focus();
-  const canceledNativeChange = receive({ source: parent, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: KANBAN } });
+  assert.ok(frame.src.includes(MEDIA_CENTER), 'untrusted native messages are ignored');
+  button(COMIC_READER).focus();
+  const canceledNativeChange = receive({ source: parent, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: COMIC_READER } });
   const dialog = get('#navigation-confirm');
   assert.equal(dialog.open, true);
   assert.equal(document.activeElement, get('#navigation-cancel'));
-  button(WIKI).emit('click');
+  button(MEDIA_CENTER).emit('click');
   let prevented = false;
   dialog.emit('cancel', { preventDefault() { prevented = true; } });
   await canceledNativeChange;
   assert.equal(prevented, true);
-  assert.equal(document.activeElement, button(KANBAN));
-  assert.ok(frame.src.includes(PDF_STUDIO));
-  assert.equal(messages.at(-1).message.module, PDF_STUDIO, 'cancellation restores the native selection');
-  const nativeChange = receive({ source: parent, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: KANBAN } });
+  assert.equal(document.activeElement, button(COMIC_READER));
+  assert.ok(frame.src.includes(MEDIA_CENTER));
+  assert.equal(messages.at(-1).message.module, MEDIA_CENTER, 'cancellation restores the native selection');
+  const nativeChange = receive({ source: parent, origin: 'https://suite.example.test', data: { type: 'guuu-navigate', module: COMIC_READER } });
   get('#navigation-accept').emit('click');
   await nativeChange;
-  assert.ok(frame.src.includes(KANBAN));
-  assert.equal(messages.at(-1).message.module, PDF_STUDIO, 'acknowledge only after the new module loads');
+  assert.ok(frame.src.includes(COMIC_READER));
+  assert.equal(messages.at(-1).message.module, MEDIA_CENTER, 'acknowledge only after the new module loads');
   frame.contentDocument = doc(false);
   frame.emit('load');
   assert.equal(get('#module-error').hidden, false, 'a loaded error page offers retry');
@@ -271,34 +272,33 @@ test('shell dialog cancels, restores focus, prevents concurrent changes and retr
   frame.contentDocument = doc(true);
   frame.emit('load');
   assert.equal(get('#module-error').hidden, true);
-  assert.equal(messages.at(-1).message.module, KANBAN);
+  assert.equal(messages.at(-1).message.module, COMIC_READER);
 });
 
-test('suite module map lists all eight modules once and routes ordinary contexts', () => {
-  const expected = [MEDIA_CENTER, PDF_STUDIO, KANBAN, CLIP_STUDIO, AGENDA, PODCASTER, COMIC_READER, WIKI];
-  assert.deepEqual([...moduleMap.modules].map((entry) => entry.id).sort(), [...expected].sort());
-
+test('suite lists only active modules and rejects retired associations and routes', () => {
+  assert.deepEqual(moduleMap.modules.map(entry => entry.id), [MEDIA_CENTER, COMIC_READER]);
   const landing = moduleMap.routeContext('');
   assert.equal(landing.kind, 'landing');
   assert.equal(landing.modules.length, 0);
-
   for (const [file, moduleId] of [
-    ['/alice/docs/report.pdf', PDF_STUDIO],
-    ['/alice/notes/today.ics', AGENDA],
-    ['/alice/projects/board.kanban', KANBAN],
-    ['/alice/notes/readme.MD', WIKI],
-    ['/alice/comics/issue.cbz', COMIC_READER],
-    ['/alice/audio/book.m4b', PODCASTER],
-    ['/alice/video/source.avi', CLIP_STUDIO],
+    ['/alice/video/movie.mp4', MEDIA_CENTER], ['/alice/audio/track.mp3', MEDIA_CENTER],
+    ['/alice/comics/issue.cbz', COMIC_READER], ['/alice/comics/issue.ZIP', COMIC_READER],
   ]) {
     const context = moduleMap.routeContext(`?path=${encodeURIComponent(file)}`);
     assert.equal(context.kind, 'choice', file);
     assert.deepEqual(context.modules, [moduleId], file);
-    assert.equal(context.path, file, 'Peergos path is preserved as context, not used as a URL path');
+    assert.equal(context.path, file);
+  }
+  for (const extension of ['pdf', 'ics', 'kanban', 'md', 'markdown']) {
+    assert.deepEqual(moduleMap.modulesForPath('/alice/file.' + extension), []);
+  }
+  for (const id of RETIRED) {
+    assert.equal(moduleMap.requestedModule('?module=' + id), null);
+    assert.throws(() => moduleMap.moduleUrl(id, {}, 'https://suite.example.test/'), /Unknown/);
   }
 });
 
-test('landing shell renders all eight tool cards to match navigation and count', () => {
+test('landing shell renders both active tool cards to match navigation and count', () => {
   class FakeElement {
     constructor(tag = 'div') {
       this.tagName = tag;
@@ -335,28 +335,34 @@ test('landing shell renders all eight tool cards to match navigation and count',
   vm.runInNewContext(source, { window, document, URL, URLSearchParams });
 
   const cards = elements.get('#module-cards').children;
-  assert.equal(cards.length, 8);
+  assert.equal(cards.length, 2);
   assert.deepEqual(cards.map((card) => card.dataset.moduleId).sort(), moduleMap.modules.map((entry) => entry.id).sort());
-  assert.equal(elements.get('#tool-count').textContent, '8 outils');
-  assert.equal(elements.get('#module-nav').children.length, 8);
+  assert.equal(elements.get('#tool-count').textContent, '2 outils');
+  assert.equal(elements.get('#module-nav').children.length, 2);
   assert.equal(document.documentElement.dataset.theme, 'light');
   preference.matches = true;
   onPreferenceChange();
   assert.equal(document.documentElement.dataset.theme, 'dark');
 });
 
-test('file extensions shared by modules present an explicit chooser', () => {
-  for (const file of ['/alice/video/movie.mp4', '/alice/video/movie.mkv']) {
-    const context = moduleMap.routeContext(`?path=${encodeURIComponent(file)}`);
-    assert.equal(context.kind, 'choice', file);
-    assert.deepEqual(new Set(context.modules), new Set([MEDIA_CENTER, CLIP_STUDIO]));
+test('media and comic file associations do not overlap retired tools', () => {
+  for (const file of ['/alice/video/movie.mp4', '/alice/video/movie.mkv',
+    '/alice/audio/track.mp3', '/alice/audio/track.m4a', '/alice/audio/track.ogg']) {
+    assert.deepEqual(moduleMap.routeContext(`?path=${encodeURIComponent(file)}`).modules, [MEDIA_CENTER]);
   }
+  assert.deepEqual(moduleMap.modulesForPath('/alice/comics/book.cbz'), [COMIC_READER]);
+});
 
-  for (const file of ['/alice/audio/track.mp3', '/alice/audio/track.m4a', '/alice/audio/track.ogg']) {
-    const context = moduleMap.routeContext(`?path=${encodeURIComponent(file)}`);
-    assert.equal(context.kind, 'choice', file);
-    assert.deepEqual(new Set(context.modules), new Set([MEDIA_CENTER, PODCASTER]));
-  }
+test('Media Center associations match the scanner formats', () => {
+  const scanner = fs.readFileSync(path.join(repoRoot, 'peergos-mediacenter/assets/js/scanner.js'), 'utf8');
+  const formats = ['VIDEO', 'AUDIO'].flatMap(kind => {
+    const match = scanner.match(new RegExp(`const ${kind} = new Set\\((\\[[^\\]]+\\])\\)`));
+    assert.ok(match, `scanner declares ${kind} formats`);
+    return JSON.parse(match[1]);
+  });
+  const media = moduleMap.modules.find(entry => entry.id === MEDIA_CENTER);
+  assert.deepEqual([...media.extensions].sort(), formats.sort());
+  for (const extension of formats) assert.deepEqual(moduleMap.modulesForPath('/media/file.' + extension), [MEDIA_CENTER]);
 });
 
 test('folder, unknown-file, and launch query contexts are explicit and safely forwarded', () => {
@@ -366,21 +372,12 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   assert.equal(folder.path, '/alice/Media/');
   assert.equal(folder.theme, 'light');
   assert.equal(folder.lang, 'fr-CA');
-  assert.ok(!folder.modules.includes(MEDIA_CENTER), 'Media Center does not scan a directly launched folder');
-  assert.ok(!folder.modules.includes(CLIP_STUDIO), 'Clip Studio accepts files, not folders');
-  assert.ok(!folder.modules.includes(AGENDA), 'Agenda accepts iCalendar files, not folders');
-  assert.ok(!folder.modules.includes(COMIC_READER), 'Comics accepts archives, not folders');
-  assert.ok(folder.modules.includes(WIKI));
-  assert.ok(!folder.modules.includes(PDF_STUDIO));
-  assert.ok(!folder.modules.includes(KANBAN));
-
+  assert.deepEqual(folder.modules, [MEDIA_CENTER]);
+  assert.equal(moduleMap.contextForModule(MEDIA_CENTER, folder).path, '/alice/Media/');
+  assert.equal(moduleMap.contextForModule(COMIC_READER, folder).path, null);
   const unknown = moduleMap.routeContext('?path=%2Falice%2Ffile.unknown');
   assert.equal(unknown.kind, 'choice');
   assert.deepEqual(unknown.modules, []);
-  const genericText = moduleMap.routeContext('?path=%2Falice%2Fnotes%2Fplain.txt');
-  assert.equal(genericText.kind, 'choice', 'generic Peergos text association does not guess the Markdown editor');
-  assert.deepEqual(genericText.modules, []);
-
   const context = moduleMap.routeContext(
     `?path=${encodeURIComponent('/alice/Media/a b#1.mp4')}&theme=dark&lang=fr&returnTo=https%3A%2F%2Fattacker.invalid%2F`
   );
@@ -390,33 +387,15 @@ test('folder, unknown-file, and launch query contexts are explicit and safely fo
   assert.equal(url.searchParams.get('path'), '/alice/Media/a b#1.mp4');
   assert.equal(url.searchParams.get('theme'), 'dark');
   assert.equal(url.searchParams.get('lang'), 'fr');
-  assert.equal(url.searchParams.has('returnTo'), false, 'unrecognized launch parameters are not propagated');
-
+  assert.equal(url.searchParams.has('returnTo'), false);
   const previewUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, context, 'http://127.0.0.1:18889/suite/'));
   assert.equal(previewUrl.origin, 'http://127.0.0.1:18889');
   assert.equal(previewUrl.pathname, `/suite/modules/${MEDIA_CENTER}/assets/index.html`);
-
-  const mediaContext = moduleMap.routeContext(`?path=${encodeURIComponent('/alice/Media/clip.mp4')}`);
-  const unrelatedContext = moduleMap.contextForModule(KANBAN, mediaContext);
-  assert.equal(unrelatedContext.path, null);
-  const unrelatedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, unrelatedContext, 'https://suite.example.test/'));
-  assert.equal(unrelatedModuleUrl.searchParams.has('path'), false, 'a context path is sent only to its matching tools');
-  const protectedModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, mediaContext, 'https://suite.example.test/'));
-  assert.equal(protectedModuleUrl.searchParams.has('path'), false, 'moduleUrl independently filters an unrelated route object');
-  const folderContext = moduleMap.contextForModule(KANBAN, folder);
-  assert.equal(folderContext.path, null);
-  const folderModuleUrl = new URL(moduleMap.moduleUrl(KANBAN, folderContext, 'https://suite.example.test/'));
-  assert.equal(folderModuleUrl.searchParams.has('path'), false, 'non-folder actions never receive a folder context');
-  const protectedFolderUrl = new URL(moduleMap.moduleUrl(KANBAN, folder, 'https://suite.example.test/'));
-  assert.equal(protectedFolderUrl.searchParams.has('path'), false);
-  const fallbackContext = moduleMap.contextForModule(MEDIA_CENTER, unknown);
-  assert.equal(fallbackContext.path, null);
-  const fallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, fallbackContext, 'https://suite.example.test/'));
-  assert.equal(fallbackUrl.searchParams.has('path'), false, 'unknown files cannot be opened through a guessed path');
-  const protectedFallbackUrl = new URL(moduleMap.moduleUrl(MEDIA_CENTER, unknown, 'https://suite.example.test/'));
-  assert.equal(protectedFallbackUrl.searchParams.has('path'), false);
-  const plainTextFallback = new URL(moduleMap.moduleUrl(MEDIA_CENTER, genericText, 'https://suite.example.test/'));
-  assert.equal(plainTextFallback.searchParams.has('path'), false, 'unknown text files are not leaked as an editor path');
+  for (const route of [context, folder, unknown]) {
+    const unrelated = new URL(moduleMap.moduleUrl(COMIC_READER, route, 'https://suite.example.test/'));
+    assert.equal(unrelated.searchParams.has('path'), false);
+  }
+  assert.equal(moduleMap.contextForModule(MEDIA_CENTER, unknown).path, null);
 });
 
 test('shell asks the Media Center guard before changing its active module', async () => {
@@ -443,24 +422,11 @@ test('shell asks the Media Center guard before changing its active module', asyn
   assert.deepEqual(missingGuardActions, [], 'a missing transfer guard fails closed');
 });
 
-test('shell guards Wiki edits and temporary PDF/Clip results before switching', async () => {
-  const wikiActions = [];
-  assert.equal(await moduleMap.requestModuleChange(
-    WIKI,
-    { GUUUModuleLifecycle: { navigateFromShell: async (action) => { wikiActions.push('guard'); action(); return true; } } },
-    () => wikiActions.push('change'),
-  ), true);
-  assert.deepEqual(wikiActions, ['guard', 'change']);
-
-  for (const moduleId of [PDF_STUDIO, CLIP_STUDIO]) {
-    const canceledActions = [];
-    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => canceledActions.push('change'), () => false), false);
-    assert.deepEqual(canceledActions, [], `${moduleId} can cancel before transient results are discarded`);
-
-    const approvedActions = [];
-    assert.equal(await moduleMap.requestModuleChange(moduleId, {}, () => approvedActions.push('change'), () => true), true);
-    assert.deepEqual(approvedActions, ['change'], `${moduleId} changes module only once after approval`);
-  }
+test('Comic Reader changes without a media guard and retired modules cannot be routed', async () => {
+  const actions = [];
+  assert.equal(await moduleMap.requestModuleChange(COMIC_READER, {}, () => actions.push('change')), true);
+  assert.deepEqual(actions, ['change']);
+  for (const id of RETIRED) assert.equal(moduleMap.requestedModule('?module=' + id), null);
 });
 
 function makeUploadGuardHarness({ confirm = true } = {}) {
@@ -655,13 +621,10 @@ function makeWikiLifecycleHarness({ confirm = true } = {}) {
   return { actions, document, listeners, timers, window };
 }
 
-test('Wiki shell lifecycle protects dirty edits and consumes exactly one approved beforeunload', async () => {
+test('Historical Wiki lifecycle protects dirty edits and consumes exactly one approved beforeunload', async () => {
   const canceledHarness = makeWikiLifecycleHarness({ confirm: false });
   const canceledActions = [];
-  const canceled = await moduleMap.requestModuleChange(
-    WIKI,
-    canceledHarness.window,
-    () => canceledActions.push('change'),
+  const canceled = await canceledHarness.window.GUUUModuleLifecycle.navigateFromShell(() => canceledActions.push('change'),
   );
   assert.equal(canceled, false);
   assert.deepEqual(canceledActions, []);
@@ -673,10 +636,7 @@ test('Wiki shell lifecycle protects dirty edits and consumes exactly one approve
 
   const allowedHarness = makeWikiLifecycleHarness({ confirm: true });
   const allowedActions = [];
-  const allowed = await moduleMap.requestModuleChange(
-    WIKI,
-    allowedHarness.window,
-    () => allowedActions.push('change'),
+  const allowed = await allowedHarness.window.GUUUModuleLifecycle.navigateFromShell(() => allowedActions.push('change'),
   );
   assert.equal(allowed, true);
   assert.deepEqual(allowedActions, ['change']);
@@ -689,10 +649,7 @@ test('Wiki shell lifecycle protects dirty edits and consumes exactly one approve
   assert.equal(allowedHarness.actions.confirms, 1, 'the one-shot bypass prevents a second prompt');
 
   const expiredHarness = makeWikiLifecycleHarness({ confirm: true });
-  assert.equal(await moduleMap.requestModuleChange(
-    WIKI,
-    expiredHarness.window,
-    () => {},
+  assert.equal(await expiredHarness.window.GUUUModuleLifecycle.navigateFromShell(() => {},
   ), true);
   const expireApproval = [...expiredHarness.timers.values()].at(-1);
   assert.equal(typeof expireApproval, 'function');
@@ -702,13 +659,13 @@ test('Wiki shell lifecycle protects dirty edits and consumes exactly one approve
   assert.equal(laterUnload.prevented, true, 'the bypass expires and cannot hide later dirty state');
 });
 
-test('Wiki uses the shell asynchronous confirmation and preserves dirty state on cancellation', async () => {
+test('Historical Wiki uses asynchronous confirmation and preserves dirty state on cancellation', async () => {
   const harness = makeWikiLifecycleHarness();
   let changes = 0;
-  assert.equal(await moduleMap.requestModuleChange(WIKI, harness.window, () => { changes += 1; }, async () => false), false);
+  assert.equal(await harness.window.GUUUModuleLifecycle.navigateFromShell(() => { changes += 1; }, async () => false), false);
   assert.equal(changes, 0);
   assert.equal(harness.actions.confirms, 0);
-  assert.equal(await moduleMap.requestModuleChange(WIKI, harness.window, () => { changes += 1; }, async () => true), true);
+  assert.equal(await harness.window.GUUUModuleLifecycle.navigateFromShell(() => { changes += 1; }, async () => true), true);
   assert.equal(changes, 1);
   assert.equal(harness.actions.confirms, 0);
   const event = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };

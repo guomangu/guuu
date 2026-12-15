@@ -44,8 +44,8 @@ function environment(id, options = {}) {
   return { win, parent, doc, events, messages, replacements, elements };
 }
 
-test('exactly eight native module routes, strict context and safe URL propagation', () => {
-  assert.equal(new Set(ids).size, 8);
+test('only active native module routes, strict context and safe URL propagation', () => {
+  assert.deepEqual(ids, ['peergos-mediacenter', 'peergos-comic-reader']);
   for (const id of ids) {
     const context = api.nativeContext(href(id, '&theme=dark-mode&username=alice&lang=fr&path=%2Falice%2Fsecret&write=1'));
     assert.equal(context.module, id);
@@ -62,7 +62,8 @@ test('exactly eight native module routes, strict context and safe URL propagatio
       assert.equal(url.searchParams.has('write'), false);
     }
   }
-  for (const url of ['not a URL', href('unknown'), href(ids[0], '&pgi=' + pgi),
+  for (const url of ['not a URL', href('unknown'), ...['peergos-pdf-studio', 'peergos-kanban',
+    'peergos-clip-studio', 'peergos-calendar-view', 'peergos-podcaster', 'peergos-wiki'].map(id => href(id)), href(ids[0], '&pgi=' + pgi),
     href(ids[0], '&native=1'), href(ids[0]).replace('module=' + ids[0], 'module=' + ids[1]),
     href(ids[0]).replace(pgi, 'invalid')]) assert.equal(api.nativeContext(url), null);
   assert.throws(() => api.moduleUrl(api.nativeContext(href(ids[0])), '__proto__'));
@@ -140,23 +141,13 @@ test('allowed navigation replaces the same document, exit never navigates, error
   assert.equal(new URL(e.replacements[0]).searchParams.has('path'), false);
 });
 
-test('transient tools require explicit confirmation and missing lifecycle guards fail closed', async () => {
-  const e = environment('peergos-pdf-studio');
-  api.install(e.win); e.messages.length = 0;
-  const request = e.win.message({ source: e.parent, origin: e.win.location.origin,
-    data: { type: 'guuu-exit', requestId: 7 } });
-  assert.equal(e.elements.length, 1);
-  const dialog = e.elements[0];
-  assert.equal(dialog.open, true);
-  dialog.children[2].children[0].fire('click');
-  await request;
-  assert.equal(dialog.removed, true);
-  assert.deepEqual(e.messages.at(-1)[0], { type: 'guuu-exit-result', requestId: 7, allowed: false });
-  for (const id of ['peergos-mediacenter', 'peergos-wiki']) {
-    const missing = environment(id);
-    api.install(missing.win);
-    await missing.win.message({ source: missing.parent, origin: missing.win.location.origin,
+test('Media Center requires its guard and Comics exits without a transfer guard', async () => {
+  for (const [id, allowed] of [['peergos-mediacenter', false], ['peergos-comic-reader', true]]) {
+    const e = environment(id);
+    api.install(e.win); e.messages.length = 0;
+    await e.win.message({ source: e.parent, origin: e.win.location.origin,
       data: { type: 'guuu-exit', requestId: 8 } });
-    assert.equal(missing.messages.at(-1)[0].allowed, false);
+    assert.deepEqual(e.messages.at(-1)[0], { type: 'guuu-exit-result', requestId: 8, allowed });
+    assert.deepEqual(e.replacements, []);
   }
 });
