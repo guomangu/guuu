@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -199,6 +200,17 @@ def bootstrapped(log_path: Path) -> bool:
     return b"Peergos user identity hash:" in tail
 
 
+def is_loopback_listener(host: str) -> bool:
+    """Accept the requested IPv4 address, IPv6 loopback, and its mapped form."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return str(address) in ("127.0.0.1", "::1")
+
+
 def owns_listener(unit: str, port: int) -> bool:
     """Confirm the HTTP listener belongs to this scope before probing it."""
     try:
@@ -209,20 +221,7 @@ def owns_listener(unit: str, port: int) -> bool:
         group = result.stdout.strip()
         if not group.startswith("/") or ".." in PurePosixPath(group).parts or PurePosixPath(group).name != unit:
             return False
-        pids = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cgroup.procs").read_text().split()
-        inodes = set()
-        for pid in pids:
-            try:
-                for fd in (Path("/proc") / pid / "fd").iterdir():
-                    try:
-                        target = os.readlink(fd)
-                        if target.startswith("socket:[") and target.endswith("]"):
-                            inodes.add(target[8:-1])
-                    except OSError:
-                        pass
-            except OSError:
-                pass
-        found = False
+        listeners = []
         for family, table in ((socket.AF_INET, "/proc/net/tcp"), (socket.AF_INET6, "/proc/net/tcp6")):
             for line in Path(table).read_text().splitlines()[1:]:
                 fields = line.split()
@@ -232,10 +231,32 @@ def owns_listener(unit: str, port: int) -> bool:
                 words = [int(address[i:i + 8], 16) for i in range(0, len(address), 8)]
                 packed = b"".join(struct.pack("=I", word) for word in words)
                 host = socket.inet_ntop(family, packed)
-                if host not in ("127.0.0.1", "::1") or fields[9] not in inodes:
-                    raise QAError("Le port HTTP est occupé hors du scope de recette.")
-                found = True
-        return found
+                if not is_loopback_listener(host):
+                    raise QAError("Adresse d’écoute HTTP non autorisée pour la recette.")
+                listeners.append(fields[9])
+        if not listeners:
+            return False
+        # A listener can appear between reading the process list and the
+        # socket table. Refresh the scope's descriptors once before refusing.
+        for attempt in range(2):
+            pids = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cgroup.procs").read_text().split()
+            inodes = set()
+            for pid in pids:
+                try:
+                    for fd in (Path("/proc") / pid / "fd").iterdir():
+                        try:
+                            target = os.readlink(fd)
+                            if target.startswith("socket:[") and target.endswith("]"):
+                                inodes.add(target[8:-1])
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+            if all(inode in inodes for inode in listeners):
+                return True
+            if attempt == 0:
+                time.sleep(0.1)
+        raise QAError("Socket HTTP présent, mais inode non détenu par le scope de recette.")
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return False
 
