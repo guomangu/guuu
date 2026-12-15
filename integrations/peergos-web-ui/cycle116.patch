@@ -1,5 +1,5 @@
 diff --git a/assets/apps/sandbox/sandbox.js b/assets/apps/sandbox/sandbox.js
-index 35c24e74ef89bc8b21182deb0eb001ca64c35285..9f6b85c1c67d0f649a042e99a1372d5bfa870e3c 100644
+index 35c24e74ef89bc8b21182deb0eb001ca64c35285..e1c91a858ce21cbc4b9ee26a067278b83a1c4f06 100644
 --- a/assets/apps/sandbox/sandbox.js
 +++ b/assets/apps/sandbox/sandbox.js
 @@ -7,11 +7,26 @@ var portReinitPending = false;
@@ -29,6 +29,15 @@ index 35c24e74ef89bc8b21182deb0eb001ca64c35285..9f6b85c1c67d0f649a042e99a1372d5b
        if (tileMode && appFrame != null && e.source === appFrame.contentWindow) {
            if (e.origin === window.location.origin && mainWindow != null)
                relayFromTile(e.data);
+@@ -23,7 +38,7 @@ let msgHandler = function (e) {
+       // origin to the location of this document. If we get a message from an
+       // unexpected host, ignore the message entirely.
+       let parentDomain = window.location.host.substring(window.location.host.indexOf(".")+1)
+-      if (e.origin !== (window.location.protocol + "//" + parentDomain))
++      if (e.origin !== (window.location.protocol + "//" + parentDomain) || e.source !== window.parent)
+           return;
+       mainWindow = e.source;
+       origin = e.origin;
 @@ -32,6 +47,9 @@ let msgHandler = function (e) {
        } else if (e.data.type == "init") {
            load(e.data.appName, e.data.appPath, e.data.allowBrowsing, e.data.theme, e.data.chatId,
