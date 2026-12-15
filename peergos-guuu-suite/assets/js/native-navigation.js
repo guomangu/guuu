@@ -8,16 +8,7 @@
 })(typeof window === 'object' ? window : null, function createNativeNavigation() {
   'use strict';
 
-  const moduleIds = Object.freeze([
-    'peergos-mediacenter', 'peergos-pdf-studio', 'peergos-kanban',
-    'peergos-clip-studio', 'peergos-calendar-view', 'peergos-podcaster',
-    'peergos-comic-reader', 'peergos-wiki',
-  ]);
-  const transientModules = new Set(['peergos-pdf-studio', 'peergos-clip-studio']);
-  const names = Object.freeze({
-    'peergos-pdf-studio': 'PDF Studio',
-    'peergos-clip-studio': 'Clip Studio',
-  });
+  const moduleIds = Object.freeze(['peergos-mediacenter', 'peergos-comic-reader']);
   const isModule = (id) => typeof id === 'string' && moduleIds.includes(id);
   const isRequestId = (id) => Number.isSafeInteger(id) && id > 0;
 
@@ -126,13 +117,10 @@
     }
 
     async function allowLeave() {
-      if (context.module === 'peergos-mediacenter' || context.module === 'peergos-wiki') {
-        const guard = context.module === 'peergos-mediacenter' ? win.MediaCenterUploadNavigation : win.GUUUModuleLifecycle;
+      if (context.module === 'peergos-mediacenter') {
+        const guard = win.MediaCenterUploadNavigation;
         if (!guard || typeof guard.navigateFromShell !== 'function') return false;
         return Boolean(await guard.navigateFromShell(() => {}, ask));
-      }
-      if (transientModules.has(context.module)) {
-        return Boolean(await ask(names[context.module] + ' peut contenir des résultats ou des sélections locaux. Enregistrez ou exportez ce que vous souhaitez conserver avant de quitter. Continuer ?'));
       }
       return true;
     }

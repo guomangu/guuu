@@ -199,7 +199,16 @@
   }
 
   const appLinks = typeof nav.querySelectorAll === 'function' ? nav.querySelectorAll('a[data-app-link]') : [];
+  const paths = { 'media-center': '/', 'comic-reader': '/apps/comic-reader/' };
   appLinks.forEach((link) => {
+    // Ignore stale links to retired tools or other origins.
+    let target;
+    try { target = new URL(link.href, window.location.href); } catch { link.remove(); return; }
+    if (!Object.prototype.hasOwnProperty.call(paths, link.dataset.appLink) ||
+        target.origin !== window.location.origin || target.pathname !== paths[link.dataset.appLink]) {
+      link.remove();
+      return;
+    }
     link.addEventListener('click', (event) => {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       if (link.target && link.target !== '_self' || link.hasAttribute('download')) return;
