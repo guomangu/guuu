@@ -1888,9 +1888,12 @@ test('failed Kanban imports stay read-only, never autosave a blank board, and re
   assert.ok(Number.isFinite(privatePayload.updatedAt));
 });
 
-test('Kanban still creates an empty private board when boards.json is genuinely missing', async () => {
+test('Kanban creates private data only after an edit when boards.json is missing', async () => {
   const privateBoard = kanbanAppHarness({ privateStatus: 404 });
   await privateBoard.initialize();
+  assert.deepEqual(privateBoard.fetchCalls.map((request) => request.method), ['GET'], 'opening an empty board does not write');
+  await privateBoard.elements.get('#add-column').dispatch('click');
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(privateBoard.fetchCalls.map((request) => request.method), ['GET', 'PUT']);
   assert.equal(privateBoard.fetchCalls[1].url, 'https://api.guuu.test/peergos-api/v0/data/boards.json');
   assert.ok(JSON.parse(privateBoard.fetchCalls[1].body).board.columns.length > 0);
@@ -1948,7 +1951,13 @@ function podcasterElement(tagName = 'div') {
     replaceChildren(...nodes) { this.children = [...nodes]; },
     setAttribute(name, value) { this.attributes.set(name, String(value)); },
     load() { this.loadCalls = (this.loadCalls || 0) + 1; },
-    play() { this.playCalls += 1; this.paused = false; return { catch() {} }; },
+    play() {
+      this.playCalls += 1;
+      this.paused = false;
+      this.ended = false;
+      for (const callback of listeners.get('play') || []) callback({ target: this });
+      return { catch() {} };
+    },
     pause() { this.paused = true; },
   };
 }
