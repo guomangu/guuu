@@ -17,7 +17,7 @@ PATCH = ROOT / "integrations/peergos-web-ui/cycle116.patch"
 PATCHES = {
     "116": (PATCH, "e7b7529c2649a1debb4423aee0c8eb468d5b65b448bd5794bf5258817b3e19b9"),
     "119": (ROOT / "integrations/peergos-web-ui/cycle119.patch",
-            "2492b65869fb81234e55710f827fef9fa596cffa5de674a62324439e356589e0"),
+            "5f68e302e2cb4693177d96ddfc1f105d10559747a4026386e67ecdad0cbb5ed0"),
 }
 
 
