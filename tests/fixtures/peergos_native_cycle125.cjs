@@ -123,19 +123,30 @@ test('native Vue view correlates navigation and exit results and releases only a
   const handler = method('messageHandler', {clearTimeout: t => cleared.push(t),
     document: {getElementById: () => ({contentWindow: frame})}});
   const ctx = {inline: true, isGuuuSuite: true, guuuNavigationRequest: 7, guuuNavigationTimer: 70,
-    guuuExitRequest: 8, guuuExitTimer: 80, guuuCurrentModule: ids[0],
+    guuuExitRequest: 8, guuuExitTimer: 80, guuuCurrentModule: ids[0], guuuNavigationTarget: ids[1],
     frameDomain: () => 'https://sandbox.guuu.fr', $emit: (...args) => emitted.push(args)};
   const send = (source, origin, data) => handler.call(ctx, {source, origin, data});
   send({}, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 8, allowed: true});
   send(frame, 'null', {action: 'guuu-exit-result', requestId: 8, allowed: true});
   send(frame, ctx.frameDomain(), {action: 'guuu-navigate-result', requestId: 6, module: ids[1], allowed: true});
+  // A correct request ID from the wrong module cannot acknowledge the request,
+  // disable its timeout, or change the current view.
+  send(frame, ctx.frameDomain(), {action: 'guuu-navigate-pending', requestId: 7, module: ids[2]});
+  send(frame, ctx.frameDomain(), {action: 'guuu-navigate-result', requestId: 7, module: ids[2], allowed: true});
+  send(frame, ctx.frameDomain(), {action: 'guuu-navigate-result', requestId: 7, module: ids[1], allowed: 'true'});
   send(frame, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 8, allowed: 'true'});
+  assert.equal(ctx.guuuNavigationRequest, 7);
+  assert.equal(ctx.guuuNavigationTarget, ids[1]);
+  assert.equal(ctx.guuuNavigationTimer, 70);
+  assert.equal(ctx.guuuReady, undefined);
   assert.deepEqual(cleared, []); assert.deepEqual(emitted, []);
   send(frame, ctx.frameDomain(), {action: 'guuu-navigate-pending', requestId: 7, module: ids[1]});
   assert.equal(ctx.guuuNavigationRequest, 7);
   assert.equal(ctx.guuuNavigationTimer, null);
   send(frame, ctx.frameDomain(), {action: 'guuu-navigate-result', requestId: 7, module: ids[1], allowed: true});
-  assert.equal(ctx.guuuNavigationRequest, null); assert.equal(ctx.guuuReady, false);
+  assert.equal(ctx.guuuNavigationRequest, null); assert.equal(ctx.guuuNavigationTarget, null);
+  assert.equal(ctx.guuuReady, false);
+  send(frame, ctx.frameDomain(), {action: 'guuu-navigate-result', requestId: 7, module: ids[1], allowed: true});
   send(frame, ctx.frameDomain(), {action: 'guuu-exit-pending', requestId: 8});
   assert.equal(ctx.guuuExitRequest, 8); assert.equal(ctx.guuuExitTimer, null);
   send(frame, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 8, allowed: false});
@@ -144,6 +155,33 @@ test('native Vue view correlates navigation and exit results and releases only a
   send(frame, ctx.frameDomain(), {action: 'guuu-exit-result', requestId: 8, allowed: true});
   assert.equal(emitted.length, 1);
   assert.deepEqual(cleared, [70, null, 80, null]);
+});
+
+test('navigation timeout clears only the matching request and target', () => {
+  const timers = [], cleared = [], sent = [], errors = [];
+  const frame = {contentWindow: {postMessage: (...args) => sent.push(plain(args))}};
+  const globals = {document: {getElementById: () => frame},
+    clearTimeout: id => cleared.push(id), setTimeout: (fn, delay) => {
+      assert.equal(delay, 20000); timers.push(fn); return timers.length;
+    }};
+  const flush = method('flushGuuuNavigation', globals);
+  const ctx = {guuuReady: true, guuuQueuedExit: false, guuuQueuedNavigation: ids[1],
+    guuuNavigationSequence: 6, guuuNavigationRequest: null, guuuNavigationTarget: null,
+    guuuNavigationTimer: null, frameDomain: () => 'https://sandbox.guuu.fr',
+    showError: text => errors.push(text)};
+  flush.call(ctx);
+  assert.equal(ctx.guuuNavigationRequest, 7);
+  assert.equal(ctx.guuuNavigationTarget, ids[1]);
+  assert.deepEqual(sent, [[{type: 'guuu-navigate', module: ids[1], requestId: 7}, ctx.frameDomain()]]);
+  // An old timer must never clear a newer request.
+  ctx.guuuNavigationRequest = 8; ctx.guuuNavigationTarget = ids[2];
+  timers[0]();
+  assert.equal(ctx.guuuNavigationRequest, 8); assert.equal(ctx.guuuNavigationTarget, ids[2]);
+  assert.deepEqual(errors, []);
+  ctx.guuuNavigationRequest = 7; ctx.guuuNavigationTarget = ids[1];
+  timers[0]();
+  assert.equal(ctx.guuuNavigationRequest, null); assert.equal(ctx.guuuNavigationTarget, null);
+  assert.equal(errors.length, 1);
 });
 
 test('patched StreamSaver does not open a download iframe for registration acknowledgements', () => {
