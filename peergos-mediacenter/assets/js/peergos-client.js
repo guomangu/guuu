@@ -851,6 +851,51 @@
     return grantUrl(grantId, relativePath);
   }
 
+  // Peergos serves a file the app was opened on at its workspace path. The
+  // /peergos-api/v0/folder endpoint is reserved for explicit folder grants.
+  // Prefixing a chosen file path with the API root makes the sandbox look for
+  // an asset named "peergos-api/v0/..." instead of the selected file.
+  function chosenFileUrl(path, pageHref) {
+    if (typeof path !== "string" || path.length > 2048 || !path.startsWith("/") || path.startsWith("//") || path.endsWith("/")) {
+      throw new TypeError("Invalid chosen Peergos file path");
+    }
+    const segments = safeSegments(path.slice(1), "chosen file path");
+    if (segments.length < 2) throw new TypeError("Invalid chosen Peergos file path");
+    const page = new URL(pageHref);
+    if (!["http:", "https:"].includes(page.protocol) || page.username || page.password) {
+      throw new TypeError("Invalid Peergos page URL");
+    }
+    return new URL("/" + segments.map(encodeURIComponent).join("/"), page.origin).href;
+  }
+
+  // A media element hides HTTP statuses from its error event. A bounded HEAD
+  // probe after failure distinguishes access/worker problems from codec errors
+  // without downloading or buffering the media file.
+  async function probeFile(url) {
+    let timer;
+    let controller;
+    try {
+      const page = new URL(root.location.href);
+      const target = new URL(url, page.href);
+      const api = new URL(API_ROOT, page.href);
+      if (!["http:", "https:"].includes(target.protocol) || target.username || target.password
+          || (target.origin !== page.origin && target.origin !== api.origin)) return 0;
+      if (typeof root.AbortController === "function") {
+        controller = new root.AbortController();
+        timer = root.setTimeout(() => controller.abort(), 10000);
+      }
+      const response = await request(target.href, {
+        method: "HEAD",
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      return response.status;
+    } catch (error) {
+      return 0;
+    } finally {
+      if (timer !== undefined) root.clearTimeout(timer);
+    }
+  }
+
   function dataUrl(name) {
     if (typeof name !== "string" || !DATA_FILES.has(name)) throw new TypeError("Unsupported private app data file");
     return API_ROOT + "/data/" + name;
@@ -947,6 +992,8 @@
     listUploadFolder,
     readFile,
     fileUrl,
+    chosenFileUrl,
+    probeFile,
     getDataBudget,
     getApiResponseBudget,
     getMetadataFileBudget,
