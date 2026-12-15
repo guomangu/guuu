@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T03:46:12+01:00_
+_Dernière mise à jour : 2026-12-15T05:42:52+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -270,5 +270,9 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Construction sur checkout indépendant, SHA-256 reproduite, 29 965 entrées comparées, six ressources web modifiées et aucune classe. AddSri 15 pages et 75 références sans erreur, 9 suites de validation passent. Déploiement et validation en ligne distincts.
 - [x] **Cycle 119 — Lancement direct de GUUU et contrôle des chemins** (`DONE` — 2026-12-15T03:26:58+01:00)
   - Correctif limité à GUUU pour lancer la tuile sans créer de fichier et accepter les associations fichier/dossier avec permissions. JAR candidat construit et comparé, 10/10 suites passent. Sur guuu.fr la version 1.0.1 est installée, le lancement initial échoue avec la configuration précédente. DNS public du sous-domaine exact NXDOMAIN, vérification interactive complète encore nécessaire.
-- [-] **Cycle 120 — Validation en production de la suite native** (`BLOCKED` — 2026-12-15T03:46:12+01:00)
-  - Menu et huit modules validés dans BrowserOS Neo sur une instance isolée. Extension 1.0.1 installée sur guuu.fr. Le DNS public du sous-domaine d’isolation répond NXDOMAIN et le serveur stable reste en place. Reprise après configuration DNS wildcard, TLS et routage Host vers 8888, puis déploiement réversible du candidat 119 et validation S3. Rapport QA_CYCLE120.md.
+- [x] **Cycle 120 — Validation en production de la suite native** (`DONE` — 2026-12-15T05:42:52+01:00)
+  - Blocage DNS résolu par la configuration wildcard. Les huit modules ont ensuite été vérifiés sur guuu.fr au cycle 122.
+- [x] **Cycle 121 — Préparer le déploiement avec DNS wildcard** (`DONE` — 2026-12-15T05:42:52+01:00)
+  - QA intégrée sur main, quatre workers synchronisés, 10/10 suites réussies, JAR et patch vérifiés. Revue BrowserOS isolée complète et runbook intégrés.
+- [x] **Cycle 122 — Mise en service et vérification sur guuu.fr** (`DONE` — 2026-12-15T05:42:52+01:00)
+  - Candidat 119 déployé avec sauvegarde cohérente et retour arrière conservé. DNS/TLS wildcard et huit modules vérifiés dans BrowserOS sur guuu.fr. Aller-retour Drive synthétique 2 Mio SHA-256 identique, trois blocs S3 récents relus et contrôlés. Corrélation temporelle des blocs uniquement, redémarrage complet non testé. Services systemd actifs et activés, 10/10 suites après ajout des tests du superviseur.

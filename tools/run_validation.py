@@ -102,7 +102,8 @@ def build_suites(
         ),
         Suite(
             "Peergos native launcher regression",
-            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_peergos_launcher_cycle119"),
+            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_peergos_launcher_cycle119",
+             "tests.test_peergos_release_runner"),
         ),
     ]
 
