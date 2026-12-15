@@ -388,5 +388,9 @@ class PeergosUnifiedSuitePermissionAuditTests(unittest.TestCase):
         )
 
 
+# Keep the offline Cycle 116 checks in the existing validation suite.
+from tests.test_peergos_cycle116 import Cycle116Tests
+
+
 if __name__ == "__main__":
     unittest.main()
