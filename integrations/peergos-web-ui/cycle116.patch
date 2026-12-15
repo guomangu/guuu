@@ -1,0 +1,364 @@
+diff --git a/assets/apps/sandbox/sandbox.js b/assets/apps/sandbox/sandbox.js
+index 35c24e74ef89bc8b21182deb0eb001ca64c35285..e1c91a858ce21cbc4b9ee26a067278b83a1c4f06 100644
+--- a/assets/apps/sandbox/sandbox.js
++++ b/assets/apps/sandbox/sandbox.js
+@@ -7,11 +7,26 @@ var portReinitPending = false;
+ // Set when the host is the feed rather than the full app: the page loaded is the app's tile,
+ // and the only messages that cross between it and the host are the tile's own.
+ var tileMode = false;
++// Keep this list aligned with the GUUU suite manifest and shell.
++var guuuModuleIds = ['peergos-mediacenter', 'peergos-pdf-studio', 'peergos-kanban',
++    'peergos-clip-studio', 'peergos-calendar-view', 'peergos-podcaster',
++    'peergos-comic-reader', 'peergos-wiki'];
++function isGuuuModule(id) { return typeof id === 'string' && guuuModuleIds.includes(id); }
++function isGuuuSandbox() { return !tileMode && lastLoadParams && lastLoadParams[0] === 'peergos_guuu'; }
+ // Which sandbox this is, to the service worker every sandbox of this app shares. Kept across a
+ // re-registration so the document already loaded still names it.
+ var instanceId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+ let msgHandler = function (e) {
+       let appFrame = document.getElementById("appSandboxId");
++      // Only the suite's own frame can acknowledge navigation. The host can
++      // request navigation, but the app decides whether its guards allow it.
++      if (isGuuuSandbox() && appFrame != null && e.source === appFrame.contentWindow &&
++          e.origin === window.location.origin) {
++          if (e.data && e.data.type === 'guuu-module' &&
++              (e.data.module === '' || isGuuuModule(e.data.module)) && mainWindow != null)
++              mainWindow.postMessage({action: 'guuu-module', module: e.data.module}, origin);
++          return;
++      }
+       if (tileMode && appFrame != null && e.source === appFrame.contentWindow) {
+           if (e.origin === window.location.origin && mainWindow != null)
+               relayFromTile(e.data);
+@@ -23,7 +38,7 @@ let msgHandler = function (e) {
+       // origin to the location of this document. If we get a message from an
+       // unexpected host, ignore the message entirely.
+       let parentDomain = window.location.host.substring(window.location.host.indexOf(".")+1)
+-      if (e.origin !== (window.location.protocol + "//" + parentDomain))
++      if (e.origin !== (window.location.protocol + "//" + parentDomain) || e.source !== window.parent)
+           return;
+       mainWindow = e.source;
+       origin = e.origin;
+@@ -32,6 +47,9 @@ let msgHandler = function (e) {
+       } else if (e.data.type == "init") {
+           load(e.data.appName, e.data.appPath, e.data.allowBrowsing, e.data.theme, e.data.chatId,
+             e.data.username, e.data.props, e.data.lang);
++      } else if (e.data.type === 'guuu-navigate' && isGuuuSandbox() && e.source === window.parent &&
++                 isGuuuModule(e.data.module) && appFrame != null && appFrame.contentWindow != null) {
++          appFrame.contentWindow.postMessage({type: 'guuu-navigate', module: e.data.module}, window.location.origin);
+       } else if(e.data.type == "respondToLoadedChunk") {
+         respondToLoadedChunk(e.data.bytes);
+       } else if (e.data.type == "setTheme" && tileMode) {
+@@ -119,6 +137,19 @@ function load(appName, appPath, allowBrowsing, theme, chatId, username, props, l
+                 if (props.isPathWritable == true) {
+                     path = path + '&isPathWritable=' + props.isPathWritable;
+                 }
++                if (appName === 'peergos_guuu') {
++                    // Encode suite context as data, and accept only known module IDs.
++                    let query = new URLSearchParams();
++                    if (appPath.length > 0) query.set('path', appPath);
++                    query.set('theme', theme == null ? '' : theme);
++                    if (chatId.length > 0) query.set('chatId', chatId);
++                    query.set('username', username);
++                    query.set('pgi', instanceId);
++                    if (lang) query.set('lang', lang);
++                    if (props.isPathWritable == true) query.set('isPathWritable', 'true');
++                    if (isGuuuModule(props.guuuModule)) query.set('module', props.guuuModule);
++                    path = '?' + query.toString();
++                }
+                 if (tileMode) {
+                     let src = tileSrc(props, theme, username, lang);
+                     if (src != null)
+@@ -172,4 +203,4 @@ function sendPingRequest(url) {
+         console.log('sendPingRequest-onerror. error:' + e.toString());
+     };
+     req.send();
+-}
+\ No newline at end of file
++}
+diff --git a/src/components/App.vue b/src/components/App.vue
+index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..4df71c42bae5a01218836c9b25b76a5c68b0bd35 100644
+--- a/src/components/App.vue
++++ b/src/components/App.vue
+@@ -9,7 +9,10 @@
+ 		<component v-if="showModal" :is="currentModal"></component>
+ 
+ 		<!-- navigation -->
+-		<AppNavigation v-if="isLoggedIn" />
++		<AppNavigation v-if="isLoggedIn" @open-guuu-module="openGuuuModule" />
++        <AppSandbox v-if="guuuSidebarOpen && isLoggedIn" ref="guuuSandbox"
++            :sandboxAppName="guuuAppName" :guuuModule="guuuInitialModule"
++            @hide-app-sandbox="guuuSidebarOpen = false" />
+ 
+ 		<!-- needs restyle -->
+ 		<section v-if="isSecretLink && this.context == null">
+@@ -191,6 +194,8 @@ const Sync = require("../views/Sync.vue");
+ const Mount = require("../views/Mount.vue");
+ 
+ const ServerMessages = require("./ServerMessages.vue");
++const AppSandbox = require("./sandbox/AppSandbox.vue");
++const guuuSuite = require("../guuu-suite.js");
+ 
+ const routerMixins = require("../mixins/router/index.js");
+ const launcherMixin = require("../mixins/launcher/index.js");
+@@ -200,6 +205,7 @@ const i18n = require("../i18n/index.js");
+ 
+ module.exports = {
+ 	components: {
++		AppSandbox,
+ 		Toaster,
+ 	    AppIcon,
+ 		DialogClose,
+@@ -239,6 +245,9 @@ module.exports = {
+ 
+ 	data() {
+ 		return {
++		    guuuSidebarOpen: false,
++            guuuAppName: guuuSuite.appName,
++            guuuInitialModule: '',
+ 		    token: "",
+                     showLinkPassword: false,
+                     // the reason a secret link could not be opened, shown in place of the loading page
+@@ -299,6 +308,12 @@ module.exports = {
+ 	mixins: [routerMixins, sandboxAppMixins, launcherMixin, i18n, localServer, UriDecoder, offlineMixin],
+ 
+ 	watch: {
++        isLoggedIn(loggedIn) {
++            if (!loggedIn) {
++                this.guuuSidebarOpen = false;
++                this.guuuInitialModule = '';
++            }
++        },
+ 	    offline(isOffline) {
+ 		clearTimeout(this.offlineProbeTimer);
+ 		if (! isOffline)
+@@ -382,6 +397,16 @@ module.exports = {
+     },
+ 
+ 	methods: {
++        openGuuuModule(id) {
++            if (!guuuSuite.isModule(id) || !guuuSuite.installed(this.$store.state.sandboxedApps?.appsInstalled))
++                return;
++            if (this.guuuSidebarOpen) {
++                this.$refs.guuuSandbox?.navigateGuuuModule(id);
++                return;
++            }
++            this.guuuInitialModule = id;
++            this.guuuSidebarOpen = true;
++        },
+         onCoarsePointerChange(e) {
+             this.$store.commit("SET_COARSE_POINTER", e.matches);
+         },
+diff --git a/src/components/navigation/AppNavigation.vue b/src/components/navigation/AppNavigation.vue
+index fbea48061e6919c07d87d87c9b796d46cd02686e..3361bddcef1aee5e618e8b80fe0921b02af66aec 100644
+--- a/src/components/navigation/AppNavigation.vue
++++ b/src/components/navigation/AppNavigation.vue
+@@ -15,6 +15,7 @@
+ 
+ 		<ul class="nav-list">
+             <MenuItem :label="translate('APPNAV.LAUNCHER')" icon="launcher" view="Launcher" />
++            <GuuuSuiteMenu v-if="guuuInstalled" @open-guuu-module="$emit('open-guuu-module', $event)" />
+ 			<MenuItem :label="translate('APPNAV.DRIVE')" icon="folder" view="Drive" />
+             <MenuItem :label="translate('APPNAV.SHAREDWITH')" icon="shared" view="SharedWith" />
+             <MenuItem :label="translate('APPNAV.SYNC')" icon="sync" view="Sync"/>
+@@ -36,6 +37,8 @@
+ const AppButton = require("../AppButton.vue");
+ const AppIcon = require("../AppIcon.vue");
+ const MenuItem = require('./NavigationMenuItem.vue');
++const GuuuSuiteMenu = require('./GuuuSuiteMenu.vue');
++const guuuSuite = require('../../guuu-suite.js');
+ const NavigationStorage = require('./NavigationStorage.vue');
+ const loopback = require("../../mixins/loopback/index.js");
+ const lockPage = require("../dialog/page-lock.js");
+@@ -46,8 +49,10 @@ module.exports = {
+ 	    AppButton,
+     	AppIcon,
+ 		MenuItem,
++        GuuuSuiteMenu,
+ 		NavigationStorage,
+ 	},
++        emits: ['open-guuu-module'],
+         mixins:[i18n],
+         mounted: function() {
+                 // a phone's panel starts closed however the last desktop session left it:
+@@ -71,6 +76,10 @@ module.exports = {
+ 		},
+ 	},
+ 	computed: {
++        guuuInstalled() {
++            const apps = this.$store.state.sandboxedApps;
++            return apps != null && guuuSuite.installed(apps.appsInstalled);
++        },
+ 		isOpen() {
+ 			return this.$store.state.isSidebarOpen;
+ 		},
+@@ -149,6 +158,7 @@ module.exports = {
+ 	flex-direction: column;
+ 	min-height: 0;
+ }
++.app-navigation.expanded .nav-list { overflow-y: auto; }
+ 
+ 
+ 
+diff --git a/src/components/navigation/GuuuSuiteMenu.vue b/src/components/navigation/GuuuSuiteMenu.vue
+new file mode 100644
+index 0000000000000000000000000000000000000000..c136b357712a760d5c6b44707cb2e946b8365d30
+--- /dev/null
++++ b/src/components/navigation/GuuuSuiteMenu.vue
+@@ -0,0 +1,35 @@
++<template>
++    <li class="guuu-suite-menu">
++        <details>
++            <summary><AppIcon icon="launcher" class="menu__icon"/><span class="menu__name">GUUU</span></summary>
++            <ul aria-label="GUUU">
++                <li v-for="module in modules" :key="module.id">
++                    <button type="button" @click="$emit('open-guuu-module', module.id)">{{ module.title }}</button>
++                </li>
++            </ul>
++        </details>
++    </li>
++</template>
++
++<script>
++const AppIcon = require('../AppIcon.vue');
++const suite = require('../../guuu-suite.js');
++module.exports = {
++    components: {AppIcon},
++    emits: ['open-guuu-module'],
++    data() { return {modules: suite.modules}; },
++};
++</script>
++
++<style>
++.guuu-suite-menu { list-style: none; color: var(--color-2); }
++.guuu-suite-menu summary { cursor: pointer; display: flex; align-items: center; min-height: 44px; padding: 0 16px; }
++.guuu-suite-menu .menu__icon { width: 32px; height: 32px; flex-shrink: 0; }
++.guuu-suite-menu ul { padding: 0 8px; margin: 0; list-style: none; }
++.guuu-suite-menu button { width: 100%; padding: 8px; color: inherit; background: transparent; border: 0; text-align: left; cursor: pointer; }
++.guuu-suite-menu button:hover, .guuu-suite-menu button:focus-visible { color: var(--color-hover); text-decoration: underline; }
++@media (min-width: 1025px) {
++    .app-navigation:not(.expanded) .guuu-suite-menu summary { padding: 0 16px; }
++    .app-navigation:not(.expanded) .guuu-suite-menu ul { position: absolute; left: 72px; background: var(--bg-2); z-index: 1; min-width: 150px; }
++}
++</style>
+diff --git a/src/components/sandbox/AppSandbox.vue b/src/components/sandbox/AppSandbox.vue
+index b14e009a1aa1ca9a1ac366063bb64821fe81bdd5..f3e25601a36b27b8af3f3ba492878e06ee0e6fd1 100644
+--- a/src/components/sandbox/AppSandbox.vue
++++ b/src/components/sandbox/AppSandbox.vue
+@@ -125,6 +125,11 @@
+                     <h2 class="pg-viewer__title">{{ frameTitle() }}</h2>
+                     <span v-if="fullPathForDisplay.length > 0" class="pg-viewer__path">{{ getFullPathForDisplay() }}</span>
+                 </div>
++                <select v-if="isGuuuSuite && !browserMode" aria-label="GUUU" :value="guuuCurrentModule"
++                        @change="selectGuuuModule($event)">
++                    <option value="" disabled>GUUU</option>
++                    <option v-for="module in guuuModules" :key="module.id" :value="module.id">{{ module.title }}</option>
++                </select>
+                 <button v-if="canBookmark()" type="button" class="pg-icon-btn" aria-label="Bookmark"
+                         :aria-pressed="displayToBookmark ? 'false' : 'true'"
+                         :title="displayToBookmark ? 'Bookmark' : 'Remove bookmark'"
+@@ -182,6 +187,7 @@ const contactsMixin = require("../../mixins/contacts/index.js");
+ const UriDecoder = require('../../mixins/uridecoder/index.js');
+ const offlineMixin = require("../../mixins/offline/index.js");
+ const errorsMixin = require("../../mixins/errors/index.js");
++const guuuSuite = require("../../guuu-suite.js");
+ 
+ module.exports = {
+ 	mixins:[mixins, downloaderMixins, router, sandboxMixin, sandboxResponses, launcherMixin, contactsMixin, UriDecoder, offlineMixin, errorsMixin],
+@@ -205,6 +211,7 @@ module.exports = {
+     },
+     data: function() {
+         return {
++            guuuCurrentModule: guuuSuite.isModule(this.guuuModule) ? this.guuuModule : '',
+             showSpinner: false,
+             spinnerMessage: '',
+             startedAt: Date.now(),
+@@ -348,6 +355,10 @@ module.exports = {
+         }
+     },
+     computed: {
++        isGuuuSuite() {
++            return this.sandboxAppName === guuuSuite.appName && guuuSuite.installed(this.sandboxedApps?.appsInstalled);
++        },
++        guuuModules() { return guuuSuite.modules; },
+         ...Vuex.mapState([
+             'quotaBytes',
+             'usageBytes',
+@@ -367,7 +378,7 @@ module.exports = {
+         }
+     },
+     // openedAt: when the user asked, if what opens it looked something up first
+-    props: ['sandboxAppName', 'currentFile', 'currentPath', 'currentProps', 'sandboxAppChatId', 'htmlAnchor',
++    props: ['sandboxAppName', 'currentFile', 'currentPath', 'currentProps', 'sandboxAppChatId', 'htmlAnchor', 'guuuModule',
+             'archiveResolver', 'openedAt'],
+     // Vue 3's name for the hook: as beforeDestroy it never ran, and a sandbox left by a view
+     // change kept its window listeners, so the next app's requests were answered twice.
+@@ -500,6 +511,18 @@ module.exports = {
+         }
+     },
+     methods: {
++        navigateGuuuModule(id) {
++            if (!this.isGuuuSuite || !guuuSuite.isModule(id)) return;
++            const iframe = document.getElementById('sandboxId');
++            if (iframe?.contentWindow)
++                iframe.contentWindow.postMessage({type: 'guuu-navigate', module: id}, this.frameDomain());
++        },
++        selectGuuuModule(event) {
++            const id = event.target.value;
++            // Reflect the selection only after the app has accepted its guards.
++            event.target.value = this.guuuCurrentModule;
++            this.navigateGuuuModule(id);
++        },
+         getMailboxPropertiesFile: function() {
+             let that = this;
+             let filePath = peergos.client.PathUtils.directoryToPath([this.mailboxFolderPrefix, this.MAILBOX_CONFIG_FILENAME]);
+@@ -767,7 +790,10 @@ module.exports = {
+                 that.closeSandbox();
+             } else {
+                 if ((e.origin === "null" || e.origin === that.frameDomain()) && e.source === iframe.contentWindow) {
+-                    if (e.data.action == 'pong') {
++                    if (e.origin === that.frameDomain() && that.isGuuuSuite && e.data?.action === 'guuu-module') {
++                        if (e.data.module === '' || guuuSuite.isModule(e.data.module))
++                            that.guuuCurrentModule = e.data.module;
++                    } else if (e.data.action == 'pong') {
+                         that.isIframeInitialised = true;
+                     } else if (e.data.action == 'pageShown') {
+                         that.pageShown = true;
+@@ -846,6 +872,8 @@ module.exports = {
+                 let allowUnsafeEvalInCSP = that.permissionsMap.get(that.PERMISSION_CSP_UNSAFE_EVAL) != null;
+                 let props = { appDevMode: appName === localAppDev, allowUnsafeEvalInCSP: allowUnsafeEvalInCSP, isPathWritable: that.isPathWritable(),
+                     htmlAnchor: that.htmlAnchor == null ? "" : that.htmlAnchor, isAppGallery: that.isAppGalleryMode};
++                if (that.isGuuuSuite && guuuSuite.isModule(that.guuuModule))
++                    props.guuuModule = that.guuuModule;
+                 let func = function() {
+                     that.postMessage({type: 'init', appName: appName, appPath: that.appPath,
+                     allowBrowsing: that.browserMode, theme: theme, chatId: that.currentChatId,
+@@ -4578,4 +4606,4 @@ module.exports = {
+ }
+ </script>
+ <style>
+-</style>
+\ No newline at end of file
++</style>
+diff --git a/src/guuu-suite.js b/src/guuu-suite.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..0975df3bc45c5df01529ba7012018b07f42601c0
+--- /dev/null
++++ b/src/guuu-suite.js
+@@ -0,0 +1,17 @@
++// The installer derives this identity from the suite manifest's displayName.
++const appName = 'peergos_guuu';
++const modules = Object.freeze([
++    {id: 'peergos-mediacenter', title: 'Media Center'},
++    {id: 'peergos-pdf-studio', title: 'PDF Studio'},
++    {id: 'peergos-kanban', title: 'Kanban'},
++    {id: 'peergos-clip-studio', title: 'Clip Studio'},
++    {id: 'peergos-calendar-view', title: 'Agenda'},
++    {id: 'peergos-podcaster', title: 'Podcaster'},
++    {id: 'peergos-comic-reader', title: 'Comics & Manga'},
++    {id: 'peergos-wiki', title: 'Wiki'},
++].map(Object.freeze));
++
++const isModule = id => typeof id === 'string' && modules.some(module => module.id === id);
++const installed = apps => Array.isArray(apps) && apps.some(app => app && app.name === appName && app.launchable === true && !app.template);
++
++module.exports = {appName, modules, isModule, installed};

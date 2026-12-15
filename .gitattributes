@@ -1,0 +1,2 @@
+# Unified diffs contain context lines from upstream, including its whitespace.
+integrations/peergos-web-ui/*.patch -whitespace
