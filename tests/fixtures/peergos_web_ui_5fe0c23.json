@@ -1,0 +1,39 @@
+{
+  "repository": "https://github.com/Peergos/web-ui",
+  "commit": "5fe0c23267e7d8cc919ff17f31fa4439f1ecd59f",
+  "license": "GPL-3.0",
+  "files": {
+    "LICENSE": {
+      "git_blob": "9cecc1d4669ee8af2ca727a5d8cde10cd8b2d7cc",
+      "sha256": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "assets/apps/sandbox/sandbox.js": {
+      "git_blob": "35c24e74ef89bc8b21182deb0eb001ca64c35285",
+      "sha256": "fd9c54d6c3385d86166efe6251ebb576f0372ad5ae8df7a13c84c77ce0a6cd4e"
+    },
+    "src/components/App.vue": {
+      "git_blob": "17cdbb318736e8027ab2b77a4f6b7b54d14e39a2",
+      "sha256": "0354dbf5de0725c09a7817cdbfc827e8e14edec222404e87e7820dac141771ae"
+    },
+    "src/components/navigation/AppNavigation.vue": {
+      "git_blob": "fbea48061e6919c07d87d87c9b796d46cd02686e",
+      "sha256": "5a87db6e76064b898cb2496508c6fc5814b983203c23d6e0e7e8e81d25ab1166"
+    },
+    "src/components/navigation/NavigationMenuItem.vue": {
+      "git_blob": "ffeea5da58bbd74933d96924c5b2831629bcb9d3",
+      "sha256": "8e11f295d38efbfae382007ebbcf6942aa0ec420ed8da4c0bf2dd70076f2d06d"
+    },
+    "src/components/sandbox/AppSandbox.vue": {
+      "git_blob": "b14e009a1aa1ca9a1ac366063bb64821fe81bdd5",
+      "sha256": "59aa9feb9ae9eb3b8d43df1bedce5ccefd3fba4460bd81f6ae9c4cec2721db90"
+    },
+    "src/views/Launcher.vue": {
+      "git_blob": "31aca317cf8f9f58d4336c11133b699f8511d1ad",
+      "sha256": "95dce86568ad2ba732466caa087b83206f063df4afae6a623adb10ab5a35e847"
+    },
+    "src/mixins/router/index.js": {
+      "git_blob": "c575dcdc598caca09a150ffa33527b0898ee19dd",
+      "sha256": "0a98c05538bdfe8ef345405b3d63c5b4b4e2e6b3ed63ca0ea18a73a42a856f48"
+    }
+  }
+}
