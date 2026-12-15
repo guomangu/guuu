@@ -46,6 +46,8 @@
     sort: 'recent',
     progressTimer: null,
     uploadQueue: null,
+    uploadHasWork: false,
+    uploadRunning: false,
     uploadGrant: null,
     uploadSessionStore: null,
     uploadRecoveryLoaded: false,
@@ -592,8 +594,19 @@
     }
   }
 
+  function updateUploadVisibility() {
+    const isHome = state.activeView === 'home';
+    $('#upload-panel').hidden = !isHome;
+    const activity = $('#upload-activity');
+    activity.hidden = isHome || !(state.uploadRunning || state.uploadHasWork);
+    const status = $('#upload-activity-status');
+    const message = state.uploadRunning ? 'Import en cours.' : 'Des fichiers attendent dans la file d’import.';
+    if (status.textContent !== message) status.textContent = message;
+  }
+
   function setView(view) {
     state.activeView = view;
+    updateUploadVisibility();
     if (view === 'home' && state.resumeRowDirty) renderResumeRow();
     $$('.view').forEach((section) => section.classList.remove('is-visible'));
     const target = view === 'library' ? $('#library-view') : view === 'details' ? $('#details-view') : view === 'player' ? $('#player-view') : $('#home-view');
@@ -1806,6 +1819,9 @@
       if (['queued', 'paused', 'checking', 'uploading'].includes(item.status)) hasQueuedWork = true;
       if (!activeItem && ['checking', 'uploading'].includes(item.status)) activeItem = item;
     }
+    state.uploadHasWork = hasQueuedWork;
+    state.uploadRunning = Boolean(queueState.running);
+    updateUploadVisibility();
 
     for (let itemIndex = 0; itemIndex < visibleItems.length; itemIndex += 1) {
       const item = visibleItems[itemIndex];
@@ -2224,6 +2240,10 @@
   }
 
   function bindEvents() {
+    $('#upload-activity-open').addEventListener('click', () => {
+      setView('home');
+      $('#upload-title').focus();
+    });
     $$('.nav-link').forEach((button) => button.addEventListener('click', () => {
       const view = button.dataset.view;
       if (view === 'home') { setView('home'); focusViewStart('home'); return; }

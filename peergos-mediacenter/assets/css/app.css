@@ -465,6 +465,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 .global-nav + .topbar { top: var(--global-nav-height, 3.5rem); }
 
+.upload-activity { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 16px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.upload-activity[hidden], .upload-panel[hidden] { display: none; }
+.upload-activity p { margin: 0; color: var(--text); font-size: 13px; }
+#upload-title:focus { outline: 3px solid var(--accent); outline-offset: 4px; }
 .upload-panel {
   display: grid;
   gap: 18px;

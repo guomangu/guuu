@@ -63,11 +63,15 @@
         <p id="catalog-save-message"></p>
         <button id="retry-catalog-save" class="button button-quiet" type="button">Réessayer la sauvegarde</button>
       </section>
+      <div id="upload-activity" class="upload-activity" hidden>
+        <p id="upload-activity-status" role="status" aria-live="polite"></p>
+        <button id="upload-activity-open" class="button button-quiet" type="button">Voir la file d’import</button>
+      </div>
       <section id="upload-panel" class="upload-panel" aria-labelledby="upload-title">
         <div class="upload-heading">
           <div>
             <p class="eyebrow">IMPORT LOCAL</p>
-            <h2 id="upload-title">Importer des films</h2>
+            <h2 id="upload-title" tabindex="-1">Importer des films</h2>
             <p class="upload-intro">Choisissez un dossier local MKV ou MP4, puis envoyez ses fichiers un par un dans Peergos par blocs de 1 Mio maximum. Une courte attente coopérative peut suivre la préparation d’un bloc. Le temps passé à attendre le réseau est déduit de cette attente, limitée à 25 ms. Les vidéos ne sont ni chargées intégralement en mémoire ni converties.</p>
           </div>
           <span class="upload-safety">Sans transcodage</span>
