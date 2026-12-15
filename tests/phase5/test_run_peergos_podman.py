@@ -1898,6 +1898,9 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         pid_cgroup = proc_root / str(pid) / "cgroup"
         pid_cgroup.parent.mkdir(parents=True, exist_ok=True)
         pid_cgroup.write_text(f"0::/{leaf_relative}\n", encoding="ascii")
+        (pid_cgroup.parent / "stat").write_text(
+            f"{pid} (java process) S " + "0 " * 18 + "987\n", encoding="ascii",
+        )
         (leaf / "memory.max").write_text(f"{hard_memory}\n", encoding="ascii")
         (leaf / "memory.current").write_text(f"{memory_current}\n", encoding="ascii")
         (leaf / "memory.high").write_text(f"{memory_high}\n", encoding="ascii")
