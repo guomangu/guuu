@@ -1,0 +1,15 @@
+{
+  "repository": "https://github.com/Peergos/web-ui",
+  "commit": "5fe0c23267e7d8cc919ff17f31fa4439f1ecd59f",
+  "license": "GPL-3.0",
+  "files": {
+    "assets/apps/sandbox/StreamSaver-sandbox.js": {
+      "git_blob": "95ffa2bcfc669c57c7d0966e62b60b244a1c07f4",
+      "sha256": "82dc5d4c48b7810e323c122f6a4e00c5359ddd049de100acb4c1b610e8ea1569"
+    },
+    "assets/apps/sandbox/sw-sandbox.js": {
+      "git_blob": "67e9db8bdd3b39afde71679633c0bcbda5a6f527",
+      "sha256": "a429c81b06479e8a3ecdf230dc8091caf7e7e3ac189c08485580e914889dcbe1"
+    }
+  }
+}

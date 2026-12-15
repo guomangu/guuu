@@ -189,6 +189,8 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
                     if relative == "peergos-app.json":
                         continue
                     expected.add(f"assets/modules/{module}/{relative}")
+                for shared in ("assets/js/native-navigation.js", "assets/css/native-navigation.css"):
+                    expected.add(f"assets/modules/{module}/{shared}")
                 if module in GENERATED_MEDIA_ASSETS:
                     expected.add(f"assets/modules/{module}/{GENERATED_MEDIA_ASSETS[module]}")
 
