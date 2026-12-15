@@ -8,7 +8,7 @@ This process is intended to be supervised as a transient systemd user unit by
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import os
 from pathlib import Path
@@ -76,21 +76,68 @@ def align_memory_high_to_page(memory_high_bytes: int, page_size_bytes: int) -> i
     return memory_high_bytes // page_size_bytes * page_size_bytes
 
 
+def _command_operation(args: Sequence[str]) -> tuple[str, bool]:
+    """Return a fixed diagnostic label and whether the operation is read-only."""
+    if list(args[:2]) == ["podman", "inspect"]:
+        return "Podman inspect", True
+    if list(args[:3]) == ["systemctl", "--user", "show"]:
+        return "systemctl scope query", True
+    if list(args[:2]) == ["podman", "update"]:
+        return "Podman CPU update", False
+    return "Resource controller command", False
+
+
+def _execute(
+    args: Sequence[str],
+    command_runner: Callable[..., subprocess.CompletedProcess[str]],
+    *,
+    timeout: int = 15,
+) -> subprocess.CompletedProcess[str]:
+    """Retry one transient read failure without retrying an uncertain update.
+
+    Never include command arguments, output, or exception messages in logs.
+    A timed-out update may already have taken effect, so it must fail closed.
+    """
+    operation, read_only = _command_operation(args)
+    attempts = 2 if read_only else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            return command_runner(
+                list(args), capture_output=True, text=True, check=False,
+                timeout=timeout, env=_process_environment(),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            if attempt < attempts:
+                time.sleep(0.25)
+                continue
+            reason = (
+                f"timed out after {timeout}s" if isinstance(exc, subprocess.TimeoutExpired)
+                else f"failed with OS error {exc.errno if isinstance(exc.errno, int) else 'unknown'}"
+            )
+            uncertainty = "; update outcome is unknown" if not read_only else ""
+            raise ResourceBudgetError(
+                f"{operation} {reason} after {attempt} attempt(s){uncertainty}; controller failed closed."
+            ) from None
+        except subprocess.SubprocessError:
+            raise ResourceBudgetError(
+                f"{operation} could not complete; controller failed closed."
+            ) from None
+    raise AssertionError("unreachable")
+
+
 def _run(
     args: Sequence[str],
     command_runner: Callable[..., subprocess.CompletedProcess[str]],
     *,
     timeout: int = 15,
 ) -> subprocess.CompletedProcess[str]:
-    try:
-        result = command_runner(
-            list(args), capture_output=True, text=True, check=False,
-            timeout=timeout, env=_process_environment(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        raise ResourceBudgetError("Could not safely query or update the Peergos resource controller.") from None
+    result = _execute(args, command_runner, timeout=timeout)
     if result.returncode != 0:
-        raise ResourceBudgetError("The Peergos resource controller command failed safely.")
+        operation, read_only = _command_operation(args)
+        uncertainty = "; update outcome is unknown" if not read_only else ""
+        raise ResourceBudgetError(
+            f"{operation} failed with exit code {result.returncode}{uncertainty}; controller failed closed."
+        )
     return result
 
 
@@ -560,8 +607,12 @@ def apply_runtime_targets(
             raise ResourceBudgetError("Peergos hard controls changed or exceeded their caps during CPU update.")
         leaf_controls_for_high = leaf_controls_after_cpu
         scope_controls_for_high = scope_controls_after_cpu
-    _write_memory_high(paths.scope, effective_memory_high_bytes)
-    if paths.leaf != paths.scope:
+    # Avoid unnecessary cgroup writes on a memory-only or scope-only repair.
+    # Podman may have reset either value, so use the fresh post-update sample.
+    before_high_write = after_cpu if abs(before.cpu_limit_cpus - targets.cpu_limit_cpus) > 0.001 else before
+    if before_high_write.scope_memory_high_bytes != effective_memory_high_bytes:
+        _write_memory_high(paths.scope, effective_memory_high_bytes)
+    if paths.leaf != paths.scope and before_high_write.memory_high_bytes != effective_memory_high_bytes:
         _write_memory_high(paths.leaf, effective_memory_high_bytes)
     actual_paths = _container_cgroup_paths(
         container_id, command_runner, proc_root=proc_root, cgroup_root=cgroup_root,
@@ -633,6 +684,16 @@ def control_iteration(
         cpu_hard_limit_cpus=cpu_hard_limit_cpus,
         share_percent=share_percent,
     )
+    # CPU quota updates invoke Podman and can block under memory pressure.
+    # Round down to a stable bucket and defer small increases. A decrease is
+    # always applied immediately, so the current quota never exceeds the new
+    # budget. The finer buckets preserve the 0.01 CPU survival floor.
+    cpu_step_millicpus = 10 if targets.cpu_limit_cpus < 0.05 else 50
+    cpu_millicpus = math.floor(targets.cpu_limit_cpus * 1000)
+    cpu_target = (cpu_millicpus // cpu_step_millicpus) * cpu_step_millicpus / 1000
+    if sample.cpu_limit_cpus <= cpu_target and cpu_target - sample.cpu_limit_cpus < 0.10 - 1e-9:
+        cpu_target = sample.cpu_limit_cpus
+    targets = replace(targets, cpu_limit_cpus=cpu_target)
     if targets.memory_high_bytes <= 0:
         raise ResourceBudgetError("MemAvailable produced a zero-byte memory.high target; controller failed closed.")
     page_size = _system_page_size_bytes() if page_size_bytes is None else page_size_bytes
@@ -658,19 +719,17 @@ def _container_running(
     container_id: str,
     command_runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> bool:
-    try:
-        result = command_runner(
-            ["podman", "inspect", "--format", "{{.State.Running}}", container_id],
-            capture_output=True, text=True, check=False, timeout=10,
-            env=_process_environment(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        raise ResourceBudgetError("Could not safely inspect the controlled Peergos container.") from None
+    result = _execute(
+        ["podman", "inspect", "--format", "{{.State.Running}}", container_id],
+        command_runner, timeout=10,
+    )
     if result.returncode != 0:
         diagnostic = (getattr(result, "stderr", "") or "").lower()
         if any(marker in diagnostic for marker in ("no such object", "no such container", "no container with name", "container not found")):
             return False
-        raise ResourceBudgetError("Could not safely inspect the controlled Peergos container.")
+        raise ResourceBudgetError(
+            f"Podman inspect failed with exit code {result.returncode}; controller failed closed."
+        )
     state = result.stdout.strip()
     if state not in {"true", "false"}:
         raise ResourceBudgetError("The Peergos container state is malformed; controller failed closed.")
