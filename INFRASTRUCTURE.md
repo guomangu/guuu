@@ -210,10 +210,12 @@ quand le conteneur n’est plus `running`. À chaque
 avec la valeur courante de `MemAvailable`; il ne relit pas les compteurs swap
 host (`/proc/vmstat`). Les paliers swap host ne déterminent la part mémoire
 qu’au préflight de démarrage. En runtime, le contrôleur règle
-`memory.high=min(memory.max, PEERGOS_RESOURCE_SHARE_PERCENT × MemAvailable)`
-sans plancher : l’argument conserve la part configurée, puis le hard cap fixe
-`memory.max` borne le résultat. Cette cible peut descendre sous le minimum de
-démarrage de 256 MiB. Le readback `memory.swap.max=0` reste vérifié séparément.
+`memory.high` à partir de la part configurée de `MemAvailable`. Pour éviter
+de récupérer en boucle la mémoire déjà utilisée par la JVM, il conserve au
+minimum l’usage courant et ajoute au plus 32 MiB de marge, dans la limite de
+cette part disponible et de `memory.max`. La cible ordinaire reste utilisée
+si elle est supérieure. En cas de disponibilité nulle, aucune marge nouvelle
+n’est ajoutée. Le plafond dur et le readback `memory.swap.max=0` restent vérifiés.
 Le quota CPU reste `max(0,01 CPU, PEERGOS_RESOURCE_SHARE_PERCENT × CPU idle)`
 sous le plafond dur; les paliers host-swap ne le réduisent pas. Il
 applique `memory.high` aux cgroups validés et `cpu.max` via `podman update`,

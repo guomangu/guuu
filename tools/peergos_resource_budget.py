@@ -16,6 +16,7 @@ MAX_SHARE_PERCENT = 30
 MIN_RUNTIME_MEMORY_BYTES = 256 * MIB
 MIN_RUNTIME_CPU_CPUS = 0.01
 MIN_JAVA_HEAP_BYTES = 64 * MIB
+RUNTIME_MEMORY_HEADROOM_BYTES = 32 * MIB
 
 
 class ResourceBudgetError(ValueError):
@@ -279,10 +280,11 @@ def compute_runtime_targets(
 ) -> ResourceTargets:
     """Return runtime ``memory.high`` and CPU targets from current pressure.
 
-    ``memory.high`` is at most 30% of MemAvailable (and the fixed hard cap),
-    even when that is below the configured startup minimum or current usage. The
-    former is reported for operators; the latter triggers reclaim/throttling
-    without changing ``memory.max``. CPU uses an explicit 0.01-core survival
+    The available-memory share sets the usual pressure threshold. When it
+    falls below the container's existing usage, preserve that usage and allow
+    up to 32 MiB of additional headroom from the same share. This avoids
+    repeatedly reclaiming the running JVM's working set. The fixed
+    ``memory.max`` remains an absolute cap. CPU uses an explicit 0.01-core survival
     floor; when that exceeds the 30% idle target, the caller must report that
     the target could not be met and useful service is not guaranteed.
     """
@@ -302,7 +304,9 @@ def compute_runtime_targets(
     if current > memory_hard:
         raise ResourceBudgetError("Current Peergos memory exceeds its verified hard cap.")
 
-    memory_high = min(memory_hard, available * share_percent // 100)
+    available_share = available * share_percent // 100
+    working_set_headroom = min(RUNTIME_MEMORY_HEADROOM_BYTES, available_share)
+    memory_high = min(memory_hard, max(available_share, current + working_set_headroom))
     memory_high_below_startup_minimum = memory_high < memory_minimum
     memory_high = min(memory_high, memory_hard)
     memory_high_below_current = memory_high < current

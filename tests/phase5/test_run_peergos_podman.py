@@ -1806,7 +1806,7 @@ class PeergosAdaptiveResourceBudgetTests(unittest.TestCase):
         self.assertFalse(targets.cpu_floor_applied)
         self.assertFalse(targets.memory_high_below_current)
 
-    def test_runtime_zero_free_resources_keeps_memory_target_at_zero_and_flags_cpu_floor(self):
+    def test_runtime_zero_free_resources_preserves_working_set_and_flags_cpu_floor(self):
         targets = load_resource_budget().compute_runtime_targets(
             mem_available_bytes=0,
             memory_current_bytes=2 * self.GIB,
@@ -1818,11 +1818,36 @@ class PeergosAdaptiveResourceBudgetTests(unittest.TestCase):
             minimum_runtime_cpu_cpus=0.01,
         )
 
-        self.assertEqual(0, targets.memory_high_bytes, "runtime memory.high must not exceed 30% of zero available RAM")
+        self.assertEqual(2 * self.GIB, targets.memory_high_bytes, "existing memory stays within the hard cap")
         self.assertEqual(0.01, targets.cpu_limit_cpus)
-        self.assertTrue(targets.memory_high_below_startup_minimum)
+        self.assertFalse(targets.memory_high_below_startup_minimum)
         self.assertTrue(targets.cpu_floor_applied, "the floor is an explicit exception to the free-CPU share")
-        self.assertTrue(targets.memory_high_below_current)
+        self.assertFalse(targets.memory_high_below_current)
+
+    def test_runtime_low_available_memory_keeps_bounded_working_set_headroom(self):
+        targets = load_resource_budget().compute_runtime_targets(
+            mem_available_bytes=1024 * self.MIB,
+            memory_current_bytes=400 * self.MIB,
+            idle_fraction=0.5,
+            effective_cpus=4,
+            memory_hard_limit_bytes=550 * self.MIB,
+            cpu_hard_limit_cpus=2,
+            share_percent=30,
+        )
+        self.assertEqual(432 * self.MIB, targets.memory_high_bytes)
+        self.assertFalse(targets.memory_high_below_current)
+
+    def test_runtime_working_set_headroom_never_exceeds_hard_limit(self):
+        targets = load_resource_budget().compute_runtime_targets(
+            mem_available_bytes=1024 * self.MIB,
+            memory_current_bytes=540 * self.MIB,
+            idle_fraction=0.5,
+            effective_cpus=4,
+            memory_hard_limit_bytes=550 * self.MIB,
+            cpu_hard_limit_cpus=2,
+            share_percent=30,
+        )
+        self.assertEqual(550 * self.MIB, targets.memory_high_bytes)
 
 
 class PeergosAdaptiveControllerTests(unittest.TestCase):
