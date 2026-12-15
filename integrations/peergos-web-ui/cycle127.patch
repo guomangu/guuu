@@ -1,0 +1,88 @@
+--- a/apps/sandbox/sw-sandbox.js
++++ b/apps/sandbox/sw-sandbox.js
+@@ -263,8 +263,37 @@
+         }
+     }
+ }
++// A service worker may be stopped between requests. Keep concurrent requests
++// for the same sandbox pending while its host restores the message port.
++const reconnectingInstances = new Map();
++const RECONNECT_TIMEOUT_MS = 5000;
++function reconnectInstance(id) {
++    if (instances.has(id)) return Promise.resolve(instances.get(id));
++    if (reconnectingInstances.has(id)) return reconnectingInstances.get(id).promise;
++    if (reconnectingInstances.size >= 64) return Promise.resolve(null);
++    let resolve;
++    const promise = new Promise(done => { resolve = done; });
++    const timer = setTimeout(() => {
++        reconnectingInstances.delete(id);
++        resolve(null);
++    }, RECONNECT_TIMEOUT_MS);
++    reconnectingInstances.set(id, {promise, resolve, timer});
++    self.clients.matchAll({includeUncontrolled: true, type: 'all'}).then(clients => {
++        clients.forEach(client => {
++            try { client.postMessage({type: 'need-port', id}); } catch (e) { /* closed client */ }
++        });
++    }).catch(() => {});
++    return promise;
++}
++
+ function setupNewApp(inst) {
+     instances.set(inst.id, inst);
++    const pending = reconnectingInstances.get(inst.id);
++    if (pending) {
++        clearTimeout(pending.timer);
++        reconnectingInstances.delete(inst.id);
++        pending.resolve(inst);
++    }
+     latestInstanceId = inst.id;
+     inst.port.onmessage = ({ data }) => {
+         if (data != 'end' && data != 'abort') {
+@@ -359,9 +388,10 @@
+         let inst = instances.get(id);
+         if (inst != null)
+             return {inst: inst};
+-        // The worker restarted and lost its instances: every sandbox registers again.
+-        self.clients.matchAll().then(clients => clients.forEach(c => c.postMessage({type: 'need-port'})));
+-        return {response: new Response('', {status: 503})};
++        // A restarted worker waits for the matching host, preserving the
++        // instance boundary even when several sandboxes reconnect together.
++        let restored = await reconnectInstance(id);
++        return restored != null ? {inst: restored} : {response: new Response('', {status: 503})};
+     }
+     await pruneInstances();
+     if (instances.size == 0) {
+--- a/apps/sandbox/sandbox.js
++++ b/apps/sandbox/sandbox.js
+@@ -4,6 +4,7 @@
+ var lastLoadParams = null;
+ var reinitializingPort = false;
+ var portReinitPending = false;
++var portReinitTimer = null;
+ // Set when the host is the feed rather than the full app: the page loaded is the app's tile,
+ // and the only messages that cross between it and the host are the tile's own.
+ var tileMode = false;
+@@ -108,8 +109,13 @@
+ window.addEventListener("resize", resizeHandler);
+ if ('serviceWorker' in navigator) {
+     navigator.serviceWorker.addEventListener('message', evt => {
+-        if (evt.data && evt.data.type === 'need-port' && lastLoadParams && !portReinitPending) {
++        if (evt.data && evt.data.type === 'need-port' && (!evt.data.id || evt.data.id === instanceId) && lastLoadParams && !portReinitPending) {
+             portReinitPending = true;
++            // A failed registration must not permanently suppress later retries.
++            portReinitTimer = setTimeout(() => {
++                portReinitPending = false;
++                reinitializingPort = false;
++            }, 6000);
+             reinitializingPort = true;
+             load(...lastLoadParams);
+         }
+@@ -141,6 +147,8 @@
+     appNameInSW = props.allowUnsafeEvalInCSP != null && props.allowUnsafeEvalInCSP == true ? appNameInSW + '@CSP_UNSAFE_EVAL' : appNameInSW;
+ 
+     let fileStream = streamSaver.createWriteStream(appNameInSW, "text/html", url => {
++            clearTimeout(portReinitTimer);
++            portReinitTimer = null;
+             portReinitPending = false;
+             if (!reinit) {
+                 var path = appPath.length > 0 ? "?path=" + appPath : '';
