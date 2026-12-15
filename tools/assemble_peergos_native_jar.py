@@ -24,8 +24,9 @@ SOURCE_HASHES = {
     "src/components/App.vue": "9ee6c0c40f0df165b994ac1c10bb7d9694a0ec125e8b066cde7f963ca8d27fd6",
     "src/components/navigation/AppNavigation.vue": "f690361d1386d593cf93e7eb27a4b7b40616c47537751505f2d19411327caa73",
     "src/components/navigation/GuuuSuiteMenu.vue": "53daff266fafaa2a006b554ee6f45b54e119a907698853f17f1d7fd337faa69e",
-    "src/components/sandbox/AppSandbox.vue": "a661fe9b85f7d9488846287b1bcfe342760cb885bfb0f7462105d123dd1c7c2d",
+    "src/components/sandbox/AppSandbox.vue": "c44f142462527b67e23d11b74db9a592a54b832647e5a3541362377ce81d35e2",
     "src/guuu-suite.js": "b686d94100a38a618ac1393e25a8b943453fee61ce0249c768787757e538c4ce",
+    "src/mixins/router/index.js": "b7fe5694fb17e99cf0c0e07e69500ec00cfecfcb20b2f5942abb1b1d1370aed5",
     "src/views/Launcher.vue": "e4a2c1c106e575cd432ed2131dfe8335ba89ea91bc5fc1ed5077fb7127931e37",
 }
 REPLACEMENTS = (
@@ -223,7 +224,9 @@ def build(original: Path, checkout: Path, output: Path, ant: str = "ant", java: 
         raise BuildError("Built sandbox does not match the reviewed source.")
     js = (built / "js/peergos.js").read_bytes()
     if (b"guuu-navigate" not in js or b"guuu-module" not in js
-            or b"if (app.name === guuuSuite.appName)" not in js):
+            or b"if (app.name === guuuSuite.appName)" not in js
+            or b"const isGuuuLaunch =" not in js
+            or b".filter(a => !a.folderAction || a.name === guuuSuite.appName)" not in js):
         raise BuildError("Built interface lacks the GUUU navigation or launcher fix.")
     with tempfile.TemporaryDirectory(prefix="guuu-native-") as temp:
         root = extract_webroot(original, Path(temp) / "original")
