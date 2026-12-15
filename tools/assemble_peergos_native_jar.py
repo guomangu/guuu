@@ -142,8 +142,8 @@ def extract_webroot(original: Path, destination: Path) -> Path:
         raise
 
 
-def rewrite_jar(original: Path, webroot_dir: Path, output: Path) -> None:
-    """Write a new JAR, allowing only the six reviewed web resources to change."""
+def rewrite_jar(original: Path, webroot_dir: Path, output: Path, replacements=REPLACEMENTS) -> None:
+    """Write a new JAR, allowing only the reviewed web resources to change."""
     original, webroot_dir, output = Path(original), Path(webroot_dir), Path(output)
     _regular_file(original)
     if os.path.lexists(output):
@@ -151,7 +151,7 @@ def rewrite_jar(original: Path, webroot_dir: Path, output: Path) -> None:
     if webroot_dir.is_symlink() or not webroot_dir.is_dir():
         raise BuildError("Expected a regular webroot directory.")
     webroot_dir = webroot_dir.resolve()
-    required = {"webroot/" + name for name in REPLACEMENTS}
+    required = {"webroot/" + name for name in replacements}
     temp_name: str | None = None
     try:
         with zipfile.ZipFile(original) as source:
