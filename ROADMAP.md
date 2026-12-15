@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T02:06:19+01:00_
+_Dernière mise à jour : 2026-12-15T02:36:23+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -262,5 +262,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Suite du cycle 113 prête et validée localement. Peergos redémarré avec les limites vérifiées ; S3 HEAD authentifié HTTP 200. Les accès publics guuu.fr et api.guuu.fr expirent ou retournent 521 ; les ports VPN ne sont pas joignables depuis cet environnement malgré les écouteurs. Reprendre dès que le VPS confirme un GET HTTP fonctionnel vers 10.8.0.4:8888 et :3333 et que les domaines répondent ; vérifier ensuite connexion du compte, installation du dossier de la suite et persistance via Peergos/S3. Aucun fichier utilisateur modifié.
 - [x] **Cycle 115 — Fiabiliser le contrôleur sous pression mémoire** (`DONE` — 2026-12-15T01:43:24+01:00)
   - Corrections intégrées : réserve JVM, CPU quantifié et hausses différées, retry borné des lectures, O_NONBLOCK pour memory.high avec readback. 117 tests ciblés et 8/8 suites passent. Cause exacte de l’arrêt antérieur inconnue ; validation runtime et installation restent distinctes.
-- [ ] **Cycle 116 — Entrées GUUU dans le menu natif Peergos** (`IN_PROGRESS` — 2026-12-15T02:06:19+01:00)
-  - À la demande de l’utilisateur, préparer l’intégration des huit outils au menu latéral natif Peergos. Étudier le code amont à la révision de l’image, créer un correctif reproductible et des validations du routage vers la Custom App isolée, avec choix du module et sans contourner les permissions. Préparer le build et le retour arrière avant tout déploiement.
+- [x] **Cycle 116 — Entrées GUUU dans le menu natif Peergos** (`DONE` — 2026-12-15T02:36:23+01:00)
+  - Correctif du menu Peergos épinglé, routage vers la Custom App isolée, paquet compact et procédure de retour arrière intégrés. QA locale : 15/15 tests Python, 35/35 tests Node, empreintes et diff vérifiés, compilation JPack JS/Vue et node --check réussis. Revue de la documentation officielle des permissions et de l’isolation effectuée. Compilation complète et déploiement du serveur modifié non réalisés, validation en situation réelle du menu encore requise.
