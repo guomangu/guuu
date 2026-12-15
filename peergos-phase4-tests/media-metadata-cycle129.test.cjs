@@ -149,3 +149,71 @@ test('errors, cancellation and response limits never leak credentials or server 
   await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(calls, 1);
 });
+
+test('scanner prefers sidecars, fills missing audio tags and falls back to filenames on errors', async () => {
+  const window = { MediaMetadata: load() };
+  const scannerSource = fs.readFileSync(path.join(root, 'scanner.js'), 'utf8');
+  vm.runInNewContext(scannerSource, { window });
+  const calls = [];
+  const fixture = id3(4, [['TIT2', 'Titre embarqué'], ['TPE1', 'Artiste embarqué'], ['TALB', 'Album embarqué'], ['TRCK', '2/9']]);
+  const client = {
+    async listFolder() { return { files: ['metadata.json', 'one.mp3', 'two.flac', 'broken.mp3', 'film.mp4'], subFolders: [] }; },
+    async readFile() { return JSON.stringify({ type: 'music', title: 'Album sidecar', album: 'Album sidecar', artist: 'Artiste sidecar',
+      audioFile: 'one.mp3', tracks: [{ audioFile: 'one.mp3', title: 'Titre sidecar', trackNumber: 7 }] }); },
+    async readFilePrefix(grant, name, limit) {
+      calls.push({ grant, name, limit });
+      if (name === 'broken.mp3') throw Error('unreadable');
+      return name === 'one.mp3' ? fixture : flac(['TITLE=Titre FLAC', 'ARTIST=Autre', 'ALBUM=Autre album']);
+    }
+  };
+  const records = await window.MediaScanner.scan(client, [{ grantId: 'grant', stale: false }]);
+  const byPath = Object.fromEntries(records.map(record => [record.mediaPath, record]));
+  assert.equal(byPath['one.mp3'].title, 'Titre sidecar');
+  assert.equal(byPath['one.mp3'].artist, 'Artiste sidecar');
+  assert.equal(byPath['one.mp3'].album, 'Album sidecar');
+  assert.equal(byPath['one.mp3'].trackNumber, 7);
+  assert.equal(byPath['two.flac'].title, 'Titre FLAC');
+  assert.equal(byPath['broken.mp3'].title, 'broken');
+  assert.equal(byPath['film.mp4'].title, 'film');
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(call => call.grant === 'grant' && call.limit === 65536));
+});
+
+test('scanner reserves the audio prefix budget even when reads fail', async () => {
+  const window = { MediaMetadata: load() };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'scanner.js'), 'utf8'), { window });
+  const files = Array.from({ length: 520 }, (_, i) => 'track-' + i + '.mp3');
+  let reads = 0;
+  const records = await window.MediaScanner.scan({
+    async listFolder() { return { files, subFolders: [] }; },
+    async readFile() { throw Error('unexpected'); },
+    async readFilePrefix(_grant, _path, limit) { assert.equal(limit, 65536); reads++; throw Error('offline'); }
+  }, [{ grantId: 'grant' }]);
+  assert.equal(reads, 512);
+  assert.equal(records.length, files.length);
+  assert.equal(records[519].title, 'track-519');
+});
+
+test('Peergos prefix reads request a range and cancel excess stream bytes', async () => {
+  const clientSource = fs.readFileSync(path.join(root, 'peergos-client.js'), 'utf8');
+  let range, cancelled = false;
+  const window = { fetch: async (_url, options) => {
+    range = options.headers.Range;
+    return { ok: true, status: 206, headers: new Headers({ 'content-range': 'bytes 0-999/10000' }),
+      body: { getReader() { return {
+        async read() { return { done: false, value: Uint8Array.from([1, 2, 3, 4, 5]) }; },
+        async cancel() { cancelled = true; }
+      }; } } };
+  } };
+  vm.runInNewContext(clientSource, { window, URL, URLSearchParams, TextDecoder, TextEncoder, encodeURIComponent, decodeURIComponent });
+  const bytes = await window.PeergosClient.readFilePrefix('grant', 'file.mp3', 3);
+  assert.equal(range, 'bytes=0-2');
+  assert.deepEqual(Array.from(bytes), [1, 2, 3]);
+  assert.equal(cancelled, true);
+  await assert.rejects(window.PeergosClient.readFilePrefix('grant', 'file.mp3', 65537));
+  window.fetch = async () => ({ ok: true, status: 206, headers: new Headers({ 'content-range': 'bytes 5-9/10' }),
+    body: { cancel() { cancelled = true; } } });
+  cancelled = false;
+  await assert.rejects(window.PeergosClient.readFilePrefix('grant', 'file.mp3', 3), /range/);
+  assert.equal(cancelled, true);
+});
