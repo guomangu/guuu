@@ -41,6 +41,9 @@ class ProjectValidationRunnerTests(unittest.TestCase):
                 "Peergos native JAR assembly",
                 "Peergos native launcher regression",
                 "Peergos native resources and worker recovery",
+                "Standalone Media Center package",
+                "Standalone Media Center catalog",
+                "Community candidate inventory",
             ],
         )
         self.assertEqual(
@@ -86,6 +89,7 @@ class ProjectValidationRunnerTests(unittest.TestCase):
                 "tests.phase5.test_public_media_config",
                 "tests.phase5.test_peergos_secure_config",
                 "tests.phase5.test_peergos_resource_preflight",
+                "tests.phase5.test_run_peergos_podman.PeergosAdaptiveResourceBudgetTests",
                 "tests.phase5.test_project_validation_runner",
             ),
         )
@@ -103,7 +107,8 @@ class ProjectValidationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(
             suites[8].command,
-            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_assemble_peergos_native_jar"),
+            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_assemble_peergos_native_jar",
+             "tests.test_assemble_peergos_cycle132"),
         )
         self.assertEqual(
             suites[9].command,
@@ -113,16 +118,35 @@ class ProjectValidationRunnerTests(unittest.TestCase):
         )
         self.assertIn("tests.test_peergos_reconnect_cycle127", suites[10].command)
         self.assertIn("tests.test_peergos_cycle126_inventory", suites[10].command)
+        self.assertIn("tests.test_peergos_cycle126_permissions", suites[10].command)
+        self.assertEqual(
+            suites[11].command,
+            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_package_standalone_mediacenter"),
+        )
+        self.assertEqual(
+            suites[12].command,
+            ("node-test", "--test", "standalone/peergos-mediacenter/tests/catalog.test.cjs"),
+        )
+        self.assertEqual(
+            suites[13].command,
+            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_community_candidates"),
+        )
         rendered = " ".join(" ".join(suite.command) for suite in suites)
         for excluded in (
             "test_ingest_media",
             "test_media_resource_caps",
-            "test_run_peergos_podman",
             "tools/test_phase5_ingestion.py",
             ".env",
             "ffmpeg",
         ):
             self.assertNotIn(excluded, rendered)
+        podman_args = [
+            arg for suite in suites for arg in suite.command
+            if arg.startswith("tests.phase5.test_run_peergos_podman")
+        ]
+        self.assertEqual(podman_args, [
+            "tests.phase5.test_run_peergos_podman.PeergosAdaptiveResourceBudgetTests"
+        ])
 
     def test_default_root_is_derived_from_runner_file_not_current_directory(self):
         original_cwd = Path.cwd()

@@ -102,7 +102,8 @@ def build_suites(
         ),
         Suite(
             "Peergos native JAR assembly",
-            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_assemble_peergos_native_jar"),
+            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_assemble_peergos_native_jar",
+             "tests.test_assemble_peergos_cycle132"),
         ),
         Suite(
             "Peergos native launcher regression",
@@ -116,6 +117,18 @@ def build_suites(
              "tests.test_peergos_cycle126_inventory", "tests.test_peergos_cycle126_patch",
              "tests.test_peergos_cycle126_permissions", "tests.test_peergos_cycle126_routing",
              "tests.test_peergos_reconnect_cycle127"),
+        ),
+        Suite(
+            "Standalone Media Center package",
+            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_package_standalone_mediacenter"),
+        ),
+        Suite(
+            "Standalone Media Center catalog",
+            (node, "--test", "standalone/peergos-mediacenter/tests/catalog.test.cjs"),
+        ),
+        Suite(
+            "Community candidate inventory",
+            (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_community_candidates"),
         ),
     ]
 
