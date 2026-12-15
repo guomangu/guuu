@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <title>Media Center</title>
+    <link rel="stylesheet" href="css/app.css">
+    <script defer src="js/peergos-client.js"></script>
+    <script defer src="js/audio-tags.js"></script>
+    <script defer src="js/scanner.js"></script>
+    <script defer src="js/catalog.js"></script>
+    <script defer src="js/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Aller au contenu</a>
+    <header class="site-header">
+      <div class="brand-mark" aria-hidden="true">M</div>
+      <div>
+        <p class="eyebrow">Bibliothèque personnelle</p>
+        <h1>Media Center</h1>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <section class="panel source-panel" aria-labelledby="sources-title">
+        <div id="launch-context" class="guide" hidden>
+          <h3>Ouverture depuis le Drive</h3>
+          <p id="launch-context-text" class="path"></p>
+          <p>Choisissez explicitement le dossier correspondant si son accès n’est pas déjà autorisé, puis lancez le scan. Le chemin transmis seul ne donne aucun accès.</p>
+        </div>
+        <div class="panel-heading">
+          <div>
+            <h2 id="sources-title">Dossiers de médias</h2>
+            <p>Choisissez uniquement les dossiers que vous souhaitez indexer. Les fichiers d’origine restent dans le Drive.</p>
+          </div>
+          <div class="actions">
+            <button id="add-folder" class="primary" type="button" disabled>Choisir un dossier</button>
+            <button id="scan" type="button" disabled>Scanner les dossiers</button>
+            <button id="refresh" type="button" disabled>Actualiser les accès</button>
+            <button id="cancel-scan" type="button" hidden>Annuler le scan</button>
+          </div>
+        </div>
+        <ul id="sources" class="sources" aria-label="Dossiers autorisés"></ul>
+        <p id="sources-empty" class="muted">Aucun dossier autorisé pour le moment.</p>
+        <div id="scan-progress" class="scan-progress" hidden>
+          <label for="scan-meter">Indexation en cours</label>
+          <progress id="scan-meter"></progress>
+          <span id="scan-counts"></span>
+        </div>
+      </section>
+
+      <div class="status-row">
+        <p id="status" role="status" aria-live="polite">Connexion à Peergos…</p>
+        <button id="retry" type="button" hidden>Réessayer</button>
+      </div>
+
+      <section id="library" class="panel" aria-labelledby="library-title">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">Catalogue</p>
+            <h2 id="library-title">Votre bibliothèque</h2>
+          </div>
+          <label class="search" for="search">
+            <span>Rechercher un média</span>
+            <input id="search" type="search" placeholder="Titre, artiste ou chemin" autocomplete="off">
+          </label>
+        </div>
+        <nav id="filters" class="filters" aria-label="Filtrer la bibliothèque">
+          <button type="button" data-filter="all" aria-pressed="true">Tout</button>
+          <button type="button" data-filter="movie" aria-pressed="false">Films</button>
+          <button type="button" data-filter="series" aria-pressed="false">Séries</button>
+          <button type="button" data-filter="music" aria-pressed="false">Musique</button>
+          <button type="button" data-filter="favorite" aria-pressed="false">Favoris</button>
+          <button type="button" data-filter="recent" aria-pressed="false">Derniers ouverts</button>
+        </nav>
+        <p id="result-count" class="muted" role="status" aria-live="polite">0 média</p>
+        <div id="media-grid" class="media-grid"></div>
+        <div id="empty-library" class="empty-state">
+          <h3 id="empty-title">Votre bibliothèque est vide</h3>
+          <p id="empty-help">Choisissez un dossier, puis lancez le scan pour afficher vos médias.</p>
+        </div>
+        <nav id="pages" class="pages" aria-label="Pages du catalogue" hidden>
+          <button id="prev-page" type="button">Précédente</button>
+          <span id="page-label" aria-live="polite"></span>
+          <button id="next-page" type="button">Suivante</button>
+        </nav>
+      </section>
+
+      <section id="detail" class="panel detail" aria-labelledby="detail-title" hidden>
+        <button id="detail-back" type="button">Retour à la bibliothèque</button>
+        <p id="detail-type" class="eyebrow"></p>
+        <h2 id="detail-title" tabindex="-1"></h2>
+        <p id="detail-meta" class="muted"></p>
+        <p id="detail-last-opened" class="muted" hidden></p>
+        <p id="detail-overview"></p>
+        <p id="detail-path" class="path"></p>
+        <div class="actions">
+          <button id="detail-favorite" type="button" aria-pressed="false">Ajouter aux favoris</button>
+          <button id="detail-opened" type="button">Marquer comme ouvert</button>
+        </div>
+        <div id="open-guide" class="guide">
+          <h3>Ouvrir depuis le Drive</h3>
+          <p>Dans le Drive Peergos, retrouvez le fichier à l’emplacement indiqué, puis utilisez « Ouvrir avec » et choisissez un lecteur disponible autre que Media Center.</p>
+          <p class="muted">Marquez le média comme ouvert après l’avoir ouvert. Cette date ne représente pas une position de lecture.</p>
+        </div>
+        <div id="children-section" hidden>
+          <h3>Épisodes</h3>
+          <ul id="children" class="children"></ul>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="copy-title">
+        <h2 id="copy-title">Copie du catalogue</h2>
+        <p>Exportez ou restaurez les métadonnées et favoris par un fichier JSON. Les médias d’origine ne sont pas modifiés.</p>
+        <div class="actions">
+          <button id="export" type="button" disabled>Exporter une copie</button>
+          <button id="import" type="button" disabled>Importer une copie</button>
+          <input id="import-file" type="file" accept=".json,application/json" hidden>
+        </div>
+        <section id="copy-confirm" class="guide" aria-labelledby="copy-confirm-title" hidden>
+          <h3 id="copy-confirm-title" tabindex="-1"></h3>
+          <p id="copy-confirm-text"></p>
+          <div id="legacy-map" class="legacy-map" hidden>
+            <p>Cette ancienne copie utilise des identifiants de dossier. Associez chaque source à un dossier actuellement autorisé.</p>
+            <label for="legacy-old-source">Source de l’ancienne copie</label>
+            <select id="legacy-old-source"></select>
+            <label for="legacy-new-source">Dossier autorisé correspondant</label>
+            <select id="legacy-new-source"></select>
+            <button id="legacy-assign" type="button" disabled>Associer ces dossiers</button>
+            <ul id="legacy-mappings" class="legacy-mappings" aria-label="Correspondances choisies"></ul>
+          </div>
+          <div class="actions">
+            <button id="copy-accept" class="primary" type="button">Confirmer</button>
+            <button id="copy-cancel" type="button">Annuler</button>
+          </div>
+        </section>
+      </section>
+    </main>
+    <footer>Catalogue privé · Aucun lecteur intégré</footer>
+  </body>
+</html>
