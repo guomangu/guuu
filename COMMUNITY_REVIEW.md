@@ -52,6 +52,20 @@ Les permissions du tableau sont celles des manifestes observés. « Aucune décl
 | [M49 · file-picker](https://github.com/Peergos/example-apps/tree/0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7/file-picker) | 1.0.0 | Aucune déclarée | 0 | Non établie | **Contrat réutilisé**. Préférer le sélecteur natif utilisé par les applications. Tester annulation, homonymes et refus d’écriture via le contrat documenté. |
 | [M50 · folder-picker](https://github.com/Peergos/example-apps/tree/0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7/folder-picker) | 1.0.0 | READ_CHOSEN_FOLDER | 0 | Non établie | **Contrat réutilisé**. Media Center utilise le sélecteur natif de dossiers. Tester révocation et dossiers imbriqués dans une instance de test. |
 
+## Essais de démarrage sur navigateur
+
+Le 15 décembre 2026, Chrome for Testing 160.0.8195.19 et Playwright Core 1.66.0 ont ouvert quatre candidats depuis le catalogue épinglé, sur un serveur HTTP de bouclage avec une politique CSP simulée. Les fichiers de test ont été créés localement. Draw.io a affiché son canevas SVG, Ebook Reader a affiché un chapitre EPUB synthétique, Webamp a chargé une piste synthétique de trois secondes et Mini Photo Editor a affiché un canevas de 32 × 24 pixels. Aucune erreur JavaScript de page ni requête externe n’a été observée sur ces ouvertures.
+
+Le serveur simule les lectures et refuse les écritures. Ces essais couvrent un démarrage et un affichage. Ils ne valident pas l’installation Peergos, les permissions effectives, l’enregistrement, la révocation ou le comportement sur tous les navigateurs. Pour Mini Photo Editor, le manifeste demande l’édition et le lancement a été simulé avec un chemin inscriptible. Les trois autres candidats n’ont pas reçu de droit d’écriture dans ce test.
+
+Le script facultatif `tools/smoke_community_candidates.cjs` reproduit ces essais. Il exige Node, Python 3, FFmpeg, Playwright Core et Chromium. Installer les outils dans un environnement de test séparé, puis lancer avec `PLAYWRIGHT_CORE` et `CHROMIUM_PATH` si nécessaire. Les requêtes hors boucle locale sont bloquées par le navigateur de test. L’option `CHROMIUM_NO_SANDBOX=1` est réservée aux environnements de test où le bac Chromium ne fonctionne pas.
+
+```sh
+PLAYWRIGHT_CORE=/chemin/node_modules/playwright-core \
+CHROMIUM_PATH=/chemin/vers/chromium \
+node tools/smoke_community_candidates.cjs /chemin/vers/example-apps
+```
+
 ## Reproduire l’inventaire
 
 Cloner le dépôt public dans un dossier de travail, sélectionner la révision indiquée et rendre présents les 26 dossiers du tableau. La commande vérifie chaque fichier contre son objet Git avant de produire le JSON.
