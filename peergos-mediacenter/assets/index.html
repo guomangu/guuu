@@ -186,6 +186,33 @@
             <div id="detail-tags" class="tag-list"></div><p id="detail-overview" class="detail-overview"></p>
             <p id="detail-cast" class="detail-cast"></p>
             <div class="detail-actions"><button id="detail-play" class="button button-primary" type="button">▶ Lire</button><button id="detail-close" class="button button-glass" type="button">Fermer</button></div>
+            <div id="metadata-tools" class="metadata-tools" hidden>
+              <button id="metadata-toggle" class="button button-quiet" type="button" aria-expanded="false" aria-controls="metadata-panel">Enrichir avec TMDB</button>
+              <p id="metadata-source" class="metadata-source" hidden></p>
+              <section id="metadata-panel" class="metadata-panel" aria-label="Recherche de métadonnées TMDB" hidden>
+                <p id="metadata-consent">La recherche transmet le titre saisi et votre jeton à TMDB. Choisissez un résultat avant d’enregistrer ses informations dans votre catalogue privé Peergos.</p>
+                <form id="metadata-search-form" autocomplete="off" aria-describedby="metadata-consent">
+                  <label for="metadata-query">Titre à rechercher</label>
+                  <input id="metadata-query" type="search" maxlength="160" required autocomplete="off">
+                  <label for="metadata-token">Jeton de lecture API TMDB</label>
+                  <input id="metadata-token" type="password" maxlength="512" required autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="metadata-token-help">
+                  <small id="metadata-token-help">Le jeton reste dans cette page pendant la recherche et sera effacé après la prévisualisation ou la fermeture.</small>
+                  <div class="metadata-actions">
+                    <button id="metadata-search" class="button button-primary" type="submit">Rechercher sur TMDB</button>
+                    <button id="metadata-cancel" class="button button-quiet" type="button">Fermer la recherche</button>
+                  </div>
+                </form>
+                <p id="metadata-status" role="status" aria-live="polite"></p>
+                <ul id="metadata-results" class="metadata-results" aria-label="Résultats TMDB"></ul>
+                <div id="metadata-preview" class="metadata-preview" hidden>
+                  <h2 id="metadata-preview-title"></h2>
+                  <p id="metadata-preview-overview"></p>
+                  <p id="metadata-preview-facts"></p>
+                  <button id="metadata-apply" class="button button-primary" type="button">Enregistrer cette fiche</button>
+                </div>
+              </section>
+              <p id="metadata-save-status" class="metadata-source" role="status" aria-live="polite"></p>
+            </div>
             <div id="episode-list" class="episode-list" hidden>
               <div id="episode-season-picker" class="season-picker">
                 <label for="episode-season-select">Saison</label>
@@ -241,9 +268,16 @@
         <p class="player-note">La lecture dépend du format accepté par ce navigateur. Les fichiers non pris en charge restent accessibles depuis votre client Peergos.</p>
       </section>
     </main>
-    <footer class="footer"><span>Vos médias restent dans votre espace Peergos.</span><span id="grant-summary">Aucun dossier accordé</span></footer>
+    <footer class="footer"><span>Vos médias restent dans votre espace Peergos.</span><span id="grant-summary">Aucun dossier accordé</span>
+      <details class="metadata-credits">
+        <summary>Crédits des métadonnées</summary>
+        <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="img/tmdb-blue-short.svg" alt="TMDB" width="120" height="16"></a>
+        <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+      </details>
+    </footer>
 
     <script src="js/peergos-client.js" defer></script>
+    <script src="js/media-metadata.js" defer></script>
     <script src="js/scanner.js" defer></script>
     <script src="js/media-limits.generated.js" defer></script>
     <script src="js/upload-session-store.js" defer></script>
