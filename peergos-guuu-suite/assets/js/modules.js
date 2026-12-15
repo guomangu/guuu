@@ -43,8 +43,15 @@
 
   function modulesForPath(path) {
     const extension = pathExtension(path);
-    if (!extension) return modules.filter((item) => item.folderAction).map((item) => item.id);
+    if (!extension) return [];
     return modules.filter((item) => item.extensions.includes(extension)).map((item) => item.id);
+  }
+
+  function isValidLaunchPath(path) {
+    if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(path)) return false;
+    if (path === '/') return true;
+    const parts = path.slice(1).replace(/\/$/, '').split('/');
+    return parts.every((part) => part.length > 0 && !part.startsWith('.'));
   }
 
   function routeContext(search) {
@@ -54,17 +61,17 @@
     const lang = params.has('lang') ? params.get('lang') : null;
     if (path === null || path === '') return Object.freeze({ kind: 'landing', path: null, theme, lang, modules: [] });
 
-    const extension = pathExtension(path);
-    const matches = modulesForPath(path);
-    if (!extension) {
-      // A suffix-free path can also name a file. Only a trailing separator
-      // explicitly identifies a folder for modules with folder actions.
-      const contextKind = /[\\/]$/.test(path) ? 'folder' : 'ambiguous';
-      return Object.freeze({ kind: 'choice', contextKind, path, theme, lang, modules: matches });
-    }
-    if (matches.length === 1) return Object.freeze({ kind: 'direct', contextKind: 'file', path, theme, lang, modules: matches });
-    if (matches.length > 1) return Object.freeze({ kind: 'choice', contextKind: 'file', path, theme, lang, modules: matches });
-    return Object.freeze({ kind: 'unsupported', contextKind: 'file', path, theme, lang, modules: [] });
+    if (!isValidLaunchPath(path)) return Object.freeze({ kind: 'unsupported', contextKind: 'invalid', path: null, theme, lang, modules: [] });
+    // Peergos may supply a folder without a trailing slash, including names
+    // that look like files. The user must choose how to interpret the path.
+    return Object.freeze({ kind: 'choice', contextKind: 'launch', path, theme, lang, modules: modulesForPath(path) });
+  }
+
+  function folderContext(route) {
+    if (!route || !isValidLaunchPath(route.path)) throw new TypeError('Invalid Peergos folder path.');
+    const path = route.path === '/' ? '/' : `${route.path.replace(/\/$/, '')}/`;
+    return Object.freeze({ kind: 'choice', contextKind: 'folder', path, theme: route.theme, lang: route.lang,
+      modules: modules.filter((item) => item.folderAction).map((item) => item.id) });
   }
 
   function resolveTheme(theme, prefersDark) {
@@ -160,6 +167,7 @@
     modules,
     modulesForPath,
     routeContext,
+    folderContext,
     resolveTheme,
     contextForModule,
     moduleUrl,

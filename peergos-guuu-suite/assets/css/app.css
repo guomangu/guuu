@@ -72,6 +72,7 @@ h1, h2, p { margin-top: 0; }
 .context-copy .eyebrow { margin-bottom: .28rem; color: #87cbb6; }
 .context-copy h2 { margin: 0 0 .2rem; font-size: 1rem; }
 .context-copy p:last-child { margin: 0; color: var(--muted); font-size: .84rem; line-height: 1.45; }
+.context-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 .text-button { padding: .55rem .7rem; font-size: .8rem; }
 .catalog-section { padding-top: 2rem; }
 .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 1rem; margin-bottom: .95rem; }
@@ -160,6 +161,12 @@ h1, h2, p { margin-top: 0; }
   .welcome-orbit { right: 2%; transform: scale(.8); }
   .module-cards { grid-template-columns: 1fr; }
 }
+@media (max-width: 1100px) {
+  .welcome-orbit { display: none; }
+}
+@media (min-width: 1101px) {
+  .welcome-head > div:first-child { max-width: min(620px, calc(100% - 210px)); }
+}
 @media (max-width: 640px) {
   .app-shell { display: flex; flex-direction: column; min-height: 100vh; }
   .topbar { position: sticky; height: 64px; min-height: 64px; padding: 0 .9rem; }
@@ -182,7 +189,8 @@ h1, h2, p { margin-top: 0; }
   .context-mark { flex-basis: 33px; height: 33px; }
   .context-copy h2 { font-size: .9rem; }
   .context-copy p:last-child { font-size: .75rem; }
-  #clear-context { display: none; }
+  .launch-context { flex-wrap: wrap; }
+  .context-actions { width: 100%; }
   .module-card { min-height: 78px; padding: .75rem; gap: .72rem; }
   .module-icon { flex-basis: 39px; height: 39px; }
   .module-copy small { font-size: .72rem; }
