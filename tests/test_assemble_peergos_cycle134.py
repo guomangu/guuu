@@ -48,6 +48,10 @@ class Cycle134InventoryTests(unittest.TestCase):
                  patch.object(assembly, "INVENTORY", inventories[1]):
                 first, second = root / "first.jar", root / "second.jar"
                 self.assertEqual(assembly.build(base, assets, first), assembly.build(base, assets, second))
+                sources = {name: assets / name for name in CHANGED}
+                with patch.object(assembly, "SOURCES", sources):
+                    direct = root / "direct.jar"
+                    self.assertEqual(assembly.build(base, None, direct), assembly.jar.sha256_file(first))
                 with zipfile.ZipFile(first) as archive:
                     self.assertEqual(archive.read("class.bin"), b"unchanged")
                     for name, data in new_data.items():
