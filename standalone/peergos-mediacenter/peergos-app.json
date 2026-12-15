@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "displayName": "GUUU_Media_Center",
+  "version": "1.0.0-standalone",
+  "author": "GUUU",
+  "description": "Bibliothèque multimédia personnelle pour les dossiers autorisés dans Peergos.",
+  "launchable": true,
+  "folderAction": true,
+  "libraryFolders": true,
+  "appIcon": "icon.png",
+  "fileExtensions": ["mp4", "webm", "mkv", "mov", "avi", "m4v", "mp3", "flac", "ogg", "m4a", "aac", "wav", "opus", "m4b"],
+  "fileTypes": ["video", "audio"],
+  "permissions": ["STORE_APP_DATA", "READ_CHOSEN_FOLDER"]
+}
