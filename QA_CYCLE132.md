@@ -28,6 +28,20 @@ worker de sandbox sont inchangés. Le candidat contient 30 012 entrées contre
 30 073 auparavant, avec 41 remplacements et 61 ressources publiques retirées.
 La construction contrôle aussi les CRC du JAR complet.
 
+## Validation automatisée
+
+`python3 -B tools/run_validation.py` a validé les 14 suites sur la branche
+principale. Le contrôle a été exécuté sous une limite mémoire de 384 Mio,
+avec un répertoire temporaire sur disque. Un essai antérieur utilisant le
+répertoire temporaire en mémoire a rencontré des erreurs d’écriture lors
+des tests qui copient les anciennes distributions. Les tests concernés
+ont ensuite réussi avec le répertoire sur disque.
+
+Le lanceur inclut les contrôles du menu actif, les protections de navigation,
+les audits des permissions, la construction native, les paquets autonomes et
+l’inventaire communautaire. Les tests historiques conservent leurs propres
+références aux anciennes versions.
+
 ## Revue BrowserOS Neo
 
 **PASSÉE sur prévisualisation locale synthétique** à
