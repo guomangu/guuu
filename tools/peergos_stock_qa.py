@@ -114,7 +114,9 @@ def build_java_command(jar: Path, state_dir: Path, port: int, proxy_port: int | 
         "-Duser.home=" + str(state_dir / "home"), "-jar", str(jar), "pki-init",
         "-listen-host", "127.0.0.1", "-port", str(port),
         "-proxy-target", "/ip4/127.0.0.1/tcp/" + str(proxy_port),
-        "-useIPFS", "false", "-webroot", str(state_dir / "webroot"),
+        # Peergos PathUtil.get strips a leading slash. The process runs with
+        # cwd=state_dir, so use the relative path to the extracted webroot.
+        "-useIPFS", "false", "-webroot", "webroot",
         "-enable-gc", "false", "-handler-threads", "32", "-max-daily-signups", "20",
     ]
 
