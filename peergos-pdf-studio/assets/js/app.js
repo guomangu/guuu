@@ -126,13 +126,13 @@
     $('#from-page').max = String(count); $('#to-page').max = String(count); $('#signature-page').max = String(count);
     updateControls();
   }
-  async function addPdf() {
+  async function addPdf(contextPath = null) {
     await runHeavyOperation(async () => {
       if (!resourceBudget) throw new Error('Les limites de traitement PDF ne sont pas disponibles.');
       const loaded = state.files.reduce((total, file) => total + file.bytes.byteLength, 0);
       if (resourceBudget.aggregateBytes <= loaded) throw new RangeError(`La limite cumulée de ${resourceBudget.aggregateMiB} Mio pour les PDF chargés est atteinte.`);
-      status('Ouvrez le sélecteur Peergos et choisissez un PDF…');
-      const path = await pickPdf();
+      if (!contextPath) status('Ouvrez le sélecteur Peergos et choisissez un PDF…');
+      const path = contextPath || await pickPdf();
       if (!path) { status('Sélection annulée.'); return; }
       const bytes = await readPdf(path);
       ResourceBudget.assertCanAdmitFileTotal(loaded, bytes.byteLength, resourceBudget);
@@ -275,7 +275,7 @@
     $('#clear-signature').addEventListener('click', () => { if (state.busy) return; context.clearRect(0,0,canvas.width,canvas.height); delete canvas.dataset.drawn; });
   }
   function init() {
-    $('#add-pdf').addEventListener('click', addPdf);
+    $('#add-pdf').addEventListener('click', () => addPdf());
     $('#merge').addEventListener('click', mergePdfs);
     $('#save-active').addEventListener('click', () => runHeavyOperation(async () => { const file=activeFile(); if (file) await exportPdf(file.bytes); }, 'L’export a échoué.'));
     $('#extract').addEventListener('click', () => editActive('extract'));
@@ -286,6 +286,8 @@
     $('#signature-text').addEventListener('input', clearSignatureTextError);
     $('#signature-page').addEventListener('input', (event) => event.target.removeAttribute('aria-invalid'));
     setupSignature(); renderResourceBudget(); renderFiles(); updateActive();
+    const contextPath = window.location && window.location.search ? new URLSearchParams(window.location.search).get('path') : null;
+    if (contextPath) addPdf(contextPath);
   }
   document.addEventListener('DOMContentLoaded', init, { once: true });
 })();

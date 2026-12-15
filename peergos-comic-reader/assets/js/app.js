@@ -127,7 +127,7 @@
     }
     if (!IMAGE_LIMITS || typeof IMAGE_LIMITS.declaredSize !== 'function') throw new Error('Le contrôle des dimensions d’image est indisponible.');
     if (!window.JSZip || typeof window.JSZip.loadAsync !== 'function') throw new Error('JSZip local est introuvable. Vérifiez assets/vendor/jszip.min.js.');
-    if (!['cbz', 'zip'].includes(extension(path))) throw new Error('Sélectionnez une archive .cbz ou .zip.');
+    if (!['cbz', 'zip'].includes(extension(path))) throw new Error('Comics ouvre une archive .cbz ou .zip, pas un dossier. Choisissez une archive avec le sélecteur Peergos.');
     safeAbsolute(path);
     const loadGeneration = ++state.archiveLoadGeneration;
     if (state.archiveAbortController) state.archiveAbortController.abort();
@@ -157,6 +157,10 @@
     let result;
     try { result = await response(archiveUrl(path), requestOptions); }
     catch (error) { if (loadGeneration !== state.archiveLoadGeneration) return; throw error; }
+    if ((result.headers.get('Content-Type') || '').toLowerCase().includes('application/json')) {
+      await cancelResponseBody(result);
+      throw new Error('Ce chemin désigne un dossier. Choisissez une archive avec le sélecteur Peergos.');
+    }
     if (loadGeneration !== state.archiveLoadGeneration) { await cancelResponseBody(result); return; }
     let bytes;
     try { bytes = await RESOURCE_BUDGET.readResponseLimited(result, RESOURCE_PROFILE.maxArchiveBytes, { signal: requestController ? requestController.signal : undefined }); }

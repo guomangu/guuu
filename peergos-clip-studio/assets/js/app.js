@@ -275,17 +275,15 @@
   }
 
   function relativeDrivePath(path) {
-    if (typeof path !== 'string' || path.length > MAX_PICKER_PATH_LENGTH || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new Error('Le chemin Peergos retourné est invalide ou trop long.');
-    let segments;
-    try { segments = path.slice(1).split('/').map((part) => decodeURIComponent(part)); }
-    catch { throw new Error('Le chemin Peergos contient un encodage invalide.'); }
-    if (segments.some((part) => !part || part === '.' || part === '..' || part.startsWith('.') || part.includes('/') || part.includes('\\'))) throw new Error('Le chemin Peergos contient un segment interdit.');
+    if (typeof path !== 'string' || path.length > MAX_PICKER_PATH_LENGTH || !path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) throw new Error('Le chemin Peergos retourné est invalide ou trop long.');
+    const segments = path.slice(1).split('/');
+    if (segments.some((part) => !part || part === '.' || part === '..' || part.startsWith('.'))) throw new Error('Le chemin Peergos contient un segment interdit.');
     return '/' + segments.map((segment) => encodeURIComponent(segment)).join('/');
   }
 
   function extensionFrom(name) {
     const match = String(name).match(/\.([A-Za-z0-9]{1,8})$/);
-    return match ? match[1].toLowerCase() : 'mp4';
+    return match ? match[1].toLowerCase() : '';
   }
 
   function expectedOutputExtension(operation) {
@@ -322,7 +320,7 @@
   async function loadPeergosPath(path) {
     const safePath = relativeDrivePath(path);
     const ext = extensionFrom(safePath);
-    if (!['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) throw new Error('Ce type de fichier n’est pas pris en charge par Clip Studio.');
+    if (!['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) throw new Error('Clip Studio ouvre un fichier vidéo, pas un dossier. Choisissez une vidéo avec le sélecteur Peergos.');
     let fileName;
     try { fileName = decodeURIComponent(safePath.split('/').pop()); }
     catch { throw new Error('Le nom du fichier Peergos contient un encodage invalide.'); }
@@ -331,6 +329,10 @@
       status('Lecture du fichier sélectionné dans Peergos…', 'loading');
       const response = await fetch(`${API_BASE}${safePath}`, { credentials: 'same-origin' });
       if (!response.ok) throw new Error(`Peergos n’a pas pu lire ce fichier (HTTP ${response.status}).`);
+      if ((response.headers.get('Content-Type') || '').toLowerCase().includes('application/json')) {
+        await cancelResponse(response);
+        throw new Error('Ce chemin désigne un dossier. Choisissez une vidéo avec le sélecteur Peergos.');
+      }
       const file = await readBoundedFile(response, fileName, MAX_INPUT_BYTES);
       showSource(file.name, file);
     });
