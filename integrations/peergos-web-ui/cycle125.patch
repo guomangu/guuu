@@ -140,7 +140,7 @@ index 35c24e7..3d04760 100644
 \ No newline at end of file
 +}
 diff --git a/assets/apps/sandbox/sw-sandbox.js b/assets/apps/sandbox/sw-sandbox.js
-index 67e9db8..fbc1e0a 100644
+index 67e9db8..b832674 100644
 --- a/assets/apps/sandbox/sw-sandbox.js
 +++ b/assets/apps/sandbox/sw-sandbox.js
 @@ -35,14 +35,11 @@ let printRequest = apiRequest + "/print/";
@@ -244,6 +244,15 @@ index 67e9db8..fbc1e0a 100644
      } catch (e) {
          return null;
      }
+@@ -826,7 +843,7 @@ function returnRangeRequest(start, end, streamingEntry, appName) {
+             ['permissions-policy', 'interest-cohort=(), geolocation=(), gyroscope=(), magnetometer=(), accelerometer=(), microphone=(), camera=(self), fullscreen=(self)']
+         ];
+         if (arrayBuffer == null) {
+-            respHeaders.push(['Content-Range', `*/${fileSize}`]);
++            respHeaders.push(['Content-Range', `bytes */${fileSize}`]);
+             return new Response(null, {
+               status: 416,
+               statusText: 'Range Not Satisfiable',
 diff --git a/src/components/App.vue b/src/components/App.vue
 index 17cdbb3..280aee7 100644
 --- a/src/components/App.vue
