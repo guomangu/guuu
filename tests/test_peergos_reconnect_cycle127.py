@@ -21,6 +21,9 @@ class Cycle127ReconnectTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(PATCH.read_bytes()).hexdigest(), PATCH_SHA256)
 
     def test_reconnect_regressions(self):
+        # Node may silently skip a missing file when other test files exist.
+        for fixture in FIXTURES:
+            self.assertTrue(fixture.is_file(), f"Missing test fixture: {fixture}")
         env = os.environ.copy()
         env["GUUU_CYCLE127_PATCH"] = str(PATCH)
         result = subprocess.run(
