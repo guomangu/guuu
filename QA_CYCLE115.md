@@ -50,6 +50,16 @@ type d’opération et l’erreur sans publier les arguments ni la sortie brute.
 Les changements CPU sont bornés et les écritures mémoire déjà à la cible sont
 évitées afin de limiter les commandes sous pression.
 
+Le contrôleur ouvre `memory.high` avec `O_NONBLOCK` lorsqu’il est disponible.
+Sur les noyaux compatibles, cette option évite le reclaim synchrone dans le
+contrôleur. La consommation peut rester au-dessus de la limite pendant une
+durée indéterminée. Le readback vérifie la limite demandée sur le scope et le
+leaf. Voir la [documentation cgroup v2 du noyau Linux](https://www.kernel.org/doc/html/v6.17/admin-guide/cgroup-v2.html#memory-interface-files).
+
+Le quota CPU cible est arrondi vers le bas par pas de 0,05 CPU, ou de
+0,01 CPU pour une cible inférieure à 0,05. Une hausse inférieure à 0,10 CPU
+est différée. Une baisse est appliquée immédiatement pour respecter le budget.
+
 La validation locale reproductible utilise `python3 -B tools/run_validation.py`.
 Elle ne mesure pas le RSS, ne démontre pas la stabilité sur l’hôte et ne valide
 pas le stockage S3. Un essai réel nécessitera une autorisation distincte et un
