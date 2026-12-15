@@ -1,5 +1,8 @@
 # GUUU Cycle 116 — construction et retour arrière
 
+Pour préparer un candidat à partir du JAR de l’image épinglée et de l’interface
+compilée, suivre aussi [la procédure du cycle 118](BUILD_CYCLE118.md).
+
 Le paquet contient la Custom App `upload/peergos-guuu-suite`, le correctif
 `integrations/peergos-web-ui/cycle116.patch` et l’outil de vérification. Il
 garde le nom d’installation `Peergos_GUUU`. Le correctif ajoute des entrées au
