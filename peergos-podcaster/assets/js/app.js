@@ -28,7 +28,7 @@
   });
   const TRACKS_PER_PAGE = 50;
   const $ = (selector) => document.querySelector(selector);
-  const state = { grants: [], tracks: [], current: null, saved: { items: {} }, savedReady: false, timer: null, ticker: null, scanPromise: null, scanPage: 1 };
+  const state = { grants: [], tracks: [], current: null, playbackStarted: false, saved: { items: {} }, savedReady: false, timer: null, ticker: null, scanPromise: null, scanPage: 1 };
   let pendingSaveBody = null;
   let savePump = null;
 
@@ -699,6 +699,11 @@
     renderTracks();
   }
 
+  function savedFor(track = state.current) {
+    if (!track || !state.savedReady) return null;
+    return state.saved.items[itemKey(track)] || null;
+  }
+
   function activeSaved(track = state.current) {
     if (!track || !state.savedReady) return null;
     const key = itemKey(track);
@@ -708,7 +713,7 @@
   }
 
   async function persistPosition() {
-    if (!state.savedReady || !state.current || !Number.isFinite($('#audio').currentTime)) return;
+    if (!state.savedReady || !state.current || !state.playbackStarted || !Number.isFinite($('#audio').currentTime)) return;
     const saved = activeSaved();
     saved.positionSeconds = Math.floor($('#audio').currentTime);
     saved.updatedAt = Date.now();
@@ -730,7 +735,7 @@
       list.append(empty);
       return;
     }
-    const saved = activeSaved();
+    const saved = savedFor();
     if (!saved || !saved.bookmarks.length) { const empty = document.createElement('li'); empty.className = 'empty'; empty.textContent = 'Aucun repère sur ce livre.'; list.append(empty); return; }
     saved.bookmarks.forEach((bookmark, index) => {
       const row = document.createElement('li');
@@ -763,7 +768,7 @@
   function restoreSavedPosition(track) {
     const audio = $('#audio');
     if (!state.savedReady || state.current !== track || audio.currentTime > 0.5) return;
-    const saved = activeSaved(track);
+    const saved = savedFor(track);
     const durationKnown = Number.isFinite(audio.duration) && audio.duration > 0;
     const position = saved && typeof saved.positionSeconds === 'number' && Number.isFinite(saved.positionSeconds)
       && saved.positionSeconds > 0 && (!durationKnown || saved.positionSeconds < audio.duration - 2)
@@ -803,38 +808,48 @@
     const loaded = await loadState();
     if (!loaded) return;
     if (state.current) {
-      const positionChanged = reconcileRetryPosition(state.current);
+      const positionChanged = state.playbackStarted ? reconcileRetryPosition(state.current) : false;
+      if (!state.playbackStarted && $('#audio').readyState >= 1) restoreSavedPosition(state.current);
       renderBookmarks();
       if (positionChanged) await saveState();
     }
     status('Progression chargée.', 'success');
   }
 
-  function play(track) {
+  function prepareTrack(track, autoplay = false) {
     const audio = $('#audio');
+    if (state.current && state.playbackStarted) void persistPosition();
+    state.playbackStarted = false;
     state.current = track;
     $('#current-title').textContent = displayName(track);
     $('#current-detail').textContent = [track.author, track.album, track.relativePath || track.directPath].filter(Boolean).join(' · ');
-    audio.src = fileUrl(track);
-    audio.load();
     $('#back-15').disabled = false; $('#forward-30').disabled = false; $('#add-bookmark').disabled = !state.savedReady;
     audio.onloadedmetadata = () => {
+      if (state.current !== track) return;
       restoreSavedPosition(track);
       renderBookmarks(); renderChapters(track);
-      const result = audio.play(); if (result && typeof result.catch === 'function') result.catch(() => {});
+      status('Livre sélectionné. Lancez la lecture dans le lecteur.');
+      if (autoplay) {
+        const result = audio.play();
+        if (result && typeof result.catch === 'function') result.catch(() => status('Lancez la lecture dans le lecteur.'));
+      }
     };
     audio.onerror = () => status('Ce navigateur ne peut pas lire ce format. Essayez MP3, M4A ou un livre audio compatible.', 'error');
+    audio.src = fileUrl(track);
+    audio.load();
     renderTracks();
     status('Chargement du fichier audio…');
     clearInterval(state.ticker);
     state.ticker = setInterval(() => { if (!audio.paused && state.current) persistPosition(); }, 10000);
   }
 
+  function play(track) { prepareTrack(track, true); }
+
   async function loadContextPath(path) {
     safeAbsolute(path);
     if (AUDIO_EXTENSIONS.has(extension(path))) {
       const track = { directPath: path, title: leaf(path), chapters: [] };
-      state.tracks = [track]; state.scanPage = 1; renderTracks(); play(track); return;
+      state.tracks = [track]; state.scanPage = 1; prepareTrack(track); return;
     }
     return runExclusiveScan(async () => {
       status('Scan du dossier Peergos…');
@@ -857,8 +872,13 @@
     $('#back-15').addEventListener('click', () => { $('#audio').currentTime = Math.max(0, $('#audio').currentTime - 15); });
     $('#forward-30').addEventListener('click', () => { $('#audio').currentTime = Math.min(Number.isFinite($('#audio').duration) ? $('#audio').duration : Infinity, $('#audio').currentTime + 30); });
     $('#speed').addEventListener('change', () => { $('#audio').playbackRate = Number($('#speed').value); });
+    $('#audio').addEventListener('play', () => { if (state.current) state.playbackStarted = true; });
     $('#audio').addEventListener('pause', persistPosition);
-    $('#audio').addEventListener('ended', async () => { const saved = activeSaved(); if (saved) { saved.positionSeconds = 0; await saveState(); } });
+    $('#audio').addEventListener('ended', async () => {
+      if (!state.playbackStarted) return;
+      state.playbackStarted = false;
+      const saved = activeSaved(); if (saved) { saved.positionSeconds = 0; await saveState(); }
+    });
     $('#add-bookmark').addEventListener('click', async () => {
       if (!state.current || !state.savedReady) return;
       if (activeSaved().bookmarks.length >= MAX_BOOKMARKS_PER_TRACK) {

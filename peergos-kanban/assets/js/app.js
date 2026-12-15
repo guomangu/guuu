@@ -625,9 +625,11 @@
     return { schemaVersion: 1, title, columns };
   }
   function apiPath(path) {
-    if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) throw new Error('Le chemin du tableau choisi est invalide.');
+    if (typeof path !== 'string' || path.length > 2048 || !path.startsWith('/') || path.startsWith('//')
+      || /[\\\u0000-\u001f\u007f]/.test(path)) throw new Error('Le chemin du tableau choisi est invalide.');
     const segments=path.split('/').slice(1);
-    if (!segments.length || segments.some((part)=>!part||part==='.'||part==='..'||part.startsWith('.'))) throw new Error('Le chemin du tableau choisi est invalide.');
+    if (!segments.length || segments.some((part)=>!part||part==='.'||part==='..'||part.startsWith('.'))
+      || !/\.kanban$/i.test(segments[segments.length - 1])) throw new Error('Choisissez un fichier .kanban valide.');
     return API_BASE + '/' + segments.map(encodeURIComponent).join('/');
   }
   async function loadBoard() {
@@ -651,7 +653,6 @@
       $('#mode').textContent=state.boardPath ? 'Fichier Kanban non chargé' : 'Tableau privé non chargé';
     }
     $('#board-title').textContent=state.board.title; render();
-    if (!state.boardPath && !state.loadFailed) await saveBoard(false);
   }
   async function saveBoard(showMessage=true) {
     if (!state.board) return;

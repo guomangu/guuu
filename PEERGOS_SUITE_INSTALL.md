@@ -122,3 +122,18 @@ grants, la CSP ou le chargement des codecs sur l'instance.
 Avant de confier des données importantes à la suite, installez-la et parcourez
 les modules sur une instance et un compte autorisés, puis vérifiez explicitement
 la lecture, l'écriture voulue, l'uploader, les médias et les formats utilisés.
+
+## Comportement des outils au lancement
+
+Kanban charge le tableau privé ou le fichier `.kanban` choisi. Les modifications
+effectuées dans le tableau sont enregistrées après l'action de l'utilisateur.
+Podcaster sélectionne le livre audio transmis au lancement et attend une action
+dans le lecteur avant de démarrer la lecture. La progression est enregistrée
+après le début de la lecture. Les signets restent accessibles depuis le lecteur.
+
+La conversion de Clip Studio dans le navigateur reste suspendue pour protéger
+les ressources de l'appareil. La commande `python3 ingest-media.py clip --help`
+décrit le parcours local manuel. Elle ne reçoit pas automatiquement le fichier
+sélectionné dans Peergos et n'y enregistre pas automatiquement le résultat.
+La diffusion Cast reste indisponible dans cette suite. Vérifiez la lecture
+locale des médias dans Media Center sur l'instance installée.
