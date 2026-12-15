@@ -40,11 +40,14 @@ class ProjectValidationRunnerTests(unittest.TestCase):
                 "Unified Peergos Custom App suite bundle and preview",
                 "Peergos native JAR assembly",
                 "Peergos native launcher regression",
+                "Peergos native resources and worker recovery",
             ],
         )
         self.assertEqual(
             suites[0].command,
-            ("node-test", "--test", "peergos-mediacenter/tests/phase3.test.cjs"),
+            ("node-test", "--test", "peergos-mediacenter/tests/phase3.test.cjs",
+             "peergos-mediacenter/tests/cycle125-chosen-file-url.test.cjs",
+             "peergos-mediacenter/tests/cycle125-scanner-dedup.test.cjs"),
         )
         self.assertEqual(
             suites[1].command,
@@ -83,6 +86,7 @@ class ProjectValidationRunnerTests(unittest.TestCase):
                 "tests.phase5.test_public_media_config",
                 "tests.phase5.test_peergos_secure_config",
                 "tests.phase5.test_peergos_resource_preflight",
+                "tests.phase5.test_project_validation_runner",
             ),
         )
         self.assertEqual(
@@ -103,8 +107,12 @@ class ProjectValidationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(
             suites[9].command,
-            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_peergos_launcher_cycle119"),
+            ("python-test", "-B", "-m", "unittest", "-v", "tests.test_peergos_launcher_cycle119",
+             "tests.test_peergos_release_runner", "tests.test_peergos_inline_cycle124",
+             "tests.test_peergos_native_cycle125"),
         )
+        self.assertIn("tests.test_peergos_reconnect_cycle127", suites[10].command)
+        self.assertIn("tests.test_peergos_cycle126_inventory", suites[10].command)
         rendered = " ".join(" ".join(suite.command) for suite in suites)
         for excluded in (
             "test_ingest_media",

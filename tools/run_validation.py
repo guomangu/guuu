@@ -84,6 +84,7 @@ def build_suites(
                 "tests.phase5.test_public_media_config",
                 "tests.phase5.test_peergos_secure_config",
                 "tests.phase5.test_peergos_resource_preflight",
+                "tests.phase5.test_project_validation_runner",
             ),
         ),
         Suite(
@@ -107,6 +108,13 @@ def build_suites(
             (python_cmd, "-B", "-m", "unittest", "-v", "tests.test_peergos_launcher_cycle119",
              "tests.test_peergos_release_runner", "tests.test_peergos_inline_cycle124",
              "tests.test_peergos_native_cycle125"),
+        ),
+        Suite(
+            "Peergos native resources and worker recovery",
+            (python_cmd, "-B", "-m", "unittest", "-v",
+             "tests.test_peergos_cycle126_inventory", "tests.test_peergos_cycle126_patch",
+             "tests.test_peergos_cycle126_permissions", "tests.test_peergos_cycle126_routing",
+             "tests.test_peergos_reconnect_cycle127"),
         ),
     ]
 

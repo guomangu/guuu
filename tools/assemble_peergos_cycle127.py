@@ -15,6 +15,13 @@ PATCH = ROOT / "integrations/peergos-web-ui/cycle127.patch"
 BASE_SHA = "1a1fc469855e81e54af750d39750abdb6fc2aecb993c476303618a157410cfe8"
 PATCH_SHA = "e8f386fdb17111e4285e11c2a6d5de93b1803436adc284199eb2f759ffab08c4"
 FILES = ("apps/sandbox/sw-sandbox.js", "apps/sandbox/sandbox.js", "apps/sandbox/sandbox.html")
+NOTICES = {
+    "calendar-view": "e584df760c9b58dd6657faccfdecdec3f8e6d3978740d746975f537a38475dee",
+    "clip-studio": "247bc8dae86a9ba48efce6d583c09a38adc811f4c33c773b909025e0c20d801b",
+    "comic-reader": "3ff12123966ec41c998161aa0f3481cb3cf209a69952483373db3015fead40ef",
+    "pdf-studio": "f5bb69dd5036658f74b2b8271b2ae8e3a808fbb731906b73bc82562d04354fe0",
+}
+
 
 
 def script_tag(data):
@@ -44,6 +51,18 @@ def build(base, output):
             previous.run(["node", "--check", str(root / name)])
         candidate = tmp / "candidate.jar"
         jar.rewrite_jar(base, root, candidate, FILES)
+        # Preserve the reviewed notices alongside the publicly served bundles.
+        with zipfile.ZipFile(candidate, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+            for module, digest in NOTICES.items():
+                notice = ROOT / ("peergos-" + module) / "THIRD_PARTY_NOTICES.md"
+                if notice.is_symlink() or jar.sha256_file(notice) != digest:
+                    raise ValueError("Unexpected third-party notice")
+                name = "webroot/apps/guuu-suite-126/notices/" + module + ".md"
+                if name in archive.namelist():
+                    raise ValueError("Duplicate third-party notice")
+                entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                archive.writestr(entry, notice.read_bytes())
         with zipfile.ZipFile(candidate) as archive:
             if archive.testzip() is not None:
                 raise ValueError("Invalid candidate")
