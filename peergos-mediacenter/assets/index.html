@@ -68,7 +68,7 @@
           <div>
             <p class="eyebrow">IMPORT LOCAL</p>
             <h2 id="upload-title">Importer des films</h2>
-            <p class="upload-intro">Choisissez un dossier local MKV ou MP4, puis envoyez ses fichiers un par un dans Peergos par blocs de 1 Mio maximum. Après chaque bloc confirmé, une pause coopérative vise au plus 30 % de temps actif. L’ajustement s’appuie sur le retard de la boucle JavaScript, un signal indirect de réactivité : ce n’est ni un quota CPU, ni une mesure du CPU global ou de sa part disponible, et il ne garantit aucun plafond de consommation, notamment sur mobile ou quand l’onglet est en arrière-plan. Les vidéos ne sont ni chargées intégralement en mémoire ni converties.</p>
+            <p class="upload-intro">Choisissez un dossier local MKV ou MP4, puis envoyez ses fichiers un par un dans Peergos par blocs de 1 Mio maximum. Une courte attente coopérative peut suivre la préparation d’un bloc. Le temps passé à attendre le réseau est déduit de cette attente, limitée à 25 ms. Les vidéos ne sont ni chargées intégralement en mémoire ni converties.</p>
           </div>
           <span class="upload-safety">Sans transcodage</span>
         </div>
@@ -110,7 +110,7 @@
           <span id="upload-page-label" aria-live="polite"></span>
           <button id="upload-page-next" class="button button-quiet" type="button" aria-label="Afficher la page suivante">Suivante</button>
         </nav>
-        <p id="upload-queue-note" class="upload-queue-note">Les fichiers restent sélectionnés en attente sans lecture intégrale. Un transfert séquentiel envoie des blocs de 1 Mio maximum, puis attend de façon coopérative après chaque bloc confirmé; la pause et l’arrêt prennent effet au plus tard après le bloc actif et interrompent cette attente. La régulation suit le retard de réveil des timers, signal indirect de réactivité JavaScript; le ratio actif n’est pas un quota CPU, ne mesure pas le CPU global et ne garantit aucun plafond, surtout sur mobile ou onglet en arrière-plan. La progression est actualisée chaque seconde et les lignes sont affichées 100 par page. Web Locks partage le verrou avec Clip Studio entre onglets de la même origine et du même profil, sans plafonner le RSS du navigateur.</p>
+        <p id="upload-queue-note" class="upload-queue-note">Les fichiers restent sélectionnés en attente sans lecture intégrale. Un transfert séquentiel envoie des blocs de 1 Mio maximum. L’attente coopérative entre blocs tient compte du temps réseau et reste limitée à 25 ms. La pause et l’arrêt prennent effet après le bloc actif. La progression est actualisée chaque seconde et les lignes sont affichées 100 par page. Web Locks partage le verrou entre onglets de la même origine et du même profil, sans plafonner le RSS du navigateur.</p>
       </section>
       <section id="home-view" class="view is-visible" aria-labelledby="page-title">
         <h1 id="page-title" class="sr-only">Votre bibliothèque</h1>
@@ -202,7 +202,12 @@
           <button id="player-cast" class="button button-quiet" type="button" disabled aria-describedby="player-cast-help">Diffusion TV indisponible</button>
           <p id="player-cast-help" class="player-cast-help">AirPlay, Google Cast et Samsung Smart View exigent une source accessible au téléviseur. La route privée du grant Peergos passe par le contexte de cette app et n’est pas accessible au récepteur. Pour préserver l’E2EE, Media Center ne partage ni grant ni URL privée. La lecture locale reste disponible.</p>
         </div>
-        <div id="player-stage" class="player-stage">
+        <div id="player-fit-controls" class="player-fit-controls" role="group" aria-label="Affichage de la vidéo" hidden>
+          <span>Affichage</span>
+          <button id="video-fit-contain" class="button button-quiet" type="button" aria-pressed="true">Ajuster à l’image</button>
+          <button id="video-fit-cover" class="button button-quiet" type="button" aria-pressed="false">Remplir le cadre</button>
+        </div>
+        <div id="player-stage" class="player-stage" data-video-fit="contain">
           <video id="video-player" controls controlslist="noremoteplayback" disableremoteplayback x-webkit-airplay="deny" playsinline preload="metadata" hidden></video>
           <audio id="audio-player" controls controlslist="noremoteplayback" disableremoteplayback x-webkit-airplay="deny" preload="metadata" hidden></audio>
           <div id="player-message" class="player-message" role="status">Préparation de la lecture…</div>

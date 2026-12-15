@@ -1256,6 +1256,13 @@
     }
   }
 
+  function setVideoFit(mode) {
+    if (mode !== 'contain' && mode !== 'cover') return;
+    $('#player-stage').dataset.videoFit = mode;
+    $('#video-fit-contain').setAttribute('aria-pressed', String(mode === 'contain'));
+    $('#video-fit-cover').setAttribute('aria-pressed', String(mode === 'cover'));
+  }
+
   function openPlayer(item) {
     if (!item) return;
     const path = mediaPath(item);
@@ -1278,6 +1285,10 @@
     const isAudio = fileKinds.audio.has(extension) || normalizeType(item) === 'music';
     const video = $('#video-player');
     const audio = $('#audio-player');
+    const stage = $('#player-stage');
+    stage.dataset.mediaKind = isAudio ? 'audio' : 'video';
+    stage.style.removeProperty('--video-ratio');
+    $('#player-fit-controls').hidden = isAudio;
     video.pause(); audio.pause();
     video.removeAttribute('src');
     audio.removeAttribute('src');
@@ -1317,8 +1328,17 @@
       ) return;
       showPlayerMessage('Appuyez sur Lecture dans le lecteur pour démarrer la lecture.');
     };
+    const updateVideoRatio = () => {
+      if (isAudio || !isCurrentPlayerSession()) return;
+      const { videoWidth, videoHeight } = video;
+      if (Number.isFinite(videoWidth) && Number.isFinite(videoHeight) && videoWidth > 0 && videoHeight > 0) {
+        stage.style.setProperty('--video-ratio', String(videoWidth / videoHeight));
+      }
+    };
+    video.onresize = updateVideoRatio;
     player.onloadedmetadata = () => {
       if (!isCurrentPlayerSession()) return;
+      updateVideoRatio();
       const saved = progressData(item);
       if (state.progressReady && saved && saved.positionSeconds > 0 && saved.durationSeconds && saved.positionSeconds < saved.durationSeconds - 5) player.currentTime = saved.positionSeconds;
       $('#player-message').hidden = true;
@@ -1875,25 +1895,13 @@
       const coordination = queueState.crossTabLockAvailable
         ? ' Upload et conversion partagent un verrou exclusif Web Locks entre apps et onglets de cette origine dans ce profil; ce verrou ne plafonne pas le RSS du navigateur.'
         : ' Web Locks est indisponible : aucun upload ni traitement média ne démarre afin d’éviter les chevauchements. Utilisez un navigateur compatible avec Web Locks. Aucun plafond RSS du navigateur n’est imposé.';
-      const dutyCycleCapPercent = Number.isFinite(queueState.uploadDutyCyclePercent)
-        ? Math.min(30, Math.max(1, queueState.uploadDutyCyclePercent))
+      const dutyCycleCapPercent = Number.isFinite(queueState.effectiveUploadDutyCyclePercent)
+        ? Math.min(30, Math.max(1, queueState.effectiveUploadDutyCyclePercent))
         : 30;
-      const effectiveDutyCyclePercent = Number.isFinite(queueState.effectiveUploadDutyCyclePercent)
-        ? Math.min(dutyCycleCapPercent, Math.max(1, queueState.effectiveUploadDutyCyclePercent))
-        : dutyCycleCapPercent;
-      const eventLoopLagMs = Number.isFinite(queueState.lastEventLoopLagMs)
-        ? Math.max(0, queueState.lastEventLoopLagMs)
-        : 0;
-      const dutyAdjustmentPercent = Number.isFinite(queueState.lastDutyCycleAdjustmentPercent)
-        ? queueState.lastDutyCycleAdjustmentPercent
-        : 0;
-      const adjustmentLabel = dutyAdjustmentPercent === 0
-        ? 'aucun ajustement récent'
-        : `${dutyAdjustmentPercent > 0 ? '+' : ''}${dutyAdjustmentPercent.toFixed(1)} points au dernier ajustement`;
       const chunkSizeCeiling = Number.isFinite(queueState.chunkSizeCeiling)
         ? queueState.chunkSizeCeiling
         : queueState.chunkSize;
-      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, un transfert à la fois; bloc courant ${formatUploadBytes(queueState.chunkSize)}, plafond indicatif selon l’appareil/configuration ${formatUploadBytes(chunkSizeCeiling)} (cap technique absolu : 1 Mio). La taille évolue d’après les capacités annoncées par le navigateur et le retard visible des timers; ces signaux sont indicatifs, ne mesurent pas la RAM disponible et n’imposent aucune limite système de CPU ou de mémoire. Après chaque bloc confirmé, une pause coopérative vise un temps actif de ${effectiveDutyCyclePercent.toFixed(1)} % au plus (plafond effectif : ${dutyCycleCapPercent} %, maximum absolu : 30 %); ce ratio n’est pas un quota CPU. La régulation observe la durée des requêtes et la dernière mesure visible du retard de réveil des timers (${eventLoopLagMs.toFixed(1)} ms; ${adjustmentLabel}), signal indirect de réactivité JavaScript qui ne mesure pas l’usage CPU global et ne garantit pas de vitesse de transfert. Les retards de timer échantillonnés pendant que l’onglet est masqué sont ignorés et ne réduisent pas artificiellement les blocs ou le duty cycle. La progression avance seulement après confirmation du bloc. La pause ou l’arrêt attend la fin de la requête en cours puis interrompt l’attente de régulation; la navigation via le menu attend le fichier actif. La progression est actualisée au plus chaque seconde; 100 lignes sont affichées par page. Une liste limitée de métadonnées peut être restaurée après rechargement dans le même onglet. La resélection des sources et la réautorisation de la destination restent obligatoires; un offset partiel doit être vérifié à distance et aucun transfert ne reprend automatiquement. La fermeture de l’onglet efface cet état.${coordination}`;
+      const note = `Limites de la file : ${queueState.maxFiles} entrées, ${formatUploadBytes(queueState.maxBytes)} au total, un transfert à la fois ; bloc courant ${formatUploadBytes(queueState.chunkSize)}, plafond selon l’appareil et la configuration ${formatUploadBytes(chunkSizeCeiling)} (maximum absolu : 1 Mio). Les indications de l’appareil sont approximatives et ne mesurent pas la mémoire disponible. Une attente coopérative peut suivre la préparation synchrone d’un bloc. Le temps réseau déjà écoulé est déduit de l’attente cible, limitée à 25 ms. La cible de temps de préparation est de ${dutyCycleCapPercent.toFixed(1)} % au plus et ne constitue pas un quota CPU. Les retards de timers ne réduisent pas la taille des blocs. La progression avance seulement après confirmation du bloc. La pause ou l’arrêt attend la fin de la requête en cours puis interrompt l’attente de régulation ; la navigation via le menu attend le fichier actif. La progression est actualisée au plus chaque seconde ; 100 lignes sont affichées par page. Une liste limitée de métadonnées peut être restaurée après rechargement dans le même onglet. La resélection des sources et la réautorisation de la destination restent obligatoires ; un offset partiel doit être vérifié à distance et aucun transfert ne reprend automatiquement. La fermeture de l’onglet efface cet état.${coordination}`;
       if (queueNote.textContent !== note) queueNote.textContent = note;
     }
     if (!items.length) {
@@ -2328,6 +2336,8 @@
       setView(returnView);
       focusViewStart(returnView);
     });
+    $('#video-fit-contain').addEventListener('click', () => setVideoFit('contain'));
+    $('#video-fit-cover').addEventListener('click', () => setVideoFit('cover'));
     $('#fuse-mount-form').addEventListener('submit', saveFuseMountRoot);
     $('#fuse-mount-root').addEventListener('input', handleFuseMountInput);
     $('#copy-fuse-path').addEventListener('click', copyFusePath);
