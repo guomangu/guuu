@@ -12,7 +12,7 @@ import assemble_peergos_native_jar as jar
 ROOT = Path(__file__).resolve().parents[1]
 WEB_REV = "5fe0c23267e7d8cc919ff17f31fa4439f1ecd59f"
 STOCK_SHA = "68bb74546a14d7903417b158e11809c50b2f019414eb8a1051305067d0c6db81"
-PATCH_SHA = "70a4bd8bfd2e7aadfc2c547bbfd4c788521fc3998fa197eae5e5e48f220675f3"
+PATCH_SHA = "4e9b96ba2965f966c933cdb516c12de53b8c5d2865496a6a96285cd4fbe6bfe1"
 PATCH = ROOT / "integrations/peergos-web-ui/cycle124.patch"
 FILES = {
     "assets/apps/sandbox/sandbox.js", "src/components/App.vue",
