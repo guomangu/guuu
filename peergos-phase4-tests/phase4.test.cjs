@@ -114,6 +114,8 @@ const globalAppRoutes = [
   { appKey: 'comic-reader', directory: 'peergos-comic-reader', href: '/apps/comic-reader/', label: 'Comics & Manga' },
   { appKey: 'wiki', directory: 'peergos-wiki', href: '/apps/wiki/', label: 'Wiki' },
 ];
+const activeAppRoutes = globalAppRoutes.filter(route =>
+  ['peergos-mediacenter', 'peergos-comic-reader'].includes(route.directory));
 
 function htmlTagWithAttribute(html, tagName, attributeName) {
   const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -3913,12 +3915,17 @@ test('Clip Studio rejects oversized and malformed picker responses before fetchi
   }
 });
 
-test('all eight interfaces expose the same-origin global app menu and identify the current route', () => {
+test('active menus expose two routes and historical interfaces retain their original menus', () => {
   assert.equal(globalAppRoutes.length, 8);
-  const sharedNavigationScripts = [];
+  assert.equal(activeAppRoutes.length, 2);
+  const activeNavigationScripts = [];
+  const historicalNavigationScripts = [];
 
   for (const currentApp of globalAppRoutes) {
     const app = currentApp.directory;
+    // Retired applications remain in the repository as historical sources.
+    const active = activeAppRoutes.includes(currentApp);
+    const expectedRoutes = active ? activeAppRoutes : globalAppRoutes;
     const html = read(`${app}/assets/index.html`);
     const navMatches = [...html.matchAll(/<nav\b[^>]*data-global-nav[^>]*>[\s\S]*?<\/nav>/gi)];
     assert.equal(navMatches.length, 1, `${app} has exactly one global navigation landmark`);
@@ -3944,10 +3951,10 @@ test('all eight interfaces expose the same-origin global app menu and identify t
           label: match[2].replace(/<[^>]*>/g, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim(),
         };
       });
-    assert.equal(links.length, globalAppRoutes.length, `${app} exposes each app exactly once`);
+    assert.equal(links.length, expectedRoutes.length, `${app} exposes each expected app exactly once`);
     assert.deepEqual([...new Set(links.map((link) => link.key))].sort(),
-      globalAppRoutes.map((route) => route.appKey).sort(), `${app} app links are unique and complete`);
-    for (const route of globalAppRoutes) {
+      expectedRoutes.map((route) => route.appKey).sort(), `${app} app links are unique and complete`);
+    for (const route of expectedRoutes) {
       const link = links.find((candidate) => candidate.key === route.appKey);
       assert.equal(link.href, route.href, `${app} link to ${route.appKey} uses its preview route`);
       assert.equal(link.label, route.label, `${app} link to ${route.appKey} has a clear visible name`);
@@ -3981,7 +3988,7 @@ test('all eight interfaces expose the same-origin global app menu and identify t
     const navScript = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']*global-nav\.js)["'][^>]*>/gi)];
     assert.equal(navScript.length, 1, `${app} loads one local global-navigation controller`);
     assert.doesNotMatch(navScript[0][1], /(?:https?:)?\/\//i, `${app} loads navigation from a relative path`);
-    sharedNavigationScripts.push(read(`${app}/assets/${navScript[0][1]}`));
+    (active ? activeNavigationScripts : historicalNavigationScripts).push(read(`${app}/assets/${navScript[0][1]}`));
 
     const css = read(`${app}/assets/css/app.css`);
     assert.match(css, /\.global-nav\s*\{/i, `${app} styles the global navigation`);
@@ -3989,8 +3996,11 @@ test('all eight interfaces expose the same-origin global app menu and identify t
     assert.match(css, /@media\s*\(max-width:\s*440px\)/i, `${app} has a compact mobile navigation layout`);
   }
 
-  assert.equal(new Set(sharedNavigationScripts).size, 1, 'all eight interfaces use the same local navigation behavior');
-  assert.doesNotMatch(sharedNavigationScripts[0], /https?:\/\//i, 'navigation code contains no hard-coded origin');
+  assert.equal(new Set(activeNavigationScripts).size, 1, 'active interfaces share their navigation behavior');
+  assert.equal(new Set(historicalNavigationScripts).size, 1, 'historical interfaces retain their navigation behavior');
+  for (const source of [...activeNavigationScripts, ...historicalNavigationScripts]) {
+    assert.doesNotMatch(source, /https?:\/\//i, 'navigation code contains no hard-coded origin');
+  }
 });
 
 test('global Back uses same-origin history and falls back home for empty, external, or invalid referrers', async () => {
