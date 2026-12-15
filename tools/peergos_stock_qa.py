@@ -114,7 +114,7 @@ def build_java_command(jar: Path, state_dir: Path, port: int, proxy_port: int | 
         "-listen-host", "127.0.0.1", "-port", str(port),
         "-proxy-target", "/ip4/127.0.0.1/tcp/" + str(proxy_port),
         "-useIPFS", "false", "-webroot", str(state_dir / "webroot"),
-        "-enable-gc", "false", "-handler-threads", "32",
+        "-enable-gc", "false", "-handler-threads", "32", "-max-daily-signups", "20",
     ]
 
 
