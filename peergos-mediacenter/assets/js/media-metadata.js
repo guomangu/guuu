@@ -97,6 +97,28 @@
     }
   }
 
+  function parseComments(bytes, start, end, tags) {
+    const vendor = littleEndian(bytes, start);
+    if (vendor < 0 || start + 8 + vendor > end) return;
+    let pos = start + 4 + vendor;
+    const count = littleEndian(bytes, pos);
+    pos += 4;
+    if (count < 0 || count > 256) return;
+    const names = { TITLE: "title", ARTIST: "artist", ALBUM: "album", TRACKNUMBER: "trackNumber", DISCNUMBER: "discNumber" };
+    for (let i = 0; i < count && pos + 4 <= end; i += 1) {
+      const length = littleEndian(bytes, pos);
+      pos += 4;
+      if (length < 0 || pos + length > end) return;
+      if (length <= 4096) {
+        const entry = decode(bytes.subarray(pos, pos + length), "utf-8");
+        const split = entry.indexOf("=");
+        const name = split > 0 ? names[entry.slice(0, split).toUpperCase()] : "";
+        if (name) setTag(tags, name, entry.slice(split + 1));
+      }
+      pos += length;
+    }
+  }
+
   function parseFlac(bytes, tags) {
     if (bytes.length < 8 || ascii(bytes, 0, 4) !== "fLaC") return;
     let offset = 4;
@@ -106,30 +128,72 @@
       const start = offset + 4;
       const end = start + size;
       if (end > bytes.length) break;
-      if ((header & 0x7f) === 4 && size >= 8) {
-        const vendor = littleEndian(bytes, start);
-        if (vendor < 0 || start + 8 + vendor > end) return;
-        let pos = start + 4 + vendor;
-        const count = littleEndian(bytes, pos);
-        pos += 4;
-        if (count < 0 || count > 256) return;
-        const names = { TITLE: "title", ARTIST: "artist", ALBUM: "album", TRACKNUMBER: "trackNumber", DISCNUMBER: "discNumber" };
-        for (let i = 0; i < count && pos + 4 <= end; i += 1) {
-          const length = littleEndian(bytes, pos);
-          pos += 4;
-          if (length < 0 || pos + length > end) return;
-          if (length <= 4096) {
-            const entry = decode(bytes.subarray(pos, pos + length), "utf-8");
-            const split = entry.indexOf("=");
-            const name = split > 0 ? names[entry.slice(0, split).toUpperCase()] : "";
-            if (name) setTag(tags, name, entry.slice(split + 1));
-          }
-          pos += length;
-        }
-      }
+      if ((header & 0x7f) === 4 && size >= 8) parseComments(bytes, start, end, tags);
       offset = end;
       if (header & 0x80) break;
     }
+  }
+
+  function parseOgg(bytes, tags) {
+    if (ascii(bytes, 0, 4) !== "OggS") return;
+    let offset = 0, packet = [], size = 0, packetNumber = 0, serial = null;
+    for (let page = 0; page < 64 && offset + 27 <= bytes.length; page += 1) {
+      if (ascii(bytes, offset, 4) !== "OggS" || bytes[offset + 4] !== 0) return;
+      const current = littleEndian(bytes, offset + 14);
+      if (serial === null) serial = current;
+      if (current !== serial) return;
+      const count = bytes[offset + 26], table = offset + 27;
+      let pos = table + count;
+      if (pos > bytes.length) return;
+      for (let i = 0; i < count; i += 1) {
+        const length = bytes[table + i];
+        if (pos + length > bytes.length || size + length > PREFIX_BYTES) return;
+        packet.push(bytes.subarray(pos, pos + length));
+        size += length;
+        pos += length;
+        if (length === 255) continue;
+        const data = new Uint8Array(size);
+        let target = 0;
+        for (const chunk of packet) { data.set(chunk, target); target += chunk.length; }
+        if (packetNumber === 0 && !((data[0] === 1 && ascii(data, 1, 6) === "vorbis") || ascii(data, 0, 8) === "OpusHead")) return;
+        if (packetNumber === 1) {
+          if (data[0] === 3 && ascii(data, 1, 6) === "vorbis") parseComments(data, 7, data.length, tags);
+          else if (ascii(data, 0, 8) === "OpusTags") parseComments(data, 8, data.length, tags);
+          return;
+        }
+        packetNumber += 1;
+        packet = []; size = 0;
+      }
+      offset = pos;
+    }
+  }
+
+  function parseMp4(bytes, tags) {
+    if (bytes.length < 12 || ascii(bytes, 4, 4) !== "ftyp") return;
+    const names = { "\u00a9nam": "title", "\u00a9ART": "artist", aART: "artist", "\u00a9alb": "album", trkn: "trackNumber", disk: "discNumber" };
+    let boxes = 0;
+    function walk(start, end, depth, parent) {
+      if (depth > 6) return;
+      for (let offset = start; offset + 8 <= end && boxes++ < 2048;) {
+        const length = bigEndian(bytes, offset), type = ascii(bytes, offset + 4, 4);
+        if (length < 8 || offset + length > end) return;
+        const payload = offset + 8, next = offset + length;
+        if ((parent === "" && type === "moov") || (parent === "moov" && type === "udta") ||
+            ((parent === "moov" || parent === "udta") && type === "meta") ||
+            (parent === "meta" && type === "ilst") || (parent === "ilst" && names[type])) {
+          walk(payload + (type === "meta" ? 4 : 0), next, depth + 1, type);
+        } else if (type === "data" && names[parent] && length >= 16) {
+          const name = names[parent];
+          if ((name === "trackNumber" || name === "discNumber") && length >= 20) {
+            setTag(tags, name, String(bytes[payload + 10] * 256 + bytes[payload + 11]));
+          } else if (length > 16 && length <= 4112) {
+            setTag(tags, name, decode(bytes.subarray(payload + 8, next), "utf-8"));
+          }
+        }
+        offset = next;
+      }
+    }
+    walk(0, bytes.length, 0, "");
   }
 
   // Parse only a bounded prefix. Unsupported or incomplete tags yield an
@@ -140,6 +204,8 @@
     const prefix = new Uint8Array(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, PREFIX_BYTES));
     parseId3(prefix, tags);
     parseFlac(prefix, tags);
+    parseOgg(prefix, tags);
+    parseMp4(prefix, tags);
     return tags;
   }
 

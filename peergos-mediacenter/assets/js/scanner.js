@@ -317,7 +317,7 @@
       : (!metadata.type ? metadata.title : "");
     let tags = {};
     const parser = root.MediaMetadata;
-    if (["mp3", "flac"].includes(extension(filename)) && parser && typeof parser.parseAudioTags === "function"
+    if (["mp3", "flac", "m4a", "m4b", "ogg", "opus"].includes(extension(filename)) && parser && typeof parser.parseAudioTags === "function"
       && typeof client.readFilePrefix === "function" && budget.remaining > 0) {
       const limit = Math.min(AUDIO_TAG_PREFIX_BYTES, budget.remaining);
       // Reserve before reading, even on failure, to bound total network work.

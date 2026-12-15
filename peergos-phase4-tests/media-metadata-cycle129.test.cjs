@@ -260,3 +260,73 @@ test('batch metadata stops on service errors and honors cancellation', async () 
   controller.abort();
   await assert.rejects(api.enrichBatch({ entries, token, signal: controller.signal }), { name: 'AbortError' });
 });
+
+function mp4Box(type, payload) {
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(payload.length + 8);
+  return Buffer.concat([size, Buffer.from(type, 'latin1'), payload]);
+}
+function mp4Tag(type, value) {
+  return mp4Box(type, mp4Box('data', Buffer.concat([Buffer.alloc(8), Buffer.from(value)])));
+}
+function oggPage(packets) {
+  const segments = [];
+  for (const packet of packets) {
+    let n = packet.length;
+    while (n >= 255) { segments.push(255); n -= 255; }
+    segments.push(n);
+  }
+  const header = Buffer.alloc(27);
+  header.write('OggS');
+  header[26] = segments.length;
+  return Buffer.concat([header, Buffer.from(segments), ...packets]);
+}
+
+test('MP4 and Ogg comments expose bounded embedded audio tags', () => {
+  const api = load();
+  const number = Buffer.from([0, 0, 0, 3, 0, 9, 0, 0]);
+  const track = mp4Box('trkn', mp4Box('data', Buffer.concat([Buffer.alloc(8), number])));
+  const ilst = mp4Box('ilst', Buffer.concat([
+    mp4Tag('©nam', 'Été'), mp4Tag('©ART', 'Artiste'), mp4Tag('©alb', 'Album'), track
+  ]));
+  const mp4 = Buffer.concat([mp4Box('ftyp', Buffer.from('M4A ')),
+    mp4Box('moov', mp4Box('udta', mp4Box('meta', Buffer.concat([Buffer.alloc(4), ilst]))))]);
+  const comments = ['TITLE=Été', 'ARTIST=Artiste', 'ALBUM=Album', 'TRACKNUMBER=3/9', 'DISCNUMBER=2'];
+  const commentBody = Buffer.concat([le32(0), le32(comments.length), ...comments.flatMap(value => {
+    const bytes = Buffer.from(value); return [le32(bytes.length), bytes];
+  })]);
+  const opus = oggPage([Buffer.from('OpusHead'), Buffer.concat([Buffer.from('OpusTags'), commentBody])]);
+  const vorbis = oggPage([Buffer.from([1, 118, 111, 114, 98, 105, 115]),
+    Buffer.concat([Buffer.from([3, 118, 111, 114, 98, 105, 115]), commentBody])]);
+  assert.deepEqual(plain(api.parseAudioTags(mp4)), {title:'Été', artist:'Artiste', album:'Album', trackNumber:3, discNumber:null});
+  for (const bytes of [opus, vorbis]) {
+    assert.deepEqual(plain(api.parseAudioTags(bytes)), {title:'Été', artist:'Artiste', album:'Album', trackNumber:3, discNumber:2});
+  }
+  for (const bytes of [mp4.subarray(0, 20), opus.subarray(0, 28), Buffer.from('OggS')]) {
+    assert.deepEqual(plain(api.parseAudioTags(bytes)), {title:'', artist:'', album:'', trackNumber:null, discNumber:null});
+  }
+});
+
+test('scanner reads Ogg and M4A prefixes while preserving fallback and budget', async () => {
+  const window = { MediaMetadata: load() };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'scanner.js'), 'utf8'), { window });
+  const title = Buffer.from('TITLE=Été');
+  const comments = Buffer.concat([le32(0), le32(1), le32(title.length), title]);
+  const ogg = oggPage([Buffer.from('OpusHead'), Buffer.concat([Buffer.from('OpusTags'), comments])]);
+  const mp4 = Buffer.concat([mp4Box('ftyp', Buffer.from('M4A ')),
+    mp4Box('moov', mp4Box('udta', mp4Box('meta', Buffer.concat([Buffer.alloc(4),
+      mp4Box('ilst', mp4Tag('©nam', 'Été'))]))))]);
+  const calls = [];
+  const records = await window.MediaScanner.scan({
+    async listFolder() { return {files:['a.opus', 'b.m4a', 'c.ogg'], subFolders:[]}; },
+    async readFile() { throw Error('unexpected'); },
+    async readFilePrefix(_grant, name, limit) {
+      calls.push([name, limit]);
+      if (name === 'c.ogg') throw Error('offline');
+      return name === 'a.opus' ? ogg : mp4;
+    }
+  }, [{grantId:'grant'}]);
+  assert.deepEqual(Array.from(records, x => x.title).sort(), ['Été', 'Été', 'c'].sort());
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(([, limit]) => limit === 65536));
+});
