@@ -1210,9 +1210,10 @@ class PeergosPodmanRunnerTests(HermeticRunnerTestCase):
         java_options = java_setting.split("=", 1)[1].split()
         xms = runner.parse_size(next(option[4:] for option in java_options if option.startswith("-Xms")))
         xmx = runner.parse_size(next(option[4:] for option in java_options if option.startswith("-Xmx")))
-        self.assertEqual(69 * 1024**2, xms)
+        self.assertEqual(51 * 1024**2, xms)
         self.assertLessEqual(xms, xmx)
-        self.assertEqual(276 * 1024**2, xmx)
+        self.assertEqual(207 * 1024**2, xmx)
+        self.assertLessEqual(xmx, memory_high * 3 // 4)
         self.assertLessEqual(xmx, memory_limit // 2)
         self.assertIn("-XX:ActiveProcessorCount=1", java_options)
         self.assertNotIn(self.access_sentinel, repr(calls) + stdout.getvalue() + stderr.getvalue())
@@ -2681,7 +2682,8 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
         self.assertEqual(f"{512 * self.MIB}\n", preserved_high)
         self.assertTrue(any(args[:2] == ["podman", "update"] for args in calls))
         message = str(caught.exception)
-        self.assertIn("failed safely", message)
+        self.assertIn("CPU update failed with exit code 125", message)
+        self.assertIn("outcome is unknown", message)
         self.assertNotIn("RAW_UPDATE_OUTPUT_SENTINEL", message)
         self.assertNotIn("SYNTHETIC_SECRET_SENTINEL", message)
         self.assertNotIn(self.CONTAINER_ID, message)
@@ -2836,7 +2838,7 @@ class PeergosAdaptiveControllerTests(unittest.TestCase):
                 controller, calls, stop = self.run_controller_stop(self.completed(), inspect_result)
                 with self.assertRaises(controller.ResourceBudgetError):
                     stop()
-                self.assertEqual(2, len(calls))
+                self.assertEqual(3 if isinstance(inspect_result, OSError) else 2, len(calls))
 
     def test_effective_limit_mismatch_in_control_loop_fails_closed_on_only_its_container(self):
         controller = load_resource_controller()

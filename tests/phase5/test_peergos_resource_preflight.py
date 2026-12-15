@@ -621,5 +621,158 @@ class PeergosResourcePreflightTests(HermeticRunnerTestCase):
         ))
 
 
+class ControllerPressureRegressionTests(unittest.TestCase):
+    """Exercise pressure handling without Podman, host metrics or cgroup access."""
+
+    def setUp(self):
+        self.controller = load_resource_controller()
+        self.budget = load_resource_budget()
+        self.container_id = "a" * 64
+
+    def test_read_command_recovers_once_after_timeout(self):
+        runner = mock.Mock(side_effect=[
+            subprocess.TimeoutExpired("RAW_SECRET_SENTINEL", 15),
+            subprocess.CompletedProcess([], 0, stdout="safe result", stderr=""),
+        ])
+        result = self.controller._run(["podman", "inspect", self.container_id], runner)
+        self.assertEqual("safe result", result.stdout)
+        self.assertEqual(2, runner.call_count)
+
+    def test_repeated_read_failure_is_sanitized_and_fails_closed(self):
+        runner = mock.Mock(side_effect=OSError("RAW_SECRET_SENTINEL"))
+        with self.assertRaises(self.controller.ResourceBudgetError) as caught:
+            self.controller._run(["podman", "inspect", self.container_id], runner)
+        self.assertEqual(2, runner.call_count)
+        message = str(caught.exception)
+        self.assertIn("inspect", message.lower())
+        self.assertNotIn("RAW_SECRET_SENTINEL", message)
+        self.assertNotIn(self.container_id, message)
+
+    def test_update_timeout_is_never_retried_because_outcome_is_unknown(self):
+        runner = mock.Mock(side_effect=subprocess.TimeoutExpired("RAW_SECRET_SENTINEL", 15))
+        with self.assertRaises(self.controller.ResourceBudgetError) as caught:
+            self.controller._run(["podman", "update", "--cpus", "0.500", self.container_id], runner)
+        self.assertEqual(1, runner.call_count)
+        message = str(caught.exception)
+        self.assertIn("update", message.lower())
+        self.assertNotIn("RAW_SECRET_SENTINEL", message)
+        self.assertNotIn(self.container_id, message)
+
+    def test_memory_high_write_uses_nonblocking_and_no_follow_flags(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            group = Path(temporary)
+            (group / "memory.high").write_text("1000\n", encoding="ascii")
+            with mock.patch.object(self.controller.os, "open", wraps=os.open) as open_file:
+                self.assertEqual(2000, self.controller._write_memory_high(group, 2000))
+            flags = open_file.call_args.args[1]
+            self.assertEqual(os.O_WRONLY, flags & os.O_ACCMODE)
+            for name in ("O_NONBLOCK", "O_NOFOLLOW", "O_CLOEXEC"):
+                flag = getattr(os, name, 0)
+                self.assertEqual(flag, flags & flag, name)
+
+    def test_blocked_memory_high_write_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            group = Path(temporary)
+            (group / "memory.high").write_text("1000\n", encoding="ascii")
+            with mock.patch.object(self.controller.os, "write", side_effect=BlockingIOError()), \
+                    self.assertRaises(self.controller.ResourceBudgetError):
+                self.controller._write_memory_high(group, 2000)
+            self.assertEqual("1000\n", (group / "memory.high").read_text(encoding="ascii"))
+
+    def test_small_cpu_increase_does_not_trigger_expensive_update(self):
+        high = self.controller.align_memory_high_to_page(4 * GIB * 30 // 100, 4096)
+        sample = self.controller.CgroupSample(
+            2 * GIB, 512 * MIB, high, 0, 0.45, high,
+        )
+        # 0.85 * 2 * 30% = 0.51 CPUs. A small upward adjustment
+        # should wait, while all hard controls remain checked by the sampler.
+        with mock.patch.object(self.controller, "apply_runtime_targets") as apply:
+            targets = self.controller.control_iteration(
+                self.container_id, 4 * GIB, 0.85, 2.0, sample, 2 * GIB, 1.0,
+                page_size_bytes=4096,
+            )
+        self.assertEqual(0.45, targets.cpu_limit_cpus)
+        apply.assert_not_called()
+
+    def test_cpu_decrease_is_applied_immediately_under_pressure(self):
+        high = self.controller.align_memory_high_to_page(4 * GIB * 30 // 100, 4096)
+        sample = self.controller.CgroupSample(
+            2 * GIB, 512 * MIB, high, 0, 0.6, high,
+        )
+        with mock.patch.object(self.controller, "apply_runtime_targets") as apply:
+            targets = self.controller.control_iteration(
+                self.container_id, 4 * GIB, 0.8, 2.0, sample, 2 * GIB, 1.0,
+                page_size_bytes=4096,
+            )
+        self.assertLessEqual(targets.cpu_limit_cpus, 0.48)
+        self.assertLess(targets.cpu_limit_cpus, sample.cpu_limit_cpus)
+        apply.assert_called_once()
+
+    def test_deferred_cpu_increase_does_not_skip_memory_reconciliation(self):
+        high = self.controller.align_memory_high_to_page(4 * GIB * 30 // 100, 4096)
+        sample = self.controller.CgroupSample(
+            2 * GIB, 512 * MIB, high - 4096, 0, 0.45, high - 4096,
+        )
+        with mock.patch.object(self.controller, "apply_runtime_targets") as apply:
+            targets = self.controller.control_iteration(
+                self.container_id, 4 * GIB, 0.85, 2.0, sample, 2 * GIB, 1.0,
+                page_size_bytes=4096,
+            )
+        self.assertEqual(0.45, targets.cpu_limit_cpus)
+        apply.assert_called_once()
+        self.assertEqual(0.45, apply.call_args.args[1].cpu_limit_cpus)
+
+    def test_compact_heap_respects_initial_high_and_hard_cap(self):
+        settings = dict(
+            idle_fraction=0.5, available_cpus=2.0,
+            configured_memory_cap_bytes=1536 * MIB, configured_cpu_cap_cpus=2.0,
+            minimum_memory_bytes=128 * MIB, minimum_cpu_cap_cpus=0.01,
+            share_percent=30, memory_high_share_percent=15,
+        )
+        available = 1845 * MIB
+        first = self.budget.compute_startup_budget(mem_available_bytes=available, **settings)
+        second = self.budget.compute_startup_budget(mem_available_bytes=available, **settings)
+        self.assertEqual(first, second)
+        self.assertEqual(553 * MIB, first.memory_limit_bytes)
+        self.assertEqual(276 * MIB, first.memory_high_bytes)
+        self.assertEqual(207 * MIB, first.java_heap_bytes)
+        self.assertLessEqual(first.java_heap_bytes, first.memory_limit_bytes // 2)
+        self.assertLessEqual(first.java_heap_bytes, first.memory_high_bytes * 3 // 4)
+
+    def test_reproducible_192_mib_profile_uses_bounded_initial_heap(self):
+        budget = self.budget.compute_startup_budget(
+            mem_available_bytes=1710 * MIB, idle_fraction=0.5, available_cpus=2.0,
+            configured_memory_cap_bytes=1536 * MIB, configured_cpu_cap_cpus=2.0,
+            minimum_memory_bytes=256 * MIB, minimum_cpu_cap_cpus=0.01,
+            share_percent=30, memory_high_share_percent=15,
+        )
+        runner = load_runner()
+        configured = "-Xms128m -Xmx768m -XX:ActiveProcessorCount=2"
+        self.assertEqual(513 * MIB, budget.memory_limit_bytes)
+        self.assertEqual(256 * MIB, budget.memory_high_bytes)
+        self.assertEqual(192 * MIB, budget.java_heap_bytes)
+        expected = "-Xms48m -Xmx192m -XX:ActiveProcessorCount=1"
+        self.assertEqual(expected, runner._java_options_for_budget(configured, budget))
+        self.assertEqual(expected, runner._java_options_for_budget(configured, budget))
+
+    def test_compact_heap_minimum_is_reported_in_required_available(self):
+        settings = dict(
+            idle_fraction=0.5, available_cpus=2.0,
+            configured_memory_cap_bytes=1536 * MIB, configured_cpu_cap_cpus=2.0,
+            minimum_memory_bytes=128 * MIB, minimum_cpu_cap_cpus=0.01,
+            share_percent=30, memory_high_share_percent=15,
+        )
+        assessment = self.budget.compute_startup_assessment(mem_available_bytes=500 * MIB, **settings)
+        required = assessment.required_available_bytes
+        self.assertFalse(assessment.ready)
+        self.assertGreater(required, 500 * MIB)
+        self.assertFalse(self.budget.compute_startup_assessment(
+            mem_available_bytes=required - 1, **settings,
+        ).ready)
+        ready = self.budget.compute_startup_assessment(mem_available_bytes=required, **settings)
+        self.assertTrue(ready.ready)
+        self.assertGreaterEqual(ready.budget.java_heap_bytes, 64 * MIB)
+
+
 if __name__ == "__main__":
     unittest.main()
