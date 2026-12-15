@@ -1,0 +1,27 @@
+{
+  "repository": "https://github.com/Peergos/web-ui",
+  "commit": "d240ea420338713aa8ac6c4c1b2bba08aaf79dd5",
+  "license": "GPL-3.0",
+  "files": {
+    "LICENSE": {
+      "git_blob": "9cecc1d4669ee8af2ca727a5d8cde10cd8b2d7cc",
+      "sha256": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "assets/apps/sandbox/sandbox.js": {
+      "git_blob": "35c24e74ef89bc8b21182deb0eb001ca64c35285",
+      "sha256": "fd9c54d6c3385d86166efe6251ebb576f0372ad5ae8df7a13c84c77ce0a6cd4e"
+    },
+    "src/components/App.vue": {
+      "git_blob": "17cdbb318736e8027ab2b77a4f6b7b54d14e39a2",
+      "sha256": "0354dbf5de0725c09a7817cdbfc827e8e14edec222404e87e7820dac141771ae"
+    },
+    "src/components/navigation/AppNavigation.vue": {
+      "git_blob": "fbea48061e6919c07d87d87c9b796d46cd02686e",
+      "sha256": "5a87db6e76064b898cb2496508c6fc5814b983203c23d6e0e7e8e81d25ab1166"
+    },
+    "src/components/sandbox/AppSandbox.vue": {
+      "git_blob": "b14e009a1aa1ca9a1ac366063bb64821fe81bdd5",
+      "sha256": "59aa9feb9ae9eb3b8d43df1bedce5ccefd3fba4460bd81f6ae9c4cec2721db90"
+    }
+  }
+}
