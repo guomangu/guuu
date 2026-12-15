@@ -84,6 +84,7 @@ def build_suites(
                 "tests.phase5.test_public_media_config",
                 "tests.phase5.test_peergos_secure_config",
                 "tests.phase5.test_peergos_resource_preflight",
+                "tests.phase5.test_run_peergos_podman.PeergosAdaptiveResourceBudgetTests",
                 "tests.phase5.test_project_validation_runner",
             ),
         ),
