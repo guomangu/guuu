@@ -8,14 +8,20 @@ const suite = require(path.join(checkout, 'src/guuu-suite.js'));
 const shell = require(path.join(suiteRoot, 'peergos-guuu-suite/assets/js/modules.js'));
 const manifest = JSON.parse(fs.readFileSync(path.join(suiteRoot, 'peergos-guuu-suite/peergos-app.json')));
 const ids = shell.modules.map((m) => m.id);
+const historicalIds = ['peergos-mediacenter', 'peergos-pdf-studio', 'peergos-kanban',
+  'peergos-clip-studio', 'peergos-calendar-view', 'peergos-podcaster', 'peergos-comic-reader', 'peergos-wiki'];
 assert.equal(suite.appName, manifest.displayName.toLowerCase());
-assert.deepEqual(suite.modules.map((m) => m.id), ids);
-assert.equal(new Set(ids).size, 8);
+assert.deepEqual(suite.modules.map((m) => m.id), historicalIds, 'the pinned patch retains its historical routes');
+assert.deepEqual(ids, ['peergos-mediacenter', 'peergos-comic-reader'], 'the current shell exposes only active modules');
+for (const id of ids) assert.ok(historicalIds.includes(id), 'active routes are supported by the historical bridge');
+for (const id of historicalIds.filter(id => !ids.includes(id))) {
+  assert.equal(shell.requestedModule('?module=' + id), null, 'retired routes are rejected by the current shell');
+}
 for (const apps of [null, [], [{name: 'Peergos_GUUU', launchable: true}],
   [{name: 'peergos_guuu', launchable: false}], [{name: 'peergos_guuu', launchable: true, template: true}],
   [{name: 'peergos_guuu_extra', launchable: true}]]) assert.equal(suite.installed(apps), false);
 assert.equal(suite.installed([{name: 'peergos_guuu', launchable: true, template: false}]), true);
-for (const id of ids) assert.equal(suite.isModule(id), true);
+for (const id of historicalIds) assert.equal(suite.isModule(id), true);
 for (const id of ['', null, {}, 'https://other.invalid/', 'peergos-wiki ']) assert.equal(suite.isModule(id), false);
 
 const sentHost = [];
