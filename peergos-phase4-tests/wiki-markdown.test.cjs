@@ -353,7 +353,10 @@ test('Wiki opens a launched folder with a trailing separator as a read-only list
   for (const folder of ['/notes', '/notes.md']) {
     const harness = editorHarness({
       search: `?path=${encodeURIComponent(`${folder}/`)}`, exposeTestInternals: true,
-      fetchHandler() { return makeJsonResponse({ files: ['a.md'], subFolders: [] }); },
+      fetchHandler() {
+        const bytes = new TextEncoder().encode(JSON.stringify({ files: ['a.md'], subFolders: [] }));
+        return makeStreamResponse([bytes], { contentLength: bytes.byteLength }).response;
+      },
     });
     await harness.documentListeners.get('DOMContentLoaded')();
     assert.equal(harness.window.__wikiTestInternals.state.directFolder, folder);
