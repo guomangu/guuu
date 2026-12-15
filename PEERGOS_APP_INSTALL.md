@@ -1,3 +1,5 @@
+> **Guide historique** — Ce parcours concerne l’ancienne suite. Pour les installations actuelles, consulter le [guide du Media Center autonome](standalone/peergos-mediacenter/INSTALL.md) et les [applications communautaires facultatives](COMMUNITY_INSTALL.md). Ne pas réinstaller les modules retirés.
+
 # Préparer et importer les Custom Apps Peergos
 
 Ce guide décrit la préparation locale du paquet et l’import manuel des huit

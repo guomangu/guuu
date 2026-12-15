@@ -1,3 +1,5 @@
+> **Guide historique** — Ce parcours concerne l’ancienne suite. Pour les installations actuelles, consulter le [guide du Media Center autonome](standalone/peergos-mediacenter/INSTALL.md) et les [applications communautaires facultatives](COMMUNITY_INSTALL.md). Ne pas réinstaller les modules retirés.
+
 # Installer la suite GUUU dans Peergos
 
 Ce paquet contient une seule Custom App Peergos, Peergos_GUUU, avec huit

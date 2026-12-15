@@ -1,6 +1,6 @@
 # Revue des applications communautaires
 
-Observation du 15 décembre 2026. Le périmètre provient de la demande de développement et du document de mission joint. Les décisions ci-dessous sont provisoires pour les candidats dont les essais d’installation restent à faire. Aucune application communautaire n’est installée par ce registre.
+Observation du 15 décembre 2026. Le périmètre provient de la demande de développement et du document de mission joint. Les décisions ci-dessous sont provisoires pour les candidats dont les essais d’installation restent à faire. Aucune application communautaire n’est installée par ce registre. Le [guide d’installation facultative](COMMUNITY_INSTALL.md) décrit les contrôles à effectuer sur un compte de test.
 
 ## Sources et preuves
 
