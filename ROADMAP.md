@@ -290,3 +290,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - File Media Center corrigée pour éviter de multiplier les latences réseau, lecture adaptative avec modes ajuster/remplir. Diagnostic natif distinct, benchmark virtuel 669 s → 200 s pour 2,1 Go à 100 ms/requête. 11 suites et revue locale réussies. Débit réel et déploiement non mesurés.
 - [x] **Cycle 129 — Métadonnées intégrées et recherche TMDb** (`DONE` — 2026-12-15T20:32:59+01:00)
   - Tags audio bornés, recherche TMDb volontaire, choix et sauvegarde des fiches, politique native ciblée et construction JAR reproductible. 11/11 suites, BrowserOS synthétique et appel TMDb sans clé valide vérifiés. Compte réel et déploiement à valider.
+- [ ] **Cycle 130 — Diffusion privée vers un récepteur navigateur** (`IN_PROGRESS` — 2026-12-15T20:32:59+01:00)
+  - Intégrer la diffusion média par appairage explicite WebRTC, vérifier lecture et fermeture sur deux navigateurs et documenter les appareils pris en charge.
