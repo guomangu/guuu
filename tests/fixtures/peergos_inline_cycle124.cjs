@@ -180,3 +180,19 @@ test('queued navigation waits for readiness; exit supersedes it and times out sa
   ctx.inline = false;
   assert.equal(request.call(ctx), false);
 });
+
+test('native navigation selection is suppressed while GUUU owns the main view', () => {
+  // Evaluate the actual computed property in the patched NavigationMenuItem.
+  const match = /\bisCurrentView\(\)\s*\{[^}]*\}/.exec(item);
+  assert.ok(match, 'missing native navigation selection');
+  const current = vm.runInNewContext('({' + match[0] + '})').isCurrentView;
+  const ctx = {view: 'Drive', $store: {state: {currentView: 'Drive'}}, beforeNavigate: null};
+  assert.equal(current.call(ctx), true, 'Drive is selected during ordinary native navigation');
+  ctx.view = 'Launcher';
+  assert.equal(current.call(ctx), false);
+  ctx.view = 'Drive';
+  ctx.beforeNavigate = () => {};
+  assert.equal(current.call(ctx), false, 'Drive must not remain selected while GUUU is active');
+  ctx.beforeNavigate = null;
+  assert.equal(current.call(ctx), true, 'Drive can be selected again after leaving GUUU');
+});
