@@ -362,7 +362,8 @@ def run(args: argparse.Namespace) -> int:
                     raise QAError("Démarrage interrompu. Consultez le journal privé de recette.")
                 try:
                     if owns_listener(unit, port):
-                        with opener.open(f"http://127.0.0.1:{port}/init-sw.js", timeout=2) as response:
+                        # Stock Peergos routes its web UI by the localhost host name.
+                        with opener.open(f"http://localhost:{port}/init-sw.js", timeout=2) as response:
                             if response.status == 200 and bootstrapped(state / "start.log"):
                                 break
                 except (OSError, urllib.error.URLError):
@@ -370,7 +371,7 @@ def run(args: argparse.Namespace) -> int:
                 time.sleep(1)
             else:
                 raise QAError("Délai de démarrage dépassé. Consultez le journal privé de recette.")
-            print(f"Recette {args.instance} disponible sur http://127.0.0.1:{port}/", flush=True)
+            print(f"Recette {args.instance} disponible sur http://localhost:{port}/", flush=True)
             print("Ctrl+C pour arrêter. Les données privées restent dans le répertoire choisi.", flush=True)
             while process.poll() is None:
                 time.sleep(1)
