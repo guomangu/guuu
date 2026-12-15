@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T02:41:15+01:00_
+_Dernière mise à jour : 2026-12-15T03:14:07+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -266,3 +266,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Correctif du menu Peergos épinglé, routage vers la Custom App isolée, paquet compact et procédure de retour arrière intégrés. QA locale : 15/15 tests Python, 35/35 tests Node, empreintes et diff vérifiés, compilation JPack JS/Vue et node --check réussis. Revue de la documentation officielle des permissions et de l’isolation effectuée. Compilation complète et déploiement du serveur modifié non réalisés, validation en situation réelle du menu encore requise.
 - [x] **Cycle 117 — Continuité de Peergos lors des erreurs de diagnostic** (`DONE` — 2026-12-15T02:41:15+01:00)
   - Contrôleur corrigé et intégré en 6e5a1e0. Vérification initiale de l’identité et des limites, puis contrôle local du PID, de son démarrage et des cgroups. Évite les inspect Podman périodiques susceptibles de bloquer. Arrêt sûr si identité ou limites perdues, ou mise à jour incertaine. 121/121 tests ciblés et diff-check réussis. Validation sur conteneur réel encore requise.
+- [x] **Cycle 118 — Construction reproductible du JAR natif Peergos** (`DONE` — 2026-12-15T03:14:07+01:00)
+  - Construction sur checkout indépendant, SHA-256 reproduite, 29 965 entrées comparées, six ressources web modifiées et aucune classe. AddSri 15 pages et 75 références sans erreur, 9 suites de validation passent. Déploiement et validation en ligne distincts.
