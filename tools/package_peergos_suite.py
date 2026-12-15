@@ -32,6 +32,8 @@ SUITE_FILES = (
     "assets/css/app.css",
     "assets/js/app.js",
     "assets/js/modules.js",
+    "assets/js/native-navigation.js",
+    "assets/css/native-navigation.css",
 )
 SUITE_PERMISSIONS = frozenset({"READ_CHOSEN_FOLDER", "EDIT_CHOSEN_FILE", "STORE_APP_DATA"})
 SUITE_EXTENSIONS = frozenset({
@@ -223,7 +225,7 @@ def _validate_suite_assets(root: Path, manifest: dict[str, Any], files: tuple[st
 
     css_url = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
     css_import = re.compile(r"@import\s+(?:url\(\s*)?(['\"])(.*?)\1\s*\)?", re.I)
-    for source_css in (root / "assets/css/app.css",):
+    for source_css in (root / "assets/css/app.css", root / "assets/css/native-navigation.css"):
         try:
             contents = source_css.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
@@ -248,7 +250,7 @@ def _validate_suite_assets(root: Path, manifest: dict[str, Any], files: tuple[st
         r"(?:\bfetch|\bimportScripts|\bEventSource|\bWebSocket|\bWorker|\bSharedWorker)"
         r"\s*\(\s*['\"](?:https?://|//)[^'\"]+['\"]"
         r"|\.open\s*\(\s*['\"][A-Z]+['\"]\s*,\s*['\"](?:https?://|//)[^'\"]+['\"]", re.I)
-    for rel in ("assets/js/app.js", "assets/js/modules.js"):
+    for rel in ("assets/js/app.js", "assets/js/modules.js", "assets/js/native-navigation.js"):
         source = root / rel
         try:
             content = source.read_text(encoding="utf-8")
@@ -409,6 +411,27 @@ def build_bundle(source_root: Path, output_dir: Path) -> dict[str, object]:
                     target.chmod(0o644)
                     continue
                 _copy_verified(source_root_module / relative, app_dir / target_rel, expected, source_root_module)
+
+            # A native module is the sandbox's direct document. Attach the
+            # bridge to each packaged entry point without changing the
+            # standalone module sources or copying unreviewed files.
+            entry = app_dir / f"assets/modules/{module}/assets/index.html"
+            try:
+                html = entry.read_text(encoding="utf-8")
+                if html.count("</head>") != 1:
+                    raise BundleError("A module entry point must contain one closing head tag.")
+                additions = (
+                    '  <link rel="stylesheet" href="css/native-navigation.css">\n'
+                    '  <script defer src="js/native-navigation.js"></script>\n'
+                )
+                entry.write_text(html.replace("</head>", additions + "</head>", 1), encoding="utf-8", newline="\n")
+            except (OSError, UnicodeError):
+                raise BundleError("A module entry point could not be prepared.") from None
+            for relative in ("assets/js/native-navigation.js", "assets/css/native-navigation.css"):
+                module_relative = relative.removeprefix("assets/")
+                _copy_verified(suite_source / relative,
+                               app_dir / f"assets/modules/{module}/assets/{module_relative}",
+                               root_files[relative], suite_source)
 
         app_files = sorted(path for path in app_dir.rglob("*") if path.is_file())
         inventory_lines = []
