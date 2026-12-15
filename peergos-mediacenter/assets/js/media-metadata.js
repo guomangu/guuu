@@ -290,5 +290,72 @@
     return result;
   }
 
-  root.MediaMetadata = Object.freeze({ PREFIX_BYTES, parseAudioTags, sandboxAvailable, search, details });
+  function titleKey(value) {
+    return cleanText(value, 160).normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+      .toLocaleLowerCase("fr").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  }
+
+  function matchTitle(entry, results) {
+    const key = titleKey(entry.title);
+    if (!key || !Array.isArray(results)) return null;
+    const matches = results.filter(result => result && result.type === entry.type &&
+      Number.isSafeInteger(result.id) && result.id > 0 && titleKey(result.title) === key &&
+      (!entry.year || result.year === entry.year));
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function waitForRequest(signal) {
+    return new Promise((resolve, reject) => {
+      if (signal && signal.aborted) { reject(abortError()); return; }
+      const onAbort = () => { clearTimeout(timer); reject(abortError()); };
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, 1000);
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  // A bounded, sequential batch produces proposals only. The caller must ask
+  // the user to approve each proposal before updating the private catalogue.
+  async function enrichBatch({ entries, token, signal, onProgress, provider, pause = waitForRequest } = {}) {
+    if (!Array.isArray(entries) || entries.length > 20) throw new TypeError("Lot TMDb invalide.");
+    const api = provider || { search, details };
+    const proposals = [];
+    let skipped = 0, requests = 0, stopped = "";
+    async function call(method, args) {
+      if (signal && signal.aborted) throw abortError();
+      if (requests++) await pause(signal);
+      if (signal && signal.aborted) throw abortError();
+      return api[method]({ ...args, token, signal, language: "fr-FR" });
+    }
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      if (typeof onProgress === "function") onProgress(index, entries.length);
+      if (!entry || !["movie", "series"].includes(entry.type) || typeof entry.key !== "string" ||
+          typeof entry.title !== "string" || !entry.title.trim() || entry.title.trim().length > 160 ||
+          /[\\/\u0000-\u001f]/.test(entry.title)) {
+        skipped += 1; continue;
+      }
+      try {
+        const results = await call("search", { type: entry.type, query: entry.title });
+        const match = matchTitle(entry, results);
+        if (!match) { skipped += 1; continue; }
+        const record = await call("details", { type: entry.type, id: match.id });
+        if (record && record.id === match.id && record.type === entry.type) {
+          proposals.push({ key: entry.key, metadata: record });
+        } else skipped += 1;
+      } catch (error) {
+        if ((signal && signal.aborted) || error?.name === "AbortError") throw abortError();
+        const known = ["Accès TMDb refusé.", "Limite de requêtes TMDb atteinte.", "Service TMDb indisponible.",
+          "La recherche TMDB nécessite le bac à sable Peergos connecté."];
+        stopped = known.includes(error?.message) ? error.message : "Recherche interrompue. Vérifiez la connexion.";
+        break;
+      }
+    }
+    if (typeof onProgress === "function") onProgress(entries.length, entries.length);
+    return { proposals, skipped, stopped };
+  }
+
+  root.MediaMetadata = Object.freeze({ PREFIX_BYTES, parseAudioTags, sandboxAvailable, search, details, matchTitle, enrichBatch });
 })(window);

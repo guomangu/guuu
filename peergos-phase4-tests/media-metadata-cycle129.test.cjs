@@ -217,3 +217,46 @@ test('Peergos prefix reads request a range and cancel excess stream bytes', asyn
   await assert.rejects(window.PeergosClient.readFilePrefix('grant', 'file.mp3', 3), /range/);
   assert.equal(cancelled, true);
 });
+
+test('batch metadata proposes unique exact matches with bounded sequential requests', async () => {
+  const api = load();
+  const calls = [];
+  let waits = 0;
+  const provider = {
+    async search({ type, query, token: received }) {
+      assert.equal(received, token);
+      calls.push(['search', type, query]);
+      if (query === 'Été') return [{ id: 1, type, title: 'Ete', year: 2020 }];
+      if (query === 'Ambigu') return [{ id: 2, type, title: query }, { id: 3, type, title: query }];
+      return [{ id: 4, type, title: query, year: 2019 }];
+    },
+    async details({ type, id }) { calls.push(['details', type, id]); return { type, id, title: 'Été' }; }
+  };
+  const result = await api.enrichBatch({ token, provider, pause: async () => { waits++; }, entries: [
+    { key: 'a', type: 'movie', title: 'Été', year: 2020 },
+    { key: 'b', type: 'series', title: 'Ambigu' },
+    { key: 'c', type: 'movie', title: 'Autre', year: 2021 },
+    { key: 'd', type: 'movie', title: '/private/file' }
+  ] });
+  assert.equal(result.proposals.length, 1);
+  assert.equal(result.proposals[0].key, 'a');
+  assert.equal(result.skipped, 3);
+  assert.equal(waits, 3);
+  assert.equal(calls.length, 4);
+  assert.equal(result.stopped, '');
+  await assert.rejects(api.enrichBatch({ entries: Array(21).fill({}) }), /Lot/);
+});
+
+test('batch metadata stops on service errors and honors cancellation', async () => {
+  const api = load();
+  const entries = [{ key: 'a', type: 'movie', title: 'Film' }, { key: 'b', type: 'movie', title: 'Autre' }];
+  let calls = 0;
+  const result = await api.enrichBatch({ entries, token, provider: {
+    async search() { calls++; throw Error('Limite de requêtes TMDb atteinte.'); }
+  } });
+  assert.equal(calls, 1);
+  assert.match(result.stopped, /Limite/);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(api.enrichBatch({ entries, token, signal: controller.signal }), { name: 'AbortError' });
+});

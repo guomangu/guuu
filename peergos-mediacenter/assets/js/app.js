@@ -1180,6 +1180,137 @@
     }
   }
 
+  let batchPlan = null, batchOffset = 0, batchProposals = [], batchRequest = null;
+  const BATCH_SIZE = 20;
+
+  function resetMetadataBatch() {
+    if (batchRequest) batchRequest.abort();
+    batchRequest = null;
+    batchPlan = null;
+    batchOffset = 0;
+    batchProposals = [];
+    $('#batch-token').value = '';
+    $('#batch-token').disabled = false;
+    $('#batch-results').replaceChildren();
+    $('#batch-status').textContent = '';
+    $('#batch-search').disabled = false;
+    $('#batch-cancel').disabled = true;
+    $('#batch-apply').disabled = true;
+    $('#batch-next').disabled = true;
+  }
+
+  function makeBatchPlan() {
+    const entries = [];
+    const grants = new Set(activeGrants().map(grant => grant.grantId));
+    mapCatalog(state.items, item => {
+      const type = normalizeType(item), key = catalogKey(item);
+      const title = mediaTitle(item).trim();
+      if (key && grants.has(item.grantId) && ['movie', 'series'].includes(type) &&
+          !item.metadataOverride && title.length <= 160 && !/[\\/\u0000-\u001f]/.test(title)) {
+        entries.push({ key, type, title, year: Number.isInteger(item.year) ? item.year : null });
+      }
+      return item;
+    });
+    return entries;
+  }
+
+  async function searchMetadataBatch(event) {
+    event.preventDefault();
+    const token = $('#batch-token').value.trim();
+    if (batchRequest || !token || !window.MediaMetadata?.enrichBatch || state.scanningLibrary) return;
+    if (!batchPlan) batchPlan = makeBatchPlan();
+    const entries = batchPlan.slice(batchOffset, batchOffset + BATCH_SIZE);
+    if (!entries.length) {
+      $('#batch-token').value = '';
+      $('#batch-status').textContent = 'Aucun film ou série à enrichir dans ce lot.';
+      return;
+    }
+    const request = new AbortController();
+    batchRequest = request;
+    batchProposals = [];
+    $('#batch-results').replaceChildren();
+    $('#batch-search').disabled = true;
+    $('#batch-cancel').disabled = false;
+    $('#batch-apply').disabled = true;
+    $('#batch-next').disabled = true;
+    $('#batch-token').disabled = true;
+    try {
+      const result = await window.MediaMetadata.enrichBatch({
+        entries, token, signal: request.signal,
+        onProgress: (done, total) => {
+          if (batchRequest === request) $('#batch-status').textContent = `Recherche ${done} / ${total}…`;
+        }
+      });
+      if (batchRequest !== request) return;
+      batchProposals = result.proposals.filter(proposal => {
+        const item = catalogItemByKey(proposal.key);
+        return item && cleanMetadataOverride(proposal.metadata, normalizeType(item));
+      });
+      batchProposals.forEach((proposal, index) => {
+        const row = document.createElement('li'), label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.dataset.index = String(index);
+        const source = catalogItemByKey(proposal.key);
+        label.append(checkbox, document.createTextNode(
+          ` ${source ? mediaPath(source) || mediaTitle(source) : 'Média'} → ` +
+          `${proposal.metadata.title} · ${proposal.metadata.year || 'année inconnue'}` +
+          (proposal.metadata.overview ? ' — ' + proposal.metadata.overview.slice(0, 180) : '')));
+        row.append(label);
+        $('#batch-results').append(row);
+        checkbox.addEventListener('change', () => {
+          $('#batch-apply').disabled = !$('#batch-results input:checked');
+        });
+      });
+      $('#batch-status').textContent = `${batchProposals.length} proposition(s), ${result.skipped} sans correspondance unique. ` +
+        (result.stopped || 'Cochez les fiches à conserver après vérification.');
+      $('#batch-next').disabled = Boolean(result.stopped) || batchOffset + BATCH_SIZE >= batchPlan.length;
+    } catch (error) {
+      if (batchRequest === request) $('#batch-status').textContent = error?.name === 'AbortError'
+        ? 'Recherche annulée.' : 'Recherche interrompue. Vérifiez la connexion et réessayez.';
+    } finally {
+      if (batchRequest === request) {
+        batchRequest = null;
+        $('#batch-token').value = '';
+        $('#batch-token').disabled = false;
+        $('#batch-search').disabled = false;
+        $('#batch-cancel').disabled = true;
+      }
+    }
+  }
+
+  async function applyMetadataBatch() {
+    if (state.scanningLibrary || state.catalogSavePromise || state.catalogSavePendingSnapshot || batchRequest) {
+      $('#batch-status').textContent = 'Terminez la sauvegarde ou le scan en cours avant de continuer.';
+      return;
+    }
+    const selected = new Map($$('#batch-results input:checked').map(input => {
+      const proposal = batchProposals[Number(input.dataset.index)];
+      return [proposal?.key, proposal?.metadata];
+    }));
+    const grants = new Set(activeGrants().map(grant => grant.grantId));
+    let updated = 0;
+    const items = mapCatalog(state.items, item => {
+      const metadata = selected.get(catalogKey(item));
+      if (!metadata || !grants.has(item.grantId) || item.metadataOverride) return item;
+      const result = withMetadataOverride(item, metadata);
+      if (result !== item) updated += 1;
+      return result;
+    });
+    if (!updated) { $('#batch-status').textContent = 'Aucune fiche sélectionnée encore accessible.'; return; }
+    state.items = items;
+    $('#batch-apply').disabled = true;
+    $('#batch-next').disabled = true;
+    renderHome();
+    renderLibrary();
+    const saved = await saveCatalogSnapshot({ items, grantIds: activeGrants().map(g => g.grantId), scannedAt: Date.now() });
+    batchProposals = [];
+    $('#batch-results').replaceChildren();
+    $('#batch-status').textContent = saved ? `${updated} fiche(s) enregistrée(s).`
+      : 'Fiches affichées localement. Réessayez la sauvegarde du catalogue.';
+    $('#batch-next').disabled = !batchPlan || batchOffset + BATCH_SIZE >= batchPlan.length;
+  }
+
   function seriesKey(item) {
     return String(item.id || [item.grantId || '', item.folderPath || item.relativePath || item.mediaPath || '', mediaTitle(item)].join(':'));
   }
@@ -2668,6 +2799,25 @@
 
   function bindEvents() {
     initializeCastControls();
+    $('#metadata-batch').addEventListener('toggle', event => {
+      if (!event.currentTarget.open) resetMetadataBatch();
+    });
+    $('#batch-form').addEventListener('submit', searchMetadataBatch);
+    $('#batch-cancel').addEventListener('click', () => { if (batchRequest) batchRequest.abort(); });
+    $('#batch-apply').addEventListener('click', () => { void applyMetadataBatch(); });
+    $('#batch-next').addEventListener('click', () => {
+      if ($('#batch-results input:checked')) {
+        $('#batch-status').textContent = 'Enregistrez les fiches cochées avant de passer au lot suivant.';
+        return;
+      }
+      batchOffset += BATCH_SIZE;
+      batchProposals = [];
+      $('#batch-results').replaceChildren();
+      $('#batch-apply').disabled = true;
+      $('#batch-next').disabled = true;
+      $('#batch-status').textContent = 'Lot suivant prêt. Saisissez votre jeton pour lancer la recherche.';
+      $('#batch-token').focus();
+    });
     $('#upload-activity-open').addEventListener('click', () => {
       setView('home');
       $('#upload-title').focus();
@@ -2835,6 +2985,7 @@
     window.addEventListener('pagehide', () => {
       resetCastSession('', true);
       resetMetadataPanel();
+      resetMetadataBatch();
       if (state.activeMedia && state.playerPlaybackStarted) {
         persistProgress(state.activeMedia, $('#video-player').hidden ? $('#audio-player') : $('#video-player'));
       }

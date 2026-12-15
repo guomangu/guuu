@@ -49,6 +49,26 @@
     </header>
 
     <main id="main" tabindex="-1" class="page-shell">
+      <details id="metadata-batch" class="metadata-batch">
+        <summary>Enrichir plusieurs films et séries avec TMDb</summary>
+        <div class="metadata-panel">
+          <p>Chaque recherche transmet le titre du média et votre jeton à TMDb. Aucun chemin de fichier n’est envoyé. Les propositions restent à valider avant leur sauvegarde.</p>
+          <form id="batch-form" autocomplete="off">
+            <label for="batch-token">Jeton de lecture API TMDb</label>
+            <input id="batch-token" type="password" maxlength="512" required autocomplete="off" spellcheck="false" autocapitalize="off">
+            <div class="metadata-actions">
+              <button id="batch-search" class="button button-primary" type="submit">Rechercher ce lot</button>
+              <button id="batch-cancel" class="button button-quiet" type="button" disabled>Annuler la recherche</button>
+            </div>
+          </form>
+          <p id="batch-status" role="status" aria-live="polite"></p>
+          <ul id="batch-results" class="metadata-results" aria-label="Propositions TMDb à valider"></ul>
+          <div class="metadata-actions">
+            <button id="batch-apply" class="button button-primary" type="button" disabled>Enregistrer les fiches cochées</button>
+            <button id="batch-next" class="button button-quiet" type="button" disabled>Lot suivant</button>
+          </div>
+        </div>
+      </details>
       <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
       <section id="progress-state-warning" class="progress-state-warning" role="status" aria-live="polite" hidden>
         <p id="progress-state-message"></p>
