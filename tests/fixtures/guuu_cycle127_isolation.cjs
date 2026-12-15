@@ -101,3 +101,41 @@ test('sandbox ignores another instance and retries its own port after a failed r
     handler({data: {type: 'need-port', id: 'alpha'}});
     assert.equal(loads.length, 2);
 });
+
+test('a subresource cannot select another host by supplying its id in the URL', async () => {
+    const h = createHarness();
+    h.run("setupNewApp({id: 'beta', port: {}})");
+    h.context.self.clients.get = async id => id === 'alpha-client'
+        ? {url: 'https://app.example/index.html?pgi=alpha'} : null;
+    const event = {
+        clientId: 'alpha-client',
+        request: {mode: 'cors', destination: 'script', url: 'https://app.example/file.js?pgi=beta'}
+    };
+    const resolution = h.run('resolveInstance')(event);
+    await h.flush();
+    assert.equal(h.run("reconnectingInstances.has('alpha')"), true);
+    assert.equal(h.run("reconnectingInstances.has('beta')"), false);
+    const [timerId] = h.timers.keys();
+    h.fireTimer(timerId);
+    const result = await resolution;
+    assert.equal(result.inst, undefined);
+    assert.equal(result.response.status, 503);
+});
+
+test('a restored client receives only its own host after a worker restart', async () => {
+    const h = createHarness();
+    h.run("setupNewApp({id: 'beta', port: {}})");
+    h.context.self.clients.get = async () => ({url: 'https://app.example/index.html?pgi=alpha'});
+    const event = {
+        clientId: 'alpha-client',
+        request: {mode: 'cors', destination: 'script', url: 'https://app.example/file.js?pgi=beta'}
+    };
+    const resolution = h.run('resolveInstance')(event);
+    await h.flush();
+    h.run("setupNewApp({id: 'beta', port: {}})");
+    assert.equal(h.run("reconnectingInstances.has('alpha')"), true);
+    h.run("setupNewApp({id: 'alpha', port: {}})");
+    const result = await resolution;
+    assert.equal(result.inst.id, 'alpha');
+    assert.equal(result.response, undefined);
+});
