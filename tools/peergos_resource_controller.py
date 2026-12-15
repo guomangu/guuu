@@ -486,7 +486,14 @@ def _write_memory_high(cgroup_group: Path, value: int) -> int:
     """Write only ``memory.high`` and require the kernel's exact readback."""
     target = cgroup_group / "memory.high"
     payload = f"{value}\n".encode("ascii")
-    flags = os.O_WRONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    # Kernels supporting nonblocking memory.high writes bypass synchronous
+    # reclaim in the controller. Older kernels may ignore this flag. In both
+    # cases the exact limit is verified below, and the workload remains subject
+    # to reclaim and throttling when it next charges memory.
+    flags = (
+        os.O_WRONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         descriptor = os.open(target, flags)
         try:
