@@ -1,0 +1,128 @@
+{
+  "M01": {
+    "repo": "Krowemoh/vlc.js",
+    "license": null,
+    "archived": false,
+    "url": "https://github.com/Krowemoh/vlc.js"
+  },
+  "M02": {
+    "repo": "captbaritone/webamp",
+    "license": "MIT",
+    "archived": false,
+    "url": "https://github.com/captbaritone/webamp"
+  },
+  "M04": {
+    "repo": "disintegration/quiet",
+    "license": null,
+    "archived": true,
+    "url": "https://github.com/disintegration/quiet"
+  },
+  "M05": {
+    "repo": "disintegration/quiet",
+    "license": null,
+    "archived": true,
+    "url": "https://github.com/disintegration/quiet"
+  },
+  "M07": {
+    "repo": "ThaUnknown/pwa-haven",
+    "license": "GPL-3.0",
+    "archived": false,
+    "url": "https://github.com/ThaUnknown/pwa-haven"
+  },
+  "M09": {
+    "repo": "xdadda/mini-photo-editor",
+    "license": "MIT",
+    "archived": false,
+    "url": "https://github.com/xdadda/mini-photo-editor"
+  },
+  "M11": {
+    "repo": "uswriting/exiftool",
+    "license": "Apache-2.0",
+    "archived": false,
+    "url": "https://github.com/6over3/exiftool"
+  },
+  "M16": {
+    "repo": "allotropia/zetajs",
+    "license": "MIT",
+    "archived": false,
+    "url": "https://github.com/allotropia/zetajs"
+  },
+  "M17": {
+    "repo": "VolodymyrBaydalka/docxjs",
+    "license": "Apache-2.0",
+    "archived": false,
+    "url": "https://github.com/VolodymyrBaydalka/docxjs"
+  },
+  "M20": {
+    "repo": "tweag/pandoc-wasm",
+    "license": "MIT",
+    "archived": false,
+    "url": "https://github.com/haskell-wasm/pandoc-wasm"
+  },
+  "M21": {
+    "repo": "allotropia/zetajs",
+    "license": "MIT",
+    "archived": false,
+    "url": "https://github.com/allotropia/zetajs"
+  },
+  "M24": {
+    "repo": "futurepress/epubjs-reader",
+    "license": "MIT",
+    "archived": false,
+    "url": "https://github.com/futurepress/epubjs-reader"
+  },
+  "M28": {
+    "repo": "thaddeusjiang/projectify",
+    "license": "MIT",
+    "archived": false,
+    "url": "https://github.com/ThaddeusJiang/Projectify"
+  },
+  "M33": {
+    "repo": "jgraph/drawio",
+    "license": "Apache-2.0",
+    "archived": false,
+    "url": "https://github.com/jgraph/drawio"
+  },
+  "M37": {
+    "repo": "intel/webapps-scientific-calculator",
+    "license": "Apache-2.0",
+    "archived": true,
+    "url": "https://github.com/intel/webapps-scientific-calculator"
+  },
+  "M38": {
+    "repo": "disintegration/bebop",
+    "license": "MIT",
+    "archived": false,
+    "url": "https://github.com/disintegration/bebop"
+  },
+  "M39": {
+    "repo": "Peergos/Peergos",
+    "license": "AGPL-3.0",
+    "archived": false,
+    "url": "https://github.com/Peergos/Peergos"
+  },
+  "M40": {
+    "repo": "Peergos/Peergos",
+    "license": "AGPL-3.0",
+    "archived": false,
+    "url": "https://github.com/Peergos/Peergos"
+  },
+  "M41": {
+    "repo": "Peergos/Peergos",
+    "license": "AGPL-3.0",
+    "archived": false,
+    "url": "https://github.com/Peergos/Peergos"
+  },
+  "M43": {
+    "repo": "webxdc/ChessBoard.xdc",
+    "license": "GPL-3.0",
+    "archived": false,
+    "url": "https://github.com/ArcaneCircle/chess"
+  },
+  "M48": {
+    "repo": "Peergos/Peergos",
+    "license": "AGPL-3.0",
+    "archived": false,
+    "url": "https://github.com/Peergos/Peergos"
+  }
+}

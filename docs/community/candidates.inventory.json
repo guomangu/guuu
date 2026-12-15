@@ -1,0 +1,3815 @@
+{
+  "repository": "https://github.com/Peergos/example-apps",
+  "revision": "0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7",
+  "candidates": {
+    "M01": {
+      "directory": "vlc.js",
+      "manifest": {
+        "displayName": "VLC js",
+        "version": "0.6.1",
+        "schemaVersion": null,
+        "permissions": [
+          "CSP_UNSAFE_EVAL"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "asf",
+          "wtv",
+          "wmv",
+          "vob",
+          "ts",
+          "swf",
+          "rm",
+          "mxf",
+          "mts",
+          "mpg",
+          "mpeg",
+          "m2v",
+          "m2ts",
+          "flv",
+          "f4v",
+          "avi"
+        ],
+        "fileTypes": [
+          "audio",
+          "video"
+        ],
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 7,
+      "literalHttpHosts": [
+        "emscripten.org",
+        "github.com"
+      ],
+      "files": [
+        {
+          "path": "assets/audio-worklet-processor.js",
+          "bytes": 2656,
+          "sha256": "784bcb226a3078269d6149ccf3f62f186b1640af8c6619e0afdf70178c8136d5",
+          "gitBlob": "31ac1bce0546fb4e72702e8cf13d5cc6b452bb3d"
+        },
+        {
+          "path": "assets/brotli.js",
+          "bytes": 177655,
+          "sha256": "11729409daca7cbe5719e5a862ac02a9df851135d7047f22ee8fde9295d5460f",
+          "gitBlob": "8e56a1bf8283ae52a6f6fff0717cd9c274765df4"
+        },
+        {
+          "path": "assets/experimental.js",
+          "bytes": 675792,
+          "sha256": "2deda7d8ac8ceb600b944c4f18426ba14a04f5bf1694e62b10fce5818020b969",
+          "gitBlob": "c06c60807d71e23c92e476d8880816b76481c3fd"
+        },
+        {
+          "path": "assets/experimental.wasm.br",
+          "bytes": 7608128,
+          "sha256": "19589444ea4a89775dc44e69179f3b698ef90c2a337968976186f7795ee63234",
+          "gitBlob": "14d5fd8f70415bfe8615ab6182e95e37f4358e90"
+        },
+        {
+          "path": "assets/experimental.worker.js",
+          "bytes": 679897,
+          "sha256": "cf1cb5a5f1e50d1be40d5cd43cddbb0d458a53fd91e13d521ad96b7c62f98f1d",
+          "gitBlob": "84c9ed33d1fa79ac874cf4323eb0876bb2d3c1cb"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 3179,
+          "sha256": "31d3dbb5f24f357391217cce30a4e103e6433f95bd2d04f4daf4639daf7239a2",
+          "gitBlob": "a75af79d173119e0a759a0c8d7824cf2f5ef18ff"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 16593,
+          "sha256": "fed6df7e34e627915c10e54d9b7333925b9328f6854f8b23a73fe43bad9c844e",
+          "gitBlob": "4f24b21390ddfbbb5e6a7b31fc75d09dd15b79f8"
+        },
+        {
+          "path": "assets/libvlc.js",
+          "bytes": 6229,
+          "sha256": "5d7377956738c07b7b0aaed6b996ba47f45422c2f80a1800c76d9fbc85086f38",
+          "gitBlob": "8aa8bff73f0d93e3411acc9b7e42e5214bef3159"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 470,
+          "sha256": "008fdde167c744ae1e020d187a495699cb919b6c27779ee4e9b07f059b9eb125",
+          "gitBlob": "2e1098fc83e433c5a4c98ac42f0b2748c699e30a"
+        }
+      ]
+    },
+    "M02": {
+      "directory": "webamp",
+      "manifest": {
+        "displayName": "Webamp",
+        "version": "1.1.0",
+        "schemaVersion": null,
+        "permissions": [
+          "READ_CHOSEN_FOLDER"
+        ],
+        "launchable": true,
+        "folderAction": true,
+        "libraryFolders": true,
+        "fileExtensions": [
+          "mp3",
+          "ogg",
+          "flac",
+          "wav",
+          "opus"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 3,
+      "literalHttpHosts": [
+        "fb.me",
+        "feross.org",
+        "github.com",
+        "jedwatson.github.io",
+        "musicbrainz.org",
+        "reactjs.org",
+        "redux.js.org",
+        "stuk.github.io",
+        "webamp.org",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/icon.png",
+          "bytes": 2458,
+          "sha256": "e6c694f40fa40110d36bd19ea6e55512ff5a17d425fb5351581fbc92511872d8",
+          "gitBlob": "ffcb4759386a0b797a729afddefafbaf76610187"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 5278,
+          "sha256": "3c82f8f08f0a9db8e06294c4c07f9af73017ac481c76297e2dfa92f3a54cc5a3",
+          "gitBlob": "3fb01d791f595f3b9ad0b9a7960eae28a7154b07"
+        },
+        {
+          "path": "assets/llama-2.91.mp3",
+          "bytes": 38789,
+          "sha256": "16eb7ddfce13c90568486003e3c6a3cc52fe4c9e4624d66b8503058be90519b4",
+          "gitBlob": "7262ff2bd04947d63c8b273557a94fe3b598d24f"
+        },
+        {
+          "path": "assets/webamp.bundle.min.js",
+          "bytes": 984891,
+          "sha256": "63dfb33a96c9f27d3b917588af70ad64e71086d8c4b31ef64c98989ca5e2bf32",
+          "gitBlob": "65746a68faa2514776815da57cac2110dce89d29"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 384,
+          "sha256": "ea245e9e374bcd38cb2049aba90af8fb5bcf8ab025b5b459769b429ed6769329",
+          "gitBlob": "96f331c9fec0253f054814f133415902ce5ba7ae"
+        }
+      ]
+    },
+    "M04": {
+      "directory": "album",
+      "manifest": {
+        "displayName": "Album",
+        "version": "1.1.0",
+        "schemaVersion": null,
+        "permissions": [
+          "EXCHANGE_MESSAGES_WITH_FRIENDS",
+          "ACCESS_PROFILE_PHOTO",
+          "READ_CHOSEN_FOLDER"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 5,
+      "literalHttpHosts": [
+        "fontawesome.io",
+        "getbootstrap.com",
+        "github.com",
+        "stackoverflow.com",
+        "www.w3schools.com"
+      ],
+      "files": [
+        {
+          "path": "assets/css/album.css",
+          "bytes": 6034,
+          "sha256": "9f927899e2d7aa00e17523d56af101c01a84f051100bb0e0dc41e0b01f0c941c",
+          "gitBlob": "f2b5a9fa90b8d3bf77f308288b8c49c89f2f1690"
+        },
+        {
+          "path": "assets/css/bootstrap.min.css",
+          "bytes": 121200,
+          "sha256": "f75e846cc83bd11432f4b1e21a45f31bc85283d11d372f7b19accd1bf6a2635c",
+          "gitBlob": "ed3905e0e0c91d4ed7d8aa14412dffeb038745ff"
+        },
+        {
+          "path": "assets/css/font-awesome.min.css",
+          "bytes": 31000,
+          "sha256": "799aeb25cc0373fdee0e1b1db7ad6c2f6a0e058dfadaa3379689f583213190bd",
+          "gitBlob": "540440ce89f2a408aa699b65100e18f15e0f09ca"
+        },
+        {
+          "path": "assets/fonts/FontAwesome.otf",
+          "bytes": 134808,
+          "sha256": "444dd4366615ffc4a16d012b2fa90137065d3ccb410fa6fd5e4ddd7b5e4ffcd5",
+          "gitBlob": "401ec0f36e4f73b8efa40bd6f604fe80d286db70"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.eot",
+          "bytes": 165742,
+          "sha256": "7bfcab6db99d5cfbf1705ca0536ddc78585432cc5fa41bbd7ad0f009033b2979",
+          "gitBlob": "e9f60ca953f93e35eab4108bd414bc02ddcf3928"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.svg",
+          "bytes": 444379,
+          "sha256": "ad6157926c1622ba4e1d03d478f1541368524bfc46f51e42fe0d945f7ef323e4",
+          "gitBlob": "855c845e538b65548118279537a04eab2ec6ef0d"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.ttf",
+          "bytes": 165548,
+          "sha256": "aa58f33f239a0fb02f5c7a6c45c043d7a9ac9a093335806694ecd6d4edc0d6a8",
+          "gitBlob": "35acda2fa1196aad98c2adf4378a7611dd713aa3"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.woff",
+          "bytes": 98024,
+          "sha256": "ba0c59deb5450f5cb41b3f93609ee2d0d995415877ddfa223e8a8a7533474f07",
+          "gitBlob": "400014a4b06eee3d0c0d54402a47ab2601b2862b"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.woff2",
+          "bytes": 77160,
+          "sha256": "2adefcbc041e7d18fcf2d417879dc5a09997aa64d675b7a3c4b6ce33da13f3fe",
+          "gitBlob": "4d13fc60404b91e398a37200c4a77b645cfd9586"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 862,
+          "sha256": "51eb93407d1ed368be2cf68470ce2cba21bf5a69cf78fd28293ec53588df7167",
+          "gitBlob": "b97d53543d1147c52c8c51b0903424939e3f2ca3"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 45914,
+          "sha256": "07a1fc2081110caa8a4fa57e714d80f235350f131b59270b2019de7b49ce47c4",
+          "gitBlob": "144228a3d2674770fac7b37ce636c335e44dfc61"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 435,
+          "sha256": "4fc6dba5a57ffff0ff7b7778d40e81bea56812e63cc678ae0cee2200238372d4",
+          "gitBlob": "bdd05a213bb8a54557c419a457844412d2fcbde1"
+        }
+      ]
+    },
+    "M05": {
+      "directory": "photoroll",
+      "manifest": {
+        "displayName": "Photo Roll",
+        "version": "1.1.0",
+        "schemaVersion": null,
+        "permissions": [
+          "EXCHANGE_MESSAGES_WITH_FRIENDS",
+          "ACCESS_PROFILE_PHOTO",
+          "READ_CHOSEN_FOLDER",
+          "CSP_UNSAFE_EVAL"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 6,
+      "literalHttpHosts": [
+        "fontawesome.io",
+        "getbootstrap.com",
+        "github.com",
+        "stackoverflow.com",
+        "www.w3schools.com"
+      ],
+      "files": [
+        {
+          "path": "assets/css/album.css",
+          "bytes": 6034,
+          "sha256": "9f927899e2d7aa00e17523d56af101c01a84f051100bb0e0dc41e0b01f0c941c",
+          "gitBlob": "f2b5a9fa90b8d3bf77f308288b8c49c89f2f1690"
+        },
+        {
+          "path": "assets/css/bootstrap.min.css",
+          "bytes": 121200,
+          "sha256": "f75e846cc83bd11432f4b1e21a45f31bc85283d11d372f7b19accd1bf6a2635c",
+          "gitBlob": "ed3905e0e0c91d4ed7d8aa14412dffeb038745ff"
+        },
+        {
+          "path": "assets/css/font-awesome.min.css",
+          "bytes": 31000,
+          "sha256": "799aeb25cc0373fdee0e1b1db7ad6c2f6a0e058dfadaa3379689f583213190bd",
+          "gitBlob": "540440ce89f2a408aa699b65100e18f15e0f09ca"
+        },
+        {
+          "path": "assets/fonts/FontAwesome.otf",
+          "bytes": 134808,
+          "sha256": "444dd4366615ffc4a16d012b2fa90137065d3ccb410fa6fd5e4ddd7b5e4ffcd5",
+          "gitBlob": "401ec0f36e4f73b8efa40bd6f604fe80d286db70"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.eot",
+          "bytes": 165742,
+          "sha256": "7bfcab6db99d5cfbf1705ca0536ddc78585432cc5fa41bbd7ad0f009033b2979",
+          "gitBlob": "e9f60ca953f93e35eab4108bd414bc02ddcf3928"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.svg",
+          "bytes": 444379,
+          "sha256": "ad6157926c1622ba4e1d03d478f1541368524bfc46f51e42fe0d945f7ef323e4",
+          "gitBlob": "855c845e538b65548118279537a04eab2ec6ef0d"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.ttf",
+          "bytes": 165548,
+          "sha256": "aa58f33f239a0fb02f5c7a6c45c043d7a9ac9a093335806694ecd6d4edc0d6a8",
+          "gitBlob": "35acda2fa1196aad98c2adf4378a7611dd713aa3"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.woff",
+          "bytes": 98024,
+          "sha256": "ba0c59deb5450f5cb41b3f93609ee2d0d995415877ddfa223e8a8a7533474f07",
+          "gitBlob": "400014a4b06eee3d0c0d54402a47ab2601b2862b"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.woff2",
+          "bytes": 77160,
+          "sha256": "2adefcbc041e7d18fcf2d417879dc5a09997aa64d675b7a3c4b6ce33da13f3fe",
+          "gitBlob": "4d13fc60404b91e398a37200c4a77b645cfd9586"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 862,
+          "sha256": "51eb93407d1ed368be2cf68470ce2cba21bf5a69cf78fd28293ec53588df7167",
+          "gitBlob": "b97d53543d1147c52c8c51b0903424939e3f2ca3"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 47972,
+          "sha256": "cc818c8a1558116e1d3b968fdd454e23a7620bb19b0d7af432881976c9953dd5",
+          "gitBlob": "1729f3b85abb1b6def6231494f43befc223a2222"
+        },
+        {
+          "path": "assets/libheif.js",
+          "bytes": 133471,
+          "sha256": "d6149b16e331f11024cd178a9c0fd00cb062b178c5039141811a7200bbb23af6",
+          "gitBlob": "23552c02eed9f71250c61c721745e81238fad4a9"
+        },
+        {
+          "path": "assets/libheif.wasm",
+          "bytes": 1035937,
+          "sha256": "6213bc571acceab6fa52a0c3500bb702424d9aad49559fd389b876e59d6543b7",
+          "gitBlob": "2a40e5fdde7cf6feb0547c905835029b36eb910b"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 451,
+          "sha256": "13af27887b360f27a85faaa3434c016c297d6f756d6f4b401a990838d3ab4513",
+          "gitBlob": "8c5992b7d0c8368aaab777c893558de7145d1bed"
+        }
+      ]
+    },
+    "M07": {
+      "directory": "img-viewer",
+      "manifest": {
+        "displayName": "Image viewer",
+        "version": "1.0.1",
+        "schemaVersion": null,
+        "permissions": [
+          "CSP_UNSAFE_EVAL"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": [
+          "image"
+        ],
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 6,
+      "literalHttpHosts": [
+        "github.com",
+        "haven.pages.dev",
+        "www.gethalfmoon.com",
+        "www.jsdelivr.com",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/bundle.js",
+          "bytes": 27987,
+          "sha256": "309d313fce8f712a325de0f8dc2198e6169197097ba3b8a9cea1d4b49819f61b",
+          "gitBlob": "e86636f02018bdd58495d74af1a786a331a9a366"
+        },
+        {
+          "path": "assets/flUhRq6tzZclQEJ-Vdg-IuiaDsNcIhQ8tQ.woff2",
+          "bytes": 128616,
+          "sha256": "4a4dbc62fa335e411b94a532be091c58c0c0c4fa731339f11722577d3cf6443b",
+          "gitBlob": "f1fd22ff1c117e187f088de6746eb1f82187a992"
+        },
+        {
+          "path": "assets/halfmoon.min.js",
+          "bytes": 10905,
+          "sha256": "468e8acb945bdfe96614c3a24d1dfefbbd4173396a57397fc8359893f29e8228",
+          "gitBlob": "102ccec15ebd490b5c1de9f659f7241c4cf33559"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 2921,
+          "sha256": "85d10cc3c89fb1fb75cd8725ef3f61869f5239648f5975ca13f1e6ee37fe1f0c",
+          "gitBlob": "32297349b5ccef9d6ae796ed2ab7f3d0f0638856"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 2726,
+          "sha256": "e11f0d06aef7a40b06978deca5940546af244f448f9aed55a6d176914634c905",
+          "gitBlob": "2fa4c20c91d5264ae671262f126223683d81acd4"
+        },
+        {
+          "path": "assets/libheif.js",
+          "bytes": 133471,
+          "sha256": "d6149b16e331f11024cd178a9c0fd00cb062b178c5039141811a7200bbb23af6",
+          "gitBlob": "23552c02eed9f71250c61c721745e81238fad4a9"
+        },
+        {
+          "path": "assets/libheif.wasm",
+          "bytes": 1035937,
+          "sha256": "6213bc571acceab6fa52a0c3500bb702424d9aad49559fd389b876e59d6543b7",
+          "gitBlob": "2a40e5fdde7cf6feb0547c905835029b36eb910b"
+        },
+        {
+          "path": "assets/quartermoon-variables.min.css",
+          "bytes": 416927,
+          "sha256": "b05f8c4b1747b8deb14102aa2fb9e9b31376dc2cf6a4a202d91ca6ac62b08d83",
+          "gitBlob": "39c94a5affafaaae925412d4c192419ec8c6b93b"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 337,
+          "sha256": "cd6be0c88444b2cf3f6d98d45a7600cb434c4cc7a9821d30f03b0e0b835b4fac",
+          "gitBlob": "0d3b376291ce46b219d7175d980d7097b00cec76"
+        }
+      ]
+    },
+    "M09": {
+      "directory": "mini-photo-editor",
+      "manifest": {
+        "displayName": "MiNi PhotoEditor",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": [
+          "EDIT_CHOSEN_FILE"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "jpg",
+          "png"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 21,
+      "literalHttpHosts": [
+        "github.com",
+        "maplibre.org",
+        "tiles.basemaps.cartocdn.com",
+        "www.shadertoy.com",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/assets/LUT_aden-BPNt8S6X.js",
+          "bytes": 63,
+          "sha256": "2820b9a1515d29349847420e766fe7395087a5b0ced1dab55463af50714d5950",
+          "gitBlob": "8249e4b26cd26d9844b54f4ff8f37dade8c2fe68"
+        },
+        {
+          "path": "assets/assets/LUT_aden-C8qq19ep.png",
+          "bytes": 39574,
+          "sha256": "61290b6d135e3bb93e72bbf118c25b6e7126c63b2d9a6eb483502c5227fadb15",
+          "gitBlob": "0d7aaadead386eef224a9bdc8e99967e6e6f1b8d"
+        },
+        {
+          "path": "assets/assets/LUT_clarendon1-UtcH-ItH.js",
+          "bytes": 335,
+          "sha256": "a1090b381b89c52c348c4572ed945deaacaef3d4060a231e62e4843257661ab7",
+          "gitBlob": "f8da6b63a5a40646be744b74883677c03221d67d"
+        },
+        {
+          "path": "assets/assets/LUT_clarendon2-gqIK7yZD.js",
+          "bytes": 379,
+          "sha256": "45aba55b43ddb3cb4fe752e75225948e70509cb1c4c2ce0c96e2ddb84cb709bc",
+          "gitBlob": "9f5e8324f38c1af30f03e1e1b3186d6b4cdd229e"
+        },
+        {
+          "path": "assets/assets/LUT_crema-CfqyNPTF.png",
+          "bytes": 37825,
+          "sha256": "de4704ef5500738490e2d3feb888366985b6d020f8605232af2f42ff34ca5b66",
+          "gitBlob": "21ab45e1059c545bebc71f6eb21e99be42a5540a"
+        },
+        {
+          "path": "assets/assets/LUT_crema-Dr3xVYGh.js",
+          "bytes": 64,
+          "sha256": "3a6bc348f0d6030cf664f29bf889910e4e3640880ef552a0bcc966f791516b00",
+          "gitBlob": "8384b15035071dd0a855a64251fb7f10d0c0288e"
+        },
+        {
+          "path": "assets/assets/LUT_gingham1-XYBL9yCV.js",
+          "bytes": 287,
+          "sha256": "076a6354489cc2bb85ba0e63617194e76b0e9c7fee176b4dcc7cf96398268099",
+          "gitBlob": "526599d11b9f19dba7978a4c2a1f2d04680d0d55"
+        },
+        {
+          "path": "assets/assets/LUT_gingham_lgg-DKTq37Dx.js",
+          "bytes": 211,
+          "sha256": "e481f2a469bce28234d335d3763319819bc70a15724325c059219c6cc02dd555",
+          "gitBlob": "7a39022abe0c0a76fdc2078ce24aa8073539e7e5"
+        },
+        {
+          "path": "assets/assets/LUT_juno-DAFSouMR.js",
+          "bytes": 63,
+          "sha256": "1611f05efb04ad1975dc59b0f2be841391186722225ca2fa2aa77da8102f0060",
+          "gitBlob": "3998bd687862fcc1d43655e1325db440bb544b7a"
+        },
+        {
+          "path": "assets/assets/LUT_juno-jEtb3j0l.png",
+          "bytes": 38609,
+          "sha256": "abe812682cf50540425e886c028979b484360c2bd7d5dc7cd5802517890614e7",
+          "gitBlob": "de903a547a0c9e2932801b7b92b8196cd72dc195"
+        },
+        {
+          "path": "assets/assets/LUT_lark-CFq9A7h3.js",
+          "bytes": 63,
+          "sha256": "8b525c0386ac54cfe0d302f7174f5d9652d61e2e2742afa9f44fcf047cc9b0ac",
+          "gitBlob": "246e3afaa95c1a5768a18edfcfaacc7c7714b55f"
+        },
+        {
+          "path": "assets/assets/LUT_lark-yrgf4xzM.png",
+          "bytes": 32386,
+          "sha256": "dc1862e7ba0b8e48174743c5bc50ac64ceb2bc48710f24a0070d864e0be3b111",
+          "gitBlob": "8f56cc0f80c66a93bc8bb7b7345a5e5bd077f964"
+        },
+        {
+          "path": "assets/assets/LUT_ludwig-B3y7u7o6.js",
+          "bytes": 65,
+          "sha256": "5b5b4144ef0815132ef654e7424dc515232bf9c062d79c55b237e4ad41cf348d",
+          "gitBlob": "fd346de07a9f5b3539d3519fe239c2764e86ee34"
+        },
+        {
+          "path": "assets/assets/LUT_ludwig-Ds2GxCWY.png",
+          "bytes": 34756,
+          "sha256": "eaf8a4c8e538c83ec844248e48c2390480d944ff767adcbcbd0ad7f97e5ec6a9",
+          "gitBlob": "ee54f194134ba004389c20731e61ecee84d2a43e"
+        },
+        {
+          "path": "assets/assets/LUT_moon1-GzydTKI3.js",
+          "bytes": 195,
+          "sha256": "b8e696f00898f9759895a8ae58ca69b35c1b6ade7bd54dc6de640db89dbc6538",
+          "gitBlob": "1eb1e783a0d01d7933d2895ebadb742bc70c952f"
+        },
+        {
+          "path": "assets/assets/LUT_moon2-eVwlvPIO.js",
+          "bytes": 215,
+          "sha256": "ce92b89a8915505d4463d350bf542d54889e3a8ff0879389febacf5f37b0abff",
+          "gitBlob": "9e7c84c06287a7a719a1b75e0aac76a62c96dce0"
+        },
+        {
+          "path": "assets/assets/LUT_reyes-BfSRwpFg.js",
+          "bytes": 64,
+          "sha256": "91dc8a0fa019799ecaa206833e55f1fe51103c67727e071d9fa88948e4e9c472",
+          "gitBlob": "7c4b9fb308ff761770967b3dcb2c9cd5f3ae3206"
+        },
+        {
+          "path": "assets/assets/LUT_reyes-DvmyhAzE.png",
+          "bytes": 21227,
+          "sha256": "b831408f3cf9c83f81e070bb837d8c65255a1f265adf2600bfa0e1d8f0cc3133",
+          "gitBlob": "32ed5f497d25c295ab469b6deafc8aaa2cb59c31"
+        },
+        {
+          "path": "assets/assets/icon-BgvqB1Sr.png",
+          "bytes": 25156,
+          "sha256": "434d86145cc9cc5a24628aa89062d375f337cb1aab53956c4f0abdb904f21ec4",
+          "gitBlob": "c53c9f4bf1adced3bdcf0da322cb9d0e1099dcd5"
+        },
+        {
+          "path": "assets/assets/index-BliscZSg.js",
+          "bytes": 130463,
+          "sha256": "b4bddeab26c17b69bfb093a3e2a3e71b011b120ea3c9d603a603caed16935f4e",
+          "gitBlob": "5feeb884e1677be52d11cb6b19cb88f65d8e8d2e"
+        },
+        {
+          "path": "assets/assets/mini-DyNKgvlM.js",
+          "bytes": 9492,
+          "sha256": "d80bca3d972e35e4314dc381f622d53b4cd1281b24917e4c9d3f59959f68671b",
+          "gitBlob": "450330652fe84e119ea00cab1bb4f785b54b99eb"
+        },
+        {
+          "path": "assets/assets/style-CQ0N8n5q.css",
+          "bytes": 11117,
+          "sha256": "d0a71354d7fe07f7a1aaa51684ce049df1d7e1770ce026b214da78a744b901e3",
+          "gitBlob": "2ea4ea2690fe57eb7768173a32ed75b46f27a5e6"
+        },
+        {
+          "path": "assets/histogram_worker-ogrrdkqj.js",
+          "bytes": 917,
+          "sha256": "ebc16a19c0f6b0dc865edfc30994cb99b4cc6be2b8fc6935273d4738e44c46d0",
+          "gitBlob": "633c27ed9747743f93aeab744b980c1f45a68d07"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 1833,
+          "sha256": "f81524c5c222388176e5688741626ad6d4cbcf6c9759d0f4774bba669655ef8e",
+          "gitBlob": "8d719a770aa19e49f1fc3025ca94cea0ba7b761e"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 1047,
+          "sha256": "43f1db8655c88400fae8bc70337ecde8347b82865545b1db8d3c6ea5f2121ea5",
+          "gitBlob": "1e1b184e993f62f8b7e9c76d4f51c1105aa92bee"
+        },
+        {
+          "path": "assets/maplibre-gl.css",
+          "bytes": 69422,
+          "sha256": "792ac997dcf6ae6f643eb4e2dee4630c85e7056526bd8fb85ffe83c67d6c41b4",
+          "gitBlob": "aa4f4650fdf926d084d170399123c2de9244bf53"
+        },
+        {
+          "path": "assets/maplibre-gl.js",
+          "bytes": 939269,
+          "sha256": "07e6ca71a5b6d835a7c3803fb484f0a6e5f0dcbfa131407666edb9e9316564f9",
+          "gitBlob": "eb76da6a7e782d558e7f88b20c4e8c9ed2f75233"
+        },
+        {
+          "path": "assets/style.json",
+          "bytes": 106878,
+          "sha256": "a9e202b9696cf1734fddc2e9cd48358ee494efe99135a426323b0bc23522bc61",
+          "gitBlob": "fcc824ff3fc8b5629973cc68e3fc711a2019babe"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 343,
+          "sha256": "32d38801a910c28583d8ba3ec9ba79f23507cd38db40b6a6bc998e0844c8c155",
+          "gitBlob": "af266e2f22c51988c96db0484c9246288075f398"
+        }
+      ]
+    },
+    "M11": {
+      "directory": "exiftool",
+      "manifest": {
+        "displayName": "ExifTool",
+        "version": "1.0.1",
+        "schemaVersion": null,
+        "permissions": [],
+        "launchable": false,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": [
+          "image",
+          "audio",
+          "video"
+        ],
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 4,
+      "literalHttpHosts": [
+        "developer.mozilla.org",
+        "ns.exiftool.org",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/brotli.js",
+          "bytes": 177655,
+          "sha256": "11729409daca7cbe5719e5a862ac02a9df851135d7047f22ee8fde9295d5460f",
+          "gitBlob": "8e56a1bf8283ae52a6f6fff0717cd9c274765df4"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 2670,
+          "sha256": "42b277417164adee19eef007eafc405055e2d814f6e248ee4121e1910ebeb9c6",
+          "gitBlob": "ea9cf61b336b2cfe5655463edc143036efd5cde0"
+        },
+        {
+          "path": "assets/index.esm.js",
+          "bytes": 138192,
+          "sha256": "74261ef9066a306b6dda02b56c01da9f291dca85dbcfbcc43dceb5b9b4ecfe80",
+          "gitBlob": "0788c8c31b8b2549a4c27e67865ab2112a31af5a"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 8548,
+          "sha256": "d504def50bf55361f45c8e8ca0c3b76c95dfd60d51bf832c0bce6bd959389e78",
+          "gitBlob": "d54336167926157a3f22a1a2a9027862e53f3f44"
+        },
+        {
+          "path": "assets/zeroperl-1.0.0.wasm.br",
+          "bytes": 4944936,
+          "sha256": "129a0d66015746ed585a1d3a5f0818ec08bc0fd463ba1338f462431489c169f9",
+          "gitBlob": "fae883e63ecde6b4ab7c0b9f9bdcbfb288a14acb"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 339,
+          "sha256": "2ac18f48715cc856a7f3f626766113867704fc87c0de7d2dc69425527b7ec23d",
+          "gitBlob": "acdfcb72eed3b73f0a00ac7dc9cce983f63031f7"
+        }
+      ]
+    },
+    "M15": {
+      "directory": "device-capture",
+      "manifest": {
+        "displayName": "Device Capture",
+        "version": "1.1.0",
+        "schemaVersion": null,
+        "permissions": [
+          "STORE_APP_DATA"
+        ],
+        "launchable": true,
+        "folderAction": null,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 2,
+      "literalHttpHosts": [],
+      "files": [
+        {
+          "path": "assets/camera-retro.png",
+          "bytes": 2046,
+          "sha256": "f706b67033042d8c6e9a8e3eb885392090417eec0720599c7530de2ba2b98af9",
+          "gitBlob": "411f6db5d863d7b2ec973aeb2c96ad84fcace2e5"
+        },
+        {
+          "path": "assets/camera.png",
+          "bytes": 2339,
+          "sha256": "d1da33adda4c1d16c2cfe0c7a7c80566c0390948e93d5da268896d0e61eca2d3",
+          "gitBlob": "d00eece132472ccb6bb89197321b4b41dd9f99ec"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 5146,
+          "sha256": "34e3c21f863330dd9c2f6834250e9d3e3cd0617d9a1410c1baa3dbea706ba8a5",
+          "gitBlob": "f1782a1576140a80d54158b0def3a8cc97ddc417"
+        },
+        {
+          "path": "assets/video-camera.png",
+          "bytes": 1133,
+          "sha256": "08b20bac64189524b36096617974cd015284c74c8b99849ada61754b893ab7c8",
+          "gitBlob": "8cb689b245f93e3fdaa90caeb8f52be6d0f2d3be"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 243,
+          "sha256": "7634471b03a1f15f48c959e8196ca698b4fc1ceef968a7fb00d44d833dfdbaed",
+          "gitBlob": "cc845780b7eb20264a56236fb98593cf1582de98"
+        }
+      ]
+    },
+    "M16": {
+      "directory": "weboffice",
+      "manifest": {
+        "displayName": "Web Office",
+        "version": "0.8.0",
+        "schemaVersion": null,
+        "permissions": [
+          "EDIT_CHOSEN_FILE",
+          "CSP_UNSAFE_EVAL"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "docx",
+          "odt",
+          "xlsx",
+          "ods",
+          "odp",
+          "pptx",
+          "odg",
+          "ott",
+          "ots",
+          "otp",
+          "otg"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 8,
+      "literalHttpHosts": [
+        "emscripten.org",
+        "gerrit.libreoffice.org",
+        "getbootstrap.com",
+        "github.com",
+        "openoffice.org",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/assets/vendor/bootstrap/bootstrap.min.css",
+          "bytes": 232803,
+          "sha256": "3c8f27e6009ccfd710a905e6dcf12d0ee3c6f2ac7da05b0572d3e0d12e736fc8",
+          "gitBlob": "39934146ffdc3af1e17b83657576b2d21f3cbecd"
+        },
+        {
+          "path": "assets/assets/vendor/zetajs/zeta.js",
+          "bytes": 42946,
+          "sha256": "b70ee7022908822c512535bbf43c4e44c297acc364e7542abba0d3071f5f9bfd",
+          "gitBlob": "292f724141a0e22b2c617e65b276fda5bd7a1088"
+        },
+        {
+          "path": "assets/brotli.js",
+          "bytes": 177655,
+          "sha256": "11729409daca7cbe5719e5a862ac02a9df851135d7047f22ee8fde9295d5460f",
+          "gitBlob": "8e56a1bf8283ae52a6f6fff0717cd9c274765df4"
+        },
+        {
+          "path": "assets/empty.ods",
+          "bytes": 7934,
+          "sha256": "da78ff36a40ba1c6a116fc937cb07b93aa0f18d4986cdbb159fa52415aace4d7",
+          "gitBlob": "54ad4e298be80f95590f61ee43651defb63a074a"
+        },
+        {
+          "path": "assets/i18n.js",
+          "bytes": 18892,
+          "sha256": "c99b8fbd206159387ca9441f7c0e2b7e041044259f2cfa667ae8d7ba95494538",
+          "gitBlob": "33456fad1602bcc9537bf146b0f29c5439654f42"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 2283,
+          "sha256": "5e048629e1331332837086e00df330e6b1a5f4f40908ff2e331d3a38c79040ed",
+          "gitBlob": "c1c8a06bbc82980c911dff0ee8a76e223a86a587"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 26537,
+          "sha256": "4799aaa220b39388ecd3fe693a977f75bb9c913c798360f87fd8ac726e2aa1dd",
+          "gitBlob": "4cd947dad145883dcb6c56a188166ab83adc9459"
+        },
+        {
+          "path": "assets/lang/de.data",
+          "bytes": 716896,
+          "sha256": "f0d7e29af9a7da2dc500134e1f0e8075fb8d105f36ae3b55d668df9405991779",
+          "gitBlob": "5f0addd2e17c8131ef9c6448f66934eb54de1ed9"
+        },
+        {
+          "path": "assets/lang/el.data",
+          "bytes": 748344,
+          "sha256": "41905ed80694f3b77ad714c5dc4dba8a61a98150e5ddb95d153573d80880741f",
+          "gitBlob": "eaa6413e7f69c532c506f4b308b190e1b12350e4"
+        },
+        {
+          "path": "assets/lang/es.data",
+          "bytes": 704479,
+          "sha256": "2e052177ee03150c7a7a3fce5e058f1aad0406f9b8a3ca28f7620751d4a835c8",
+          "gitBlob": "8de7daff383088bcc5271654ff4519b3f8ce87d9"
+        },
+        {
+          "path": "assets/lang/fr.data",
+          "bytes": 708373,
+          "sha256": "a7da286f3fa8abfcea3310e2866ed89313561fe59767833d944ed9a87995e0a9",
+          "gitBlob": "d5c62ec0515085219798579424a143330014b270"
+        },
+        {
+          "path": "assets/lang/it.data",
+          "bytes": 705160,
+          "sha256": "62c1d56dff24c1daeaeb682e1df4c9c5218491b842cc01cdfbc23aa85db4548a",
+          "gitBlob": "49edf572076fc3818916d60d6b6882e0bffa9982"
+        },
+        {
+          "path": "assets/lang/ko.data",
+          "bytes": 894241,
+          "sha256": "f69f4f4320f7dc0f5a80e75da2a86611e21aee363acd7270a36f200290e03b9c",
+          "gitBlob": "0d3982666463b65f1e82a249f6851f34a166b66b"
+        },
+        {
+          "path": "assets/lang/nl.data",
+          "bytes": 711329,
+          "sha256": "48b1de81266db6581c66840d802a3c5bbd9e2275c1707a52122c99326f5b4a9e",
+          "gitBlob": "c0d3c33280db959c00f29d9b34c51eb8ba66276e"
+        },
+        {
+          "path": "assets/lang/pl.data",
+          "bytes": 712784,
+          "sha256": "32c9750c6aa7a4168da27fd9f849bd1a572e680d13a8a7702027c6836b310c47",
+          "gitBlob": "885b11006d0d08f3a59669a0e6bc38e2a71ac70a"
+        },
+        {
+          "path": "assets/lang/zh-CN.data",
+          "bytes": 1951356,
+          "sha256": "518ac0ab6a1e549f159301c0b41d2343a60f3dda4449a37ab536dee41e0435f1",
+          "gitBlob": "0cffa490f6d168b6a2ff5ec320f29e944f8af762"
+        },
+        {
+          "path": "assets/office_thread.js",
+          "bytes": 46794,
+          "sha256": "43c71bf9e7dc5039085cbecc67eb29282d35cf76c0f5590516530384f84623dd",
+          "gitBlob": "b1fe0ef531372c43ce76b9c521e63a36ba9d44d3"
+        },
+        {
+          "path": "assets/soffice.data",
+          "bytes": 15891309,
+          "sha256": "d52f775a3b3465d1f299a91964c68dd3f963d1cd30b8370709ebf2bd1c8b5d50",
+          "gitBlob": "bbce124c667debe03b64a63ec31daf1d3f8ddfc1"
+        },
+        {
+          "path": "assets/soffice.data.js.metadata",
+          "bytes": 215180,
+          "sha256": "5d9d909d0b9b38443c0f19704032d0fc12d654f6c9c24c2c3b237739c4848ae3",
+          "gitBlob": "1b890f053784d1a7a32ad84964dbc56eb0afb09c"
+        },
+        {
+          "path": "assets/soffice.js",
+          "bytes": 1279675,
+          "sha256": "86413ab221fc668867fb5afaf2cda222c7d0e1cdf4fdadf3a13dd46107f53f0d",
+          "gitBlob": "30d7308e5b4c14f0f5b4abeae31ab828d56f89af"
+        },
+        {
+          "path": "assets/soffice.wasm",
+          "bytes": 37427808,
+          "sha256": "524767af1cef0ff89908a4187367ce8e9e87423db5cd1a4b1ac3029e08e9aff5",
+          "gitBlob": "7da3bc74fef69eff15730c406885decefb0ac82e"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 1007,
+          "sha256": "da148dbe50cde4aed08868187b404b2013d913634d22dea7a6f46b6307d8a4d2",
+          "gitBlob": "0097e1736cc5bc6bca718366ea31efbe62313ce6"
+        },
+        {
+          "path": "tools/make-langpack.py",
+          "bytes": 6729,
+          "sha256": "d46b5819367646092923be78772051cee91982f3519fb9f73ce40203561f6bb2",
+          "gitBlob": "b7765034a8d3113d12edb2019a1d87e220ca3032"
+        }
+      ]
+    },
+    "M17": {
+      "directory": "doc-viewer",
+      "manifest": {
+        "displayName": "Document Viewer",
+        "version": "1.0.1",
+        "schemaVersion": null,
+        "permissions": [],
+        "launchable": false,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "docx",
+          "odt"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 9,
+      "literalHttpHosts": [
+        "docx",
+        "drafts.csswg.org",
+        "emscripten.org",
+        "getbootstrap.com",
+        "github.com",
+        "popper.js.org",
+        "raw.github.com",
+        "rock.mit-license.org",
+        "schemas.microsoft.com",
+        "schemas.openxmlformats.org",
+        "stuartk.com",
+        "stuk.github.io",
+        "www.opensource.org",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/bootstrap.bundle.min.js",
+          "bytes": 78129,
+          "sha256": "f5210fa3e7f0245a4c51eb7f280092c0ef99fdd28c45e17dab8cc5854fdf4fd3",
+          "gitBlob": "cc0a25561dfb616832227c9e2b2c1b1bbe69bc05"
+        },
+        {
+          "path": "assets/bootstrap.min.css",
+          "bytes": 163873,
+          "sha256": "62f74b1cf824a89f03554c638e719594c309b4d8a627a758928c0516fa7890ab",
+          "gitBlob": "1472dec059b31e556f29fba41de840dc4add9c4f"
+        },
+        {
+          "path": "assets/brotli.js",
+          "bytes": 177655,
+          "sha256": "11729409daca7cbe5719e5a862ac02a9df851135d7047f22ee8fde9295d5460f",
+          "gitBlob": "8e56a1bf8283ae52a6f6fff0717cd9c274765df4"
+        },
+        {
+          "path": "assets/core-js-bundle.min.js",
+          "bytes": 150278,
+          "sha256": "65321056d091e3c5a8fc7601f14572843831cd6ad042e5f5853ccd78d048403b",
+          "gitBlob": "07b566841aea41e01306669bb7b4fdfd62a772a2"
+        },
+        {
+          "path": "assets/docx-preview.js",
+          "bytes": 175406,
+          "sha256": "1dc9a91a7a6c2d54988d645d13a7312e1388bbfc6ef4e029739969ad60e30a05",
+          "gitBlob": "28f174347c3fe33e8b9d89b3dc17b91d949d4e4c"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 752,
+          "sha256": "c6238641af08b755d658bfed07778e898608b1dc3b3fd392660912daa4a01489",
+          "gitBlob": "d9ebb515585801e817bdf8d00d5ff4a71eb940fa"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 6285,
+          "sha256": "dce50741b4f15b1c6589a2bba4ea745494c879311c259b7e149b8465fd10ceeb",
+          "gitBlob": "028e176abb6918b61b116c38465d735d70f16258"
+        },
+        {
+          "path": "assets/jszip.min.js",
+          "bytes": 97630,
+          "sha256": "acc7e41455a80765b5fd9c7ee1b8078a6d160bbbca455aeae854de65c947d59e",
+          "gitBlob": "ff4cfd5e8fdc49176c2d1d409afa897f40be01f4"
+        },
+        {
+          "path": "assets/x2t.js",
+          "bytes": 354751,
+          "sha256": "6181b9863c6e80c78cea000f0ef9a2fd7bcf76cdabfc201e800aeb79bb7291f0",
+          "gitBlob": "e3575886728e4d6fcfe211daef68f8be39ba975e"
+        },
+        {
+          "path": "assets/x2t.wasm.br",
+          "bytes": 6053857,
+          "sha256": "bab3619a7c160a704d7b6a9b6c774a29a32aaac41aa2e153309080a829b13557",
+          "gitBlob": "beb24a68c0ec207306004ae5a16055fba3d22ed6"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 350,
+          "sha256": "fb186316bc6eb5025fc8a2cac09e9edfb1a2ab567f360cbbe82389ad0425dfa7",
+          "gitBlob": "52237b171d92d69a526080c1d7eed05be9f5802c"
+        }
+      ]
+    },
+    "M20": {
+      "directory": "pandoc",
+      "manifest": {
+        "displayName": "Pandoc",
+        "version": "1.0.4",
+        "schemaVersion": null,
+        "permissions": [
+          "CSP_UNSAFE_EVAL"
+        ],
+        "launchable": false,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "docx",
+          "doc",
+          "md",
+          "html",
+          "rtf",
+          "epub",
+          "odt",
+          "docbook"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 12,
+      "literalHttpHosts": [
+        "pandoc.org"
+      ],
+      "files": [
+        {
+          "path": "assets/brotli.js",
+          "bytes": 177655,
+          "sha256": "11729409daca7cbe5719e5a862ac02a9df851135d7047f22ee8fde9295d5460f",
+          "gitBlob": "8e56a1bf8283ae52a6f6fff0717cd9c274765df4"
+        },
+        {
+          "path": "assets/debug.js",
+          "bytes": 414,
+          "sha256": "a91848ee180529e2a60c05dfb9584cad19cd4e1c6f391fdb76a938bcae4c0328",
+          "gitBlob": "b7e03accbd70afae265ba4fdfcb712ac88225657"
+        },
+        {
+          "path": "assets/dist-index.js",
+          "bytes": 316,
+          "sha256": "7e2fd52ee3f728bb0b1d6e449724e0f13e3d586bb25bde6e02a66366175b5605",
+          "gitBlob": "ee618558c431843a728588303a7808d2db440603"
+        },
+        {
+          "path": "assets/fd.js",
+          "bytes": 1776,
+          "sha256": "c15cdb56ab9f88b0de0197aee6e67c47fb4baf56c62b78357f0b3dcb843c96ff",
+          "gitBlob": "7e0526b18e757d56875ca0b7ea11d976336f5645"
+        },
+        {
+          "path": "assets/fs_mem.js",
+          "bytes": 11915,
+          "sha256": "7cdfdd5634807c5aa1bfe5ebda703bee0209128528b3150a03030fbe4e344fba",
+          "gitBlob": "21393d0d787c09424aaf588ef2c19ea7d35ee3e0"
+        },
+        {
+          "path": "assets/fs_opfs.js",
+          "bytes": 2235,
+          "sha256": "fbfedac5731817063421f69b40af9ed72dc700ac8e6b452461582d804bb2299e",
+          "gitBlob": "3fed65aa68e1aaf3f9c4cc2a92e37696fe64da6e"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 2101,
+          "sha256": "1ebebbe56add18543fff7c2452410bbf45dfbf2c671a61886eb219ff99b7054b",
+          "gitBlob": "30d779eeb37fd9663eb258bde568683a87004ba0"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 6244,
+          "sha256": "944c5353b64f0c053e1c463b4feb7af590094bfef86b7f65916cab17565927e0",
+          "gitBlob": "cd3d513bff59d94974e795b7990ee49834252005"
+        },
+        {
+          "path": "assets/index.js",
+          "bytes": 2477,
+          "sha256": "46b42dab7a99756b850f46440256b592655715f05decbc15402346dfaca67d9d",
+          "gitBlob": "494cd26bc3749f34931755c6d0ad17bee77da073"
+        },
+        {
+          "path": "assets/pandoc.wasm.br",
+          "bytes": 9580218,
+          "sha256": "aaaf486562d3323ab56a6a5865186c5b6136f4d6f0f989b2f9634c3743ebd43f",
+          "gitBlob": "744d8eaaf1428cc38ae60d2eaf7e5b62ef64a737"
+        },
+        {
+          "path": "assets/strace.js",
+          "bytes": 318,
+          "sha256": "ece435d3784d928d02bff4d015b7cb686f8c06de8536ff9f8ebc38a8f403a3be",
+          "gitBlob": "a7573568f2c2325384e71a54e96b038cd443a139"
+        },
+        {
+          "path": "assets/wasi.js",
+          "bytes": 15225,
+          "sha256": "70ee1f86ca95ac0783d97e081163905f05f288085647cea9ff9d296308e4944b",
+          "gitBlob": "c1a49d485d0738398f8fa23f1095acc44fda39e6"
+        },
+        {
+          "path": "assets/wasi_defs.js",
+          "bytes": 8374,
+          "sha256": "23dd11802b72ce94c1aa60cbe1d645a9cd3b20988e649d528f598c46f30a4701",
+          "gitBlob": "75e027568f9b7b60d62504c51179192efe55257d"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 362,
+          "sha256": "774130afc805f8bccd4141759cd8a30e72c0ab616643c587785b5568177dea77",
+          "gitBlob": "b3c1d23f8b0835f14ab4333e2f85b74b2d8e4908"
+        }
+      ]
+    },
+    "M21": {
+      "directory": "file2pdf",
+      "manifest": {
+        "displayName": "File 2 PDF",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": [
+          "EDIT_CHOSEN_FILE",
+          "CSP_UNSAFE_EVAL"
+        ],
+        "launchable": false,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "docx",
+          "odt",
+          "xlsx",
+          "ods",
+          "odp",
+          "pptx",
+          "odg"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 7,
+      "literalHttpHosts": [
+        "developer.mozilla.org",
+        "emscripten.org",
+        "gerrit.libreoffice.org"
+      ],
+      "files": [
+        {
+          "path": "assets/assets/vendor/zetajs/zeta.js",
+          "bytes": 42946,
+          "sha256": "b70ee7022908822c512535bbf43c4e44c297acc364e7542abba0d3071f5f9bfd",
+          "gitBlob": "292f724141a0e22b2c617e65b276fda5bd7a1088"
+        },
+        {
+          "path": "assets/assets/vendor/zetajs/zetaHelper.js",
+          "bytes": 9108,
+          "sha256": "312852f38cd8de50557194d8b662e16637478abb88716bc7c64f5abc425f125e",
+          "gitBlob": "ef00e14e0ce6e876d9d917502b5269d199f8497e"
+        },
+        {
+          "path": "assets/brotli.js",
+          "bytes": 177655,
+          "sha256": "11729409daca7cbe5719e5a862ac02a9df851135d7047f22ee8fde9295d5460f",
+          "gitBlob": "8e56a1bf8283ae52a6f6fff0717cd9c274765df4"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 983,
+          "sha256": "a2a344ef39dd05bc19dfc3cafd0b4f4f100793c14d470efb8069bd5bb8aa9bca",
+          "gitBlob": "cad6448514cae729319a2860731979b12d5dcc66"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 4414,
+          "sha256": "69665ef30146c95840dc39059ea93187a3528cba381147495eb6dc826b104616",
+          "gitBlob": "601adadc379118c9540586f3ee3be358e7a13070"
+        },
+        {
+          "path": "assets/office_thread.js",
+          "bytes": 2386,
+          "sha256": "4b50ba6c2502c939585d8a75f12ed95f0f71d2da17e852e164f0bbb0c54f4328",
+          "gitBlob": "47ad428499880a4050248c530daf5137b927b9b2"
+        },
+        {
+          "path": "assets/soffice.data",
+          "bytes": 15891309,
+          "sha256": "d52f775a3b3465d1f299a91964c68dd3f963d1cd30b8370709ebf2bd1c8b5d50",
+          "gitBlob": "bbce124c667debe03b64a63ec31daf1d3f8ddfc1"
+        },
+        {
+          "path": "assets/soffice.data.js.metadata",
+          "bytes": 215180,
+          "sha256": "5d9d909d0b9b38443c0f19704032d0fc12d654f6c9c24c2c3b237739c4848ae3",
+          "gitBlob": "1b890f053784d1a7a32ad84964dbc56eb0afb09c"
+        },
+        {
+          "path": "assets/soffice.js",
+          "bytes": 1279675,
+          "sha256": "86413ab221fc668867fb5afaf2cda222c7d0e1cdf4fdadf3a13dd46107f53f0d",
+          "gitBlob": "30d7308e5b4c14f0f5b4abeae31ab828d56f89af"
+        },
+        {
+          "path": "assets/soffice.wasm",
+          "bytes": 36279361,
+          "sha256": "8cad4d5a56a1a82d277a4531af50047ff76a496053e78171b74a12b5de066718",
+          "gitBlob": "9cca19700eb1d44e3fe22ea372bfd556b423b456"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 381,
+          "sha256": "ad9328d6eae50a3b1e2a7ed9dcdbdba5600e1c9cbc891012bb29ecb641d3ecea",
+          "gitBlob": "46f47d3354dd9a108c5bebcfba863986cb81cb53"
+        }
+      ]
+    },
+    "M24": {
+      "directory": "ebookreader",
+      "manifest": {
+        "displayName": "ebook reader",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": [],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "epub"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 7,
+      "literalHttpHosts": [
+        "davidwalsh.name",
+        "github.com",
+        "purl.org",
+        "raw.github.com",
+        "raw.githubusercontent.com",
+        "stuartk.com",
+        "stuk.github.io",
+        "www.idpf.org",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/combined.css",
+          "bytes": 25189,
+          "sha256": "3128a6d912568de40ecd16de493be6cfae92b929b126b5f40318633068f14647",
+          "gitBlob": "fe1c9fef26ab3b1ebb95bd2718be583df10ca94e"
+        },
+        {
+          "path": "assets/font/fontello.eot",
+          "bytes": 10204,
+          "sha256": "a652b013fb5c8abbef7d250e8d92345b9f87196099914e16d507a46f86bbcf73",
+          "gitBlob": "f63ffa043ea29008e7f5b161b87c44ce567d15fc"
+        },
+        {
+          "path": "assets/font/fontello.svg",
+          "bytes": 9602,
+          "sha256": "803a868320fa4414efc2e56167a19cc2cbf42737af16d25a5f2a6fe09c7c8c32",
+          "gitBlob": "2db13984a48de3f3607b864c0b5b3afb8a16a74b"
+        },
+        {
+          "path": "assets/font/fontello.ttf",
+          "bytes": 10036,
+          "sha256": "9d0c836ea7dc45abfa688560e009740fc95da2955c2530920b32f35e75017aae",
+          "gitBlob": "95715f86629cdbe17012ceb0595caaf61c8c15cb"
+        },
+        {
+          "path": "assets/font/fontello.woff",
+          "bytes": 6032,
+          "sha256": "1864e4c9764a5b525722f3cda065a7ca206ce5accc9bd0cbe352847d6c6593d5",
+          "gitBlob": "084f0c55cc955458bd6c75c6ad0800a0850ab710"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 1028,
+          "sha256": "287ccebb0ac1389694498eae7e9d37bc2bb835f797722043182c1ebb97d1d232",
+          "gitBlob": "1678eb5cd4a24345f6d30f02786b249730438277"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 3069,
+          "sha256": "a7deb408e9a13c40044e7f9f77577f41340fb8858c2dd62f59f3506e24a2e6c9",
+          "gitBlob": "1286187be721804839ef5071a251dd711acd4f95"
+        },
+        {
+          "path": "assets/js/epub.min.js",
+          "bytes": 177069,
+          "sha256": "6a10ea795da453c8f11ce92d1577b4fd761a0d1f242d35bd060bd06eb812523f",
+          "gitBlob": "9437bd7d77edc80a9d9f40f16ffe0c4dd8418489"
+        },
+        {
+          "path": "assets/js/jquery.min.js",
+          "bytes": 85578,
+          "sha256": "05b85d96f41fff14d8f608dad03ab71e2c1017c2da0914d7c59291bad7a54f8e",
+          "gitBlob": "4024b6622b889bb65476341a48a4e5b6485b16b9"
+        },
+        {
+          "path": "assets/js/reader.min.js",
+          "bytes": 36927,
+          "sha256": "b215079985858d5c0ea7782e71726a5538ddb2e2e6f077aef475d6477d894e13",
+          "gitBlob": "6316447815f714248a122e9a9c19a9b59bf8b9f8"
+        },
+        {
+          "path": "assets/js/zip.min.js",
+          "bytes": 102328,
+          "sha256": "3d9fcebdd5f1116d6ede7b930140928dde25c9aa09dd4269bff5f5d71d868b97",
+          "gitBlob": "b9188736b736916569ad605a877a7ef08c2d617b"
+        },
+        {
+          "path": "assets/loader.gif",
+          "bytes": 6820,
+          "sha256": "3dc899af62e740b566ba8e1d0fa1fddb42d03ffc39f6deee3c1a62eda1918664",
+          "gitBlob": "68005bcbe63e2924bc8f6eccf5175db07490d3a7"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 303,
+          "sha256": "3cf4cb52e2ae847f9adf00992ff8d07ec3eaebd0b10e43c446413b4b5dd2dd48",
+          "gitBlob": "fc4e0c26a32d9cb8f153ce0993ab2630153bf815"
+        }
+      ]
+    },
+    "M28": {
+      "directory": "projectify",
+      "manifest": {
+        "displayName": "Projectify",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": [
+          "EDIT_CHOSEN_FILE",
+          "CSP_UNSAFE_EVAL"
+        ],
+        "launchable": true,
+        "folderAction": null,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "html"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 3,
+      "literalHttpHosts": [
+        "api.github.com",
+        "basecamp.com",
+        "beakerbrowser.com",
+        "bitwiseshiftleft.github.io",
+        "blog.stevenlevithan.com",
+        "bugs.chromium.org",
+        "bugs.webkit.org",
+        "bugzilla.mozilla.org",
+        "commons.wikimedia.org",
+        "creativecommons.org",
+        "datproject.org",
+        "dbaron.org",
+        "dbushell.com",
+        "docs.gitlab.com",
+        "drafts.csswg.org",
+        "easings.net",
+        "ejohn.org",
+        "en.wikipedia.org",
+        "example.com",
+        "flibbles.github.io",
+        "gist.github.com",
+        "gitea",
+        "github.com",
+        "gitlab.com",
+        "help.github.com",
+        "hypercore-protocol.org",
+        "mths.be",
+        "necolas.github.io",
+        "nicolas.petton.fr",
+        "nicolasgallagher.com",
+        "opensource.org",
+        "ostermiller.org",
+        "pivotal.github.io",
+        "purl.org",
+        "semplicewebsites.com",
+        "semver.org",
+        "stackoverflow.com",
+        "thaddeusjiang.github.io",
+        "tiddlyspot.com",
+        "tiddlywiki.bidix.info",
+        "tiddlywiki.com",
+        "todoist.com",
+        "www.json.org",
+        "www.tiddlyspace.com",
+        "www.tiddlywiki.com",
+        "www.w3.org",
+        "www.webdav.org"
+      ],
+      "files": [
+        {
+          "path": "assets/empty.html",
+          "bytes": 2937588,
+          "sha256": "3358daca0a0749bdcc9ca4224af964ca338f853912755dda8a35c7e1bc05d26d",
+          "gitBlob": "61891ff96c81212a4ca91c84abd6373e6e034c18"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 2668,
+          "sha256": "d802e7a5668ab8306e321edf87fc74cbab092eb46fa4b7348acaadf3a3714b7c",
+          "gitBlob": "0eac6b10883f8ee771599ad2f4f5232d8450d9db"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 716,
+          "sha256": "c17316ba8764717c963e33c5d2d80ea7e1ced45e6f6821297d89af0bdf588b2c",
+          "gitBlob": "87c2a6621d8aacec5e0a465d206ced656264dbd6"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 335,
+          "sha256": "1d35cda60c8b370bdb28d7dca06985584a0d3174d66b9de3ee7e09bd5d1965b3",
+          "gitBlob": "abcde93dbd1b38ae64a8301a50d5ac94a535b8c7"
+        }
+      ]
+    },
+    "M33": {
+      "directory": "drawio",
+      "manifest": {
+        "displayName": "Drawio",
+        "version": "1.0.1",
+        "schemaVersion": null,
+        "permissions": [
+          "EDIT_CHOSEN_FILE"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [
+          "drawio"
+        ],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 17,
+      "literalHttpHosts": [
+        "docs.google.com",
+        "github.com",
+        "www.draw.io",
+        "www.drawio.com",
+        "www.example.com",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/drawio.html",
+          "bytes": 4439,
+          "sha256": "200ecbbbd378deda2e52d08e58fc8e2082b151221bd96dcc87d9c3b6ffd81dcf",
+          "gitBlob": "58dea8143b5db32e9db11caedac852156ec7290a"
+        },
+        {
+          "path": "assets/empty.drawio",
+          "bytes": 85,
+          "sha256": "d1357e87b3b466b582750ea79d915e28b7213297a96b8b73b863f32eaf3f7ff3",
+          "gitBlob": "b025fbca6141b15b70b93edc71adba71d74fd599"
+        },
+        {
+          "path": "assets/favicon.ico",
+          "bytes": 15086,
+          "sha256": "fc1a7463c22404ef8ca6ecf3220ac1b148affb33a23f7c7b5c1252cbe169c957",
+          "gitBlob": "008488fc381069f064779433d45d4213a238fcb4"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 3163,
+          "sha256": "b582ac39b114dd47a2f4af7ddfefb6431472053959363a5d51397eca7173da5d",
+          "gitBlob": "df13d730e384ceac3ba638f58ae153c5e18a0378"
+        },
+        {
+          "path": "assets/img/clipart/Gear_128x128.png",
+          "bytes": 10678,
+          "sha256": "5de5998369a94f7c7d27c88d750be8fa03b58706e7b110741a50bd67bf989b65",
+          "gitBlob": "40d373515a44fdda52bfe414aed8754eada1b72f"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 2853,
+          "sha256": "21ec82197a8e908e1b2e49907a258c07fa44370cd071c9583ec73287e2b13a39",
+          "gitBlob": "dafcad36944d5860a85d42509d16414ecf230ef1"
+        },
+        {
+          "path": "assets/js/PostConfig.js",
+          "bytes": 230,
+          "sha256": "0c4a4c7332e9a67ede421f8b06475a4b89c8d4a8921bf3b270966762f4bd776b",
+          "gitBlob": "a98af6757873a939e805483337258015417e02f1"
+        },
+        {
+          "path": "assets/js/PreConfig.js",
+          "bytes": 793,
+          "sha256": "629b45514f5a721828b976d0d9abaa04fd51db3758155a83c8917a09d1d94be0",
+          "gitBlob": "875753dd4f4faa0e48d6bb99981954ae861c4c22"
+        },
+        {
+          "path": "assets/js/app.min.js",
+          "bytes": 7932700,
+          "sha256": "bb71b591998ddf4cb8902296d85414e0129e4dd6a9d995aa0662fea4f64d94b8",
+          "gitBlob": "6e1d09813fa947bd0d43aa49009ce911052e50c9"
+        },
+        {
+          "path": "assets/js/extensions.min.js",
+          "bytes": 4391683,
+          "sha256": "15d948d512b86bdd1873b67f58d5077d6c6560f5d03741487e9d80f1c02af17c",
+          "gitBlob": "5d4604b23ca4da1fc4fc62295e1a622c8121b1d5"
+        },
+        {
+          "path": "assets/js/shapes-14-6-5.min.js",
+          "bytes": 1312916,
+          "sha256": "ccf5219ef9346c2fd031a4f94d60c7400a8361f3615bfa4d0a45b67b9992dbf4",
+          "gitBlob": "f2292b24cf4ebaa273ee54dc794c5bde8a9d11ce"
+        },
+        {
+          "path": "assets/js/stencils.min.js",
+          "bytes": 6450170,
+          "sha256": "faf77a91001a16e8ca02149be7a166ac9160cb67f0a16148992c1b71d799b8a5",
+          "gitBlob": "592732e3bf61549fc4f6e6dcb90341a7d1188878"
+        },
+        {
+          "path": "assets/math/es5/core.js",
+          "bytes": 218533,
+          "sha256": "44d9c29f77d89537e024d165e2c0d7e981a98d75ed53b6c236fac899ed631abb",
+          "gitBlob": "67495425994f0ce64241faa4c58a5d897187b182"
+        },
+        {
+          "path": "assets/math/es5/input/asciimath.js",
+          "bytes": 107781,
+          "sha256": "19b136e45ed82e690a9ff99a7392e713df3b4538a237534a4bcba17dc25ae847",
+          "gitBlob": "dfd45187b0570a4e640373459bbc576c9af24f41"
+        },
+        {
+          "path": "assets/math/es5/input/tex.js",
+          "bytes": 179888,
+          "sha256": "fa6524c5b16c20bed3f040c9833e88c7b8ab25ffe988af9cda8395016a0b643c",
+          "gitBlob": "5cecaef3c0352225bbcf1dbba115d0b6376954f4"
+        },
+        {
+          "path": "assets/math/es5/output/svg.js",
+          "bytes": 208515,
+          "sha256": "6fdee599b240851fd27b31017e1a18802d99743ac4fae8204998997176647609",
+          "gitBlob": "758a9b5c065d6e68c794c56f023ab1902ca8c2a1"
+        },
+        {
+          "path": "assets/math/es5/output/svg/fonts/tex.js",
+          "bytes": 1065875,
+          "sha256": "6afb8e7f4f7f19255c4b111f4a00c06716b70ea9b977516127c054e7799d2da4",
+          "gitBlob": "95bf181d0b058c077f5e22955699b443d5d2d286"
+        },
+        {
+          "path": "assets/math/es5/startup.js",
+          "bytes": 29566,
+          "sha256": "84f4ec49041b12a6dadc5d1689babc80f417435cfcbd890ec712e374152bbb88",
+          "gitBlob": "815a1b07389840c6444b55163bcadb28a158a8d1"
+        },
+        {
+          "path": "assets/math/es5/ui/safe.js",
+          "bytes": 11189,
+          "sha256": "9fef48d868277a8bc1852f7ba796b33ead812d38916a7131b0a29ea48961a6a4",
+          "gitBlob": "f6688f36a15633b15ca3fcb1ad6a6f24af35cd78"
+        },
+        {
+          "path": "assets/mxgraph/css/common.css",
+          "bytes": 3648,
+          "sha256": "59e7a67476798c6838b2f439f6e82d7bd6dfd5c7c6e32daa5cfb2e3c62b28892",
+          "gitBlob": "b7db116f0c931d52bf8d3556c5bb6db42243868f"
+        },
+        {
+          "path": "assets/resources/dia.txt",
+          "bytes": 44272,
+          "sha256": "3c7ff089865fe5439b4a664873b2f1a28dc75da548d4f861cca611426a0efda3",
+          "gitBlob": "0396ee88c0613456c170e6a51c42abedcd43847c"
+        },
+        {
+          "path": "assets/styles/dark.css",
+          "bytes": 8412,
+          "sha256": "a1fc9a48041e6b9a4d77f10d8ecb3c9f4e202d795c3beb707021e02532c356a2",
+          "gitBlob": "09b55666ec9c5273635dab15f4145660f9a399b9"
+        },
+        {
+          "path": "assets/styles/grapheditor.css",
+          "bytes": 53453,
+          "sha256": "80fef56948d2a1b6582bb1849d47aecdf95de8ecac1b902de55dd1f7178fb09e",
+          "gitBlob": "22c088a18faa45a508dcb7f0ff8329457f578f83"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 334,
+          "sha256": "2e09295b289a4af6c933e38fe61e06dde9cf4c01981887cf1d6ef64a53fe9d2d",
+          "gitBlob": "a65bdeafe5b4c8dc5a4e011b20cab75c95ec2657"
+        }
+      ]
+    },
+    "M37": {
+      "directory": "calculator",
+      "manifest": {
+        "displayName": "Scientific Calculator",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": [
+          "CSP_UNSAFE_EVAL"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [
+        "assets/js/license.js"
+      ],
+      "textFilesScanned": 18,
+      "literalHttpHosts": [
+        "creativecommons.org",
+        "cubiq.org",
+        "developer.mozilla.org",
+        "github.com",
+        "pegjs.org",
+        "raw.github.com",
+        "unixpapa.com",
+        "www.apache.org",
+        "www.google.com",
+        "www.opensource.org"
+      ],
+      "files": [
+        {
+          "path": "assets/audio/EqualitySign_R2.ogg",
+          "bytes": 7927,
+          "sha256": "0a86fe5ec54c7ce7bf5da8485fa6064b8e9057baebeab927b9d2aadbc91155de",
+          "gitBlob": "38426b2002642e610bd76db51f58e8710af16e3b"
+        },
+        {
+          "path": "assets/audio/GeneralButtonPress_R2.ogg",
+          "bytes": 5609,
+          "sha256": "3b837dad787254a9c23ba5fc187b46b46363ab3e31f7adae72f1ad00eaf3d0d1",
+          "gitBlob": "ed114a7d6026c9b06967172d7c5ea9c2c931bc7e"
+        },
+        {
+          "path": "assets/css/calc_common.css",
+          "bytes": 10332,
+          "sha256": "7b90be0c8f97b6ab8a84876b4e6003e692cc64e2c09363422b536c61e61a7064",
+          "gitBlob": "65a1e9f738ea01ddab2d5dddc9f5791fe1f82778"
+        },
+        {
+          "path": "assets/css/calc_landscape.css",
+          "bytes": 7087,
+          "sha256": "20459703e75093e98305610176c08fd802f287185255726eb245f29ff3765088",
+          "gitBlob": "938ad980b2f77ac072b2305323a2d7cba1a0c0d8"
+        },
+        {
+          "path": "assets/css/calc_portrait.css",
+          "bytes": 6869,
+          "sha256": "ee121b8e55c081a5e794b9616d8903ac5805c5bf7e209d91d2809d60a518f394",
+          "gitBlob": "7e70ce866bf735455e458a5dab162dafbb1cae8b"
+        },
+        {
+          "path": "assets/css/jquery.jscrollpane.css",
+          "bytes": 1424,
+          "sha256": "78b3be62809ee445aebe60b127ac1c988d2c35ccf39442be53de53d2f40fbe99",
+          "gitBlob": "6c0fd14869c50fdc9e9783a475cb073493109fb6"
+        },
+        {
+          "path": "assets/css/lazy_landscape.css",
+          "bytes": 15191,
+          "sha256": "2497790a3bdb6e2731d99489514873b132fba02bf8378d65336dcdb1988427c6",
+          "gitBlob": "86de6ef84856a54474a4fd14f7511a6b49f7e86d"
+        },
+        {
+          "path": "assets/css/lazy_portrait.css",
+          "bytes": 15256,
+          "sha256": "6ba9225582851b15dae33edd8a7e5849754fbe13a887ecfc9762a9ec56e475d7",
+          "gitBlob": "bbc88039da675206740b3d86b6bf1c7411db4b7f"
+        },
+        {
+          "path": "assets/data/peg-code.txt",
+          "bytes": 6953,
+          "sha256": "870f35d21d94059bed18f56b9645339e541b15c0e384b6b7cd84d242018721b7",
+          "gitBlob": "c4ac9c84c49cb35e426b1aba21ba5b4d0cbbeb5a"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 10070,
+          "sha256": "5a59bb23ad6e82b2dbd821c6eae64bbde919ada6f169e3fcf3bcfe22a014cb54",
+          "gitBlob": "e3f1b7d7e8ad105f8cfee32a9906b0f59ed62478"
+        },
+        {
+          "path": "assets/images/LineHorizontalBlack.png",
+          "bytes": 226,
+          "sha256": "45e1c8c35fc4008ff51ff0271c9db03acd74c411cbf83268dfe07f6a1776b695",
+          "gitBlob": "ba37d8abf016bb7a756e47a17c05640773ed122b"
+        },
+        {
+          "path": "assets/images/LineHorizontalBlackThick.png",
+          "bytes": 224,
+          "sha256": "f95b0412c3071ae51dddec8f1182d29c18446b661fd51c8b0da99380ba2c3fbf",
+          "gitBlob": "8f71703c557e71a5827de36891336c8950255418"
+        },
+        {
+          "path": "assets/images/LineVertical19Black.png",
+          "bytes": 122,
+          "sha256": "8f0b3c029e5d0e0b75044da34b6ac49ada5ffede723b53ef47670084f54cff5d",
+          "gitBlob": "db3175d58ca4e4a1af7af5b008619533e1e6c87a"
+        },
+        {
+          "path": "assets/images/LineVertical38Black.png",
+          "bytes": 122,
+          "sha256": "c68b221261ac064e332d828c04d91f85be6e5327aa38cc18259f487e5e915599",
+          "gitBlob": "8b1dce4f51621758597a80dcdebf5137d34f17a9"
+        },
+        {
+          "path": "assets/images/bg_dialog.png",
+          "bytes": 1379,
+          "sha256": "d7ca460cc4dab8b0cd40edcfa6a6df4f0ab5c2e16618d1fb2b4cdceb593acc2d",
+          "gitBlob": "b55a4aaea5c44758b14f85973465372726f508aa"
+        },
+        {
+          "path": "assets/images/bg_display_land.png",
+          "bytes": 1204,
+          "sha256": "2a580721c7f0d7d811ef79c638f1e06d077820dc8b2a102c1141d33532e481b5",
+          "gitBlob": "f4d40895db56c975968736129a7205f494f5b32d"
+        },
+        {
+          "path": "assets/images/bg_display_memory_land.png",
+          "bytes": 863,
+          "sha256": "c5d8b72db87a789755151b0b70735a9a5ba81896c09f83edbfbfa88471af01ad",
+          "gitBlob": "ae7e012f35dd740a6107934758a507baa0a235de"
+        },
+        {
+          "path": "assets/images/bg_display_memory_port.png",
+          "bytes": 740,
+          "sha256": "a7eb653262bac511d8010b15dbea05d7e96570f1e63182639d44fbce6c7d32e3",
+          "gitBlob": "0b6ee2a39cf5ee172616c8056151def2510b8b48"
+        },
+        {
+          "path": "assets/images/bg_display_port.png",
+          "bytes": 1104,
+          "sha256": "f45cba170c0fda0c0cb4aaa9d4846ffcd27a1b0c971d87072c4bdf9515b5465f",
+          "gitBlob": "76e95e881fd985be2d2a4c9c57c263ba779c8b5a"
+        },
+        {
+          "path": "assets/images/bg_history_land.png",
+          "bytes": 3598,
+          "sha256": "cb21ae671e4518aaa7397c34f1134d9e3bf82c55ba6d043678d1953a7582350b",
+          "gitBlob": "1864621152f1ce3c23537d194e3aa52bbc1b38bb"
+        },
+        {
+          "path": "assets/images/bg_history_port.png",
+          "bytes": 4363,
+          "sha256": "a6f5e8257ecdc9b6a8f7a362bf72de4b12b30401dfd5b89b30fd6453b18a692d",
+          "gitBlob": "5abe1e82f02d7e57180ac77c4d3f8193495310ff"
+        },
+        {
+          "path": "assets/images/bg_keyboard_land.png",
+          "bytes": 2394,
+          "sha256": "4eae6e2df8ecbe71066fa052317c88d72c818077daf959550e2752763ea637fe",
+          "gitBlob": "c880a805f84d979f3072778c42928073f3249b34"
+        },
+        {
+          "path": "assets/images/bg_keyboard_port.png",
+          "bytes": 3313,
+          "sha256": "cfa43ea6672210800f9c02714505228b44a40ca2155e4f2387a6cc9d72a9240f",
+          "gitBlob": "a66518336c05f03f6d49371557de34dd4b342d67"
+        },
+        {
+          "path": "assets/images/bg_land.png",
+          "bytes": 3801,
+          "sha256": "414e80f7e98b77c5fc020f612cae7b5bffcea5a856c349135165dc31a697cd79",
+          "gitBlob": "7cc7aed04ad6b5d343d37ab4d22ffc72ff255f96"
+        },
+        {
+          "path": "assets/images/bg_memory_list_land.png",
+          "bytes": 2754,
+          "sha256": "10902c9f641e601923e6596adfc287c1c442de4f6cb516fdb804b7359098d421",
+          "gitBlob": "64bd325edaa4308567b34dca24fc6c5dfca51628"
+        },
+        {
+          "path": "assets/images/bg_memory_list_port.png",
+          "bytes": 3683,
+          "sha256": "e3963b301f877334173dbe2f7ff813932fe2556047accf58116687aba5110ade",
+          "gitBlob": "a97f9e7b3de1c9d82208beb095ec66b81b1d1ce6"
+        },
+        {
+          "path": "assets/images/bg_memory_note.png",
+          "bytes": 1358,
+          "sha256": "5bf78c29c85ea565b8330bb4405590973d11edcaed77c90a6728b1f16b3631a8",
+          "gitBlob": "75960d55aa876789ae23c004f9e3c696ac1f1ee0"
+        },
+        {
+          "path": "assets/images/bg_memory_slot_land.png",
+          "bytes": 399,
+          "sha256": "7c6c8165c9c015db217538476684aedeb571ab7a34e186b3ff78dcb9cb6c7c94",
+          "gitBlob": "984b63826a6996600aff0ef899169141fc78b1a5"
+        },
+        {
+          "path": "assets/images/bg_memory_slot_port.png",
+          "bytes": 432,
+          "sha256": "29cdf713c2718fce2e7ad8dc9e9e6ac69dc7e857f18f9ce6eff4e7ce360c8411",
+          "gitBlob": "8a672123b32876717818536d8295dc14e3a56589"
+        },
+        {
+          "path": "assets/images/bg_port.png",
+          "bytes": 4573,
+          "sha256": "fcc74b7f9935a8e3f58ef4befd6d3ebf7360262825748cdb5b09c49ddef61238",
+          "gitBlob": "7de2987f8c4be3c5631b9c387f03c8bb5738d9a1"
+        },
+        {
+          "path": "assets/images/bt_bin.png",
+          "bytes": 499,
+          "sha256": "e796863eedfd734937ce393d69093711ce7d43da68367314be0047c274c87a33",
+          "gitBlob": "dcd6511ccc5b28dd0ee9b7fdaf3a3844da374bdd"
+        },
+        {
+          "path": "assets/images/bt_bin_press.png",
+          "bytes": 2403,
+          "sha256": "ef82466f87a77bad9bec05ed3f0b0df9273cdcd5099c208a3270601569699f73",
+          "gitBlob": "9169b3365d9bb74c9333a81d8e2d15ebf483b8f1"
+        },
+        {
+          "path": "assets/images/bt_blackSmall_land.png",
+          "bytes": 972,
+          "sha256": "38b68a63f66b25573ddced2265a7192670c298c279a61b606534b25d115e044f",
+          "gitBlob": "65f57f4eb827abb911dc916416ee6bf9b7a2480e"
+        },
+        {
+          "path": "assets/images/bt_blackSmall_land_press.png",
+          "bytes": 1410,
+          "sha256": "440ed1e72aa8ce1239f33de5b66cdbbc879862080833a06458f5513551c456cf",
+          "gitBlob": "4ec812ad8dcb2cdd41c4dabe1fa61d182d0d6536"
+        },
+        {
+          "path": "assets/images/bt_blackSmall_port.png",
+          "bytes": 966,
+          "sha256": "c7f1f2bcebdb515fb2f92d6e3e7b4a013ead82a4cf55d0ae5e31f0d6aa72cf03",
+          "gitBlob": "d37aa8add62de2ef92074e8b8f8da1eb62c028f1"
+        },
+        {
+          "path": "assets/images/bt_blackSmall_port_press.png",
+          "bytes": 1388,
+          "sha256": "de6113deed67d56914fe2b3fffb80d3f16fe539e6abb3ee850611b2453c2f570",
+          "gitBlob": "e6ce5eb6cabe274a588327084759313c47194164"
+        },
+        {
+          "path": "assets/images/bt_black_land.png",
+          "bytes": 964,
+          "sha256": "8d56260203a477c97502f780721c220f2af11b4926cd0a070faa6154919f56b7",
+          "gitBlob": "5c4d1625fc15e25a1e8f67cf00e034f77935d4c6"
+        },
+        {
+          "path": "assets/images/bt_black_land_press.png",
+          "bytes": 1462,
+          "sha256": "3f1840e24ea21bb388c685cc4572cb91d3db113444566e59fdbae8beed16cb5d",
+          "gitBlob": "f5e6116d2541997abd2c3c5d163e4afa27ab8d6a"
+        },
+        {
+          "path": "assets/images/bt_black_port.png",
+          "bytes": 1013,
+          "sha256": "2b3f88390c44eb9d981b294ac20a06275e29cba0fcafc9315f1628fccd24cd7e",
+          "gitBlob": "e039b01c6bec548d99f7be81019e41bca1b00f8d"
+        },
+        {
+          "path": "assets/images/bt_black_port_press.png",
+          "bytes": 1568,
+          "sha256": "e15160035a71d30c7d416baf8c4e2efe7f8693caf260508325db9d9aaaa601fa",
+          "gitBlob": "d8588571abb9d1c97b9454da8177bf8487e8e648"
+        },
+        {
+          "path": "assets/images/bt_blue_land.png",
+          "bytes": 1223,
+          "sha256": "6a578a7fd0077a68375df38383ad2988d064f70aba9c4a26dc6061d7e797a2e4",
+          "gitBlob": "62d3e16bb4b1e939af2d1672570264056bce893c"
+        },
+        {
+          "path": "assets/images/bt_blue_land_press.png",
+          "bytes": 2600,
+          "sha256": "61641b6d7ba090cfdcf30151fc167521da7994096b64664022b45c56869d092a",
+          "gitBlob": "eea3a25dd87a4affa90b4e8c2eec587a1e661fc0"
+        },
+        {
+          "path": "assets/images/bt_blue_port.png",
+          "bytes": 1290,
+          "sha256": "548843c304cda800f10386e198103e3e12e917797e5147f52406df280b7b6b94",
+          "gitBlob": "4c1c5cdbe35c339d9eb9d5d97728a08d62affc78"
+        },
+        {
+          "path": "assets/images/bt_blue_port_press.png",
+          "bytes": 2902,
+          "sha256": "a2806f7ee986c95d4525bf1519c2da2b3437ce5ce88f996f449353a4013b9dcb",
+          "gitBlob": "64e59fb3c561e4f2bb34d0936f4f8a1a312f4265"
+        },
+        {
+          "path": "assets/images/bt_dialogA_black.png",
+          "bytes": 1122,
+          "sha256": "0e8cb70a29b21aa7feac076148984791f87662092bba6e9fe76e4a21341efd96",
+          "gitBlob": "43b6ca6478484e4f52171e83738d63d52e3095ec"
+        },
+        {
+          "path": "assets/images/bt_dialogA_black_press.png",
+          "bytes": 1539,
+          "sha256": "e1dd61926759af062a33acaea1e403660093073f7c40232ee1a7f79bc1700591",
+          "gitBlob": "720f570e73cc8624365ded6afd66bff92cd2ef31"
+        },
+        {
+          "path": "assets/images/bt_dialogA_purple.png",
+          "bytes": 1251,
+          "sha256": "c7709bcd70cf053046b1391edc0aeb21ed869e12b949a91e87fdf67130e9772b",
+          "gitBlob": "268490fec0d681048801da4cf5665b154fa9e068"
+        },
+        {
+          "path": "assets/images/bt_dialogA_purple_press.png",
+          "bytes": 2340,
+          "sha256": "f563f4f3e8bba4efb51585672d310e41a8bb63076c89b2a33a55c8e5178c3dd9",
+          "gitBlob": "0db0f3f89b20471ac53f8e0d7a37bd3f17cf56f9"
+        },
+        {
+          "path": "assets/images/bt_dialogB_black_press.png",
+          "bytes": 1585,
+          "sha256": "b6bc5d05b4c96cfb184cbcce16ea01e34462bc0a3344f3a390b4534cdc8639a2",
+          "gitBlob": "02f165cb3de116eedaebffb7e7c2e3a1e032a043"
+        },
+        {
+          "path": "assets/images/bt_dialogB_blacks.png",
+          "bytes": 1097,
+          "sha256": "d1858ecee6e1d4e90c46caf090193d439dfdcb0c7f8e385e68dfb1c4d1a4741f",
+          "gitBlob": "eb6729abd59e48c64bbc11f390d26338d85d44ae"
+        },
+        {
+          "path": "assets/images/bt_dialogB_purple.png",
+          "bytes": 1309,
+          "sha256": "1ece0c9c671cc061474cfd85309db0bbe894ec8572a51c537154eda41121ec40",
+          "gitBlob": "654f14ba8a3759fb04114f40b6ec3d9325a6060f"
+        },
+        {
+          "path": "assets/images/bt_dialogB_purple_press.png",
+          "bytes": 2394,
+          "sha256": "71fe4aeed4942f97c8415da4969279342874615c744551a6acc4c547bde44e43",
+          "gitBlob": "d3c372d1f356d2cca2eb7eca7b2754b427563683"
+        },
+        {
+          "path": "assets/images/bt_equals_land.png",
+          "bytes": 1522,
+          "sha256": "75ebd4d7b12be7b9aa9a03192455600c6cc3a5e9953380a2fb1eee3ff5e14e24",
+          "gitBlob": "1050a33985c072f2ef4c03b870b8a15567ac9b69"
+        },
+        {
+          "path": "assets/images/bt_equals_land_press.png",
+          "bytes": 3514,
+          "sha256": "4aac9f4bdb82439a23c85dcfce08fba616eafa8e0b1defaec3376250bf836f7a",
+          "gitBlob": "1abbb47669f03f323d2c5f4f9e429b8944931b7a"
+        },
+        {
+          "path": "assets/images/bt_equals_port.png",
+          "bytes": 1618,
+          "sha256": "709031df79b1529feec135d6089f09e91ebe1f08b8aba909db2ab319b6414e36",
+          "gitBlob": "3c46934209981750a2af8f82099679736a788a52"
+        },
+        {
+          "path": "assets/images/bt_equals_port_press.png",
+          "bytes": 3947,
+          "sha256": "bb7117a148a13bee85fc948167d278510f5349db103a5020205476461bef61d4",
+          "gitBlob": "2e428f8ae213d5214effd9420e74116077ddd362"
+        },
+        {
+          "path": "assets/images/bt_grey_land.png",
+          "bytes": 1004,
+          "sha256": "4e86397c339a71d866d51b71f938fb353919d1059a915f482f29ddb7f9e9f6bd",
+          "gitBlob": "e54a0d48448de87d6848947fa679299fc39c1a65"
+        },
+        {
+          "path": "assets/images/bt_grey_port.png",
+          "bytes": 1048,
+          "sha256": "b49486a6c9d1f183de552e9c728011ab80b17332848533541adc612ef75bc5a4",
+          "gitBlob": "98a64b93b91dc24143173b525cd6c771427fc285"
+        },
+        {
+          "path": "assets/images/bt_history_contr_land.png",
+          "bytes": 965,
+          "sha256": "6fe56e103ebe66eab44f7e643def2ce19bd2ee1e24c8fe57ee09834767898334",
+          "gitBlob": "a00d414bb3bbe671149c07e01329e7fe223ef567"
+        },
+        {
+          "path": "assets/images/bt_history_contr_land_press.png",
+          "bytes": 4901,
+          "sha256": "a9d881168e0d895f7387f28f094cc1e50f3c7dcb758e2d69165f26900063beae",
+          "gitBlob": "210f1cd05b142bc35f96fe0b603c1768df178644"
+        },
+        {
+          "path": "assets/images/bt_history_contr_port.png",
+          "bytes": 937,
+          "sha256": "56ddb61ede60e5015b50f6e696cadbf2fd832ffeb881401a5a5f339cee58ff3f",
+          "gitBlob": "76765fb4e983f31933c90addf88520f01da932b6"
+        },
+        {
+          "path": "assets/images/bt_history_contr_port_press.png",
+          "bytes": 4855,
+          "sha256": "88ef7187c91dd9fc9fd69c6199ba0762b41c54eb79721cebbcf00d502608957f",
+          "gitBlob": "34173ced32a23726df30b5edc45f9577f2bdc5f6"
+        },
+        {
+          "path": "assets/images/bt_history_exp_land.png",
+          "bytes": 980,
+          "sha256": "9410e06c0ad242cc4a63823d8971f75e515ddd937882f31ea19a516c3bbde4cd",
+          "gitBlob": "2d1d4d4d3198661ea650b6b13178faceceeb7214"
+        },
+        {
+          "path": "assets/images/bt_history_exp_land_press.png",
+          "bytes": 4955,
+          "sha256": "7aec38d85cd7b6c12cdc2dc5fa5fd645c6e5724e2375d47fe32e8e523de2c266",
+          "gitBlob": "e172c3924463452803e361606a65f6c986b8cb67"
+        },
+        {
+          "path": "assets/images/bt_history_exp_port.png",
+          "bytes": 958,
+          "sha256": "cbde8a5e4ab57d668b4ac6eda811acfc8fd8c7bfc3c20e50239c23fde4ca1829",
+          "gitBlob": "c3085b2d563b645177e86272cff230b73cd7348c"
+        },
+        {
+          "path": "assets/images/bt_history_exp_port_press.png",
+          "bytes": 4855,
+          "sha256": "ac5573f724a13438a4159ce2f4896651419730816dd8c44ba08bfe7282060b06",
+          "gitBlob": "267b781b653012ecb1091474627afe9a284c73ae"
+        },
+        {
+          "path": "assets/images/bt_mem_list_land.png",
+          "bytes": 1203,
+          "sha256": "528caf5f63dfcdb53d22bb7f6df16dd5550e3bec2716075db5002e4dd8cc13c8",
+          "gitBlob": "5492d81f00d72efb6b044eadac20e4a8e694443f"
+        },
+        {
+          "path": "assets/images/bt_mem_list_land_press.png",
+          "bytes": 2565,
+          "sha256": "cd34c7a6fd786afcffa2a1546ff7b865b0c20c9c9159aa2b81e8515e7fd14f1d",
+          "gitBlob": "6f31837816aad176d7453280f3c65af1fd1aac73"
+        },
+        {
+          "path": "assets/images/bt_purple_land.png",
+          "bytes": 1139,
+          "sha256": "013ccb1948b51ca467e40b29667f9d5d9d9884c9311a21165a69883cad9fe471",
+          "gitBlob": "f5130d3756cdd84b0d042d95c4297592c97c2400"
+        },
+        {
+          "path": "assets/images/bt_purple_land_press.png",
+          "bytes": 2289,
+          "sha256": "74af78c1b433f8fefa4d1b1f3708a890c889ad6df33425f9d82dd9a70f25d17a",
+          "gitBlob": "8746f3d7a9e715d16ecff5448343448f981491b4"
+        },
+        {
+          "path": "assets/images/bt_purple_port.png",
+          "bytes": 1187,
+          "sha256": "546ed72cdada3949f4b728cc072be63c2b4a413618a8576708977d651a9f4c4f",
+          "gitBlob": "35ebdb340cc65abca86c78dbd40e0be69b0f752b"
+        },
+        {
+          "path": "assets/images/bt_purple_port_press.png",
+          "bytes": 2609,
+          "sha256": "715189b44badd65a3b1b96c3606d460949ed4ab69439082b1c4cb1089f3cb0eb",
+          "gitBlob": "48f7eb0c14e569b0bf581f029b9a137cac7c2eb9"
+        },
+        {
+          "path": "assets/images/bt_red_land.png",
+          "bytes": 1147,
+          "sha256": "83e2ab8cb93dc9e8426e35684b086d07633e786ceb12f642fa77e2d62717f0a6",
+          "gitBlob": "f3c4d04ac666ff95cb7527700d63f4acedb2339f"
+        },
+        {
+          "path": "assets/images/bt_red_land_press.png",
+          "bytes": 2191,
+          "sha256": "75b80e19bd1148c4712e699d1c2d9a1432b602db0bf613191d101d538c23cca2",
+          "gitBlob": "766875b6fbc2412effc3637392ad3f5c0d34a9b4"
+        },
+        {
+          "path": "assets/images/bt_red_port.png",
+          "bytes": 1183,
+          "sha256": "06066d0df2ff1746311955faafbff2f2d3cdbf2bf09120456d9ddb5d034a6375",
+          "gitBlob": "525401fa26499b19c25d69b05c64172d68d1f5e8"
+        },
+        {
+          "path": "assets/images/bt_red_port_press.png",
+          "bytes": 2386,
+          "sha256": "ba845aac2cde7ccd67368ace1f205946dc600315f0331facc50d110ccbc78801",
+          "gitBlob": "f96ca8842b10e1b60dbc4b7d6ce707a16bd62ffd"
+        },
+        {
+          "path": "assets/images/bt_whiteA_land.png",
+          "bytes": 1075,
+          "sha256": "06520b77f0bddf59e97eb76158c16c182c208244a3e414f603308e45216a9fad",
+          "gitBlob": "f1334ac3179f6babe69d7db127515d880eb18397"
+        },
+        {
+          "path": "assets/images/bt_whiteA_land_press.png",
+          "bytes": 2618,
+          "sha256": "fb88a493f58757c367e83b69112440ffbe3571c2294a7d195b751d1daf2771a8",
+          "gitBlob": "c7ee15fa1ac36b36b210734d506ca591a16beecc"
+        },
+        {
+          "path": "assets/images/bt_whiteA_port.png",
+          "bytes": 1177,
+          "sha256": "f831ce8f8d0abc13828c6ebb0a5216a823b60493572fe36b14ad4d898071d271",
+          "gitBlob": "32e25bba0da2228cefc33fb12d80d2583d0013c8"
+        },
+        {
+          "path": "assets/images/bt_whiteA_port_press.png",
+          "bytes": 2960,
+          "sha256": "1901fea4b239e387c4397e2c27e38e5d39cf9c34b00ab1278ff08ff51e04f575",
+          "gitBlob": "1cde14a7d6241cb3fe5f98f285f01e243f196e3f"
+        },
+        {
+          "path": "assets/images/bt_whiteB_land.png",
+          "bytes": 1408,
+          "sha256": "56933ddcd8cf50b8325fdf6b0f2464e726868a1cbf3ca5db2e51ec64c68d991a",
+          "gitBlob": "9363236b4ce8ed145dd32a2d249530294abfa532"
+        },
+        {
+          "path": "assets/images/bt_whiteB_land_press.png",
+          "bytes": 3610,
+          "sha256": "03119964a2e3f95f555bb994b02379182eb1bf4fc0b23672be21726e879a3af7",
+          "gitBlob": "ee23dc57155f4a03f4898d167214b34312c48df6"
+        },
+        {
+          "path": "assets/images/bt_whiteB_port.png",
+          "bytes": 1500,
+          "sha256": "94e80ed5267ee0f1fe082840465aa8ae2e497dacf06713aba97804da11147f12",
+          "gitBlob": "57a108397d696a9a11d552af1c549fbb47b9fbc2"
+        },
+        {
+          "path": "assets/images/bt_whiteB_port_press.png",
+          "bytes": 4071,
+          "sha256": "ad45da2382f91baab1c63d65a4a9dc9ff35ff23366f904b108273052db4d7bc6",
+          "gitBlob": "b3dbf060938971323d5dfc8ac39a059a0c730269"
+        },
+        {
+          "path": "assets/images/bt_white_land.png",
+          "bytes": 1047,
+          "sha256": "811a8069670484617029cf90148cd288c7fe5fdd807b0602818674281aa2be23",
+          "gitBlob": "131599e529c647fab86f14cbfdb3cb8bc418d32e"
+        },
+        {
+          "path": "assets/images/bt_white_land_press.png",
+          "bytes": 2181,
+          "sha256": "a3b6ecb134256c343a587e44386303464fe8131d7b183917f922d001d99315f7",
+          "gitBlob": "fb8683ca0e5da8904ad11e4b24d090b723ca5bcb"
+        },
+        {
+          "path": "assets/images/bt_white_port.png",
+          "bytes": 1039,
+          "sha256": "d29338e6909fbdf40be272178766dce475a6d883c67782e131de3450bb0a53b2",
+          "gitBlob": "a133520177d09b9e6fee26faa2240fc186f857d3"
+        },
+        {
+          "path": "assets/images/bt_white_port_press.png",
+          "bytes": 2504,
+          "sha256": "7ee9e99a7cf1536400ce71715aeead66603e607ecb3211d77950c223e670c7bb",
+          "gitBlob": "4a687b6c17dbfb95fa206a6e7e589b47c32083e9"
+        },
+        {
+          "path": "assets/images/bt_yellow_land.png",
+          "bytes": 1141,
+          "sha256": "29265b444af7125b0c0e929c5d87af1f06bdd8343a777db2a7150edecb31d568",
+          "gitBlob": "5eae9eb11770a0779a1c2febcd4420b261b4e521"
+        },
+        {
+          "path": "assets/images/bt_yellow_land_press.png",
+          "bytes": 2568,
+          "sha256": "276093dc137e3f01f856a04ae77796c0fb644be9bb7f385bc0dc3c100ffaed0f",
+          "gitBlob": "f37152542787f221d12e1b069c3179c491d51a1d"
+        },
+        {
+          "path": "assets/images/bt_yellow_port.png",
+          "bytes": 1142,
+          "sha256": "d39327c0bc5d4f3bd9f6eca17a6b0375090a1cb3e15fe6000ba86a2f16b293a9",
+          "gitBlob": "10919cf162bd3ecaf38631a5297082ac3470a41b"
+        },
+        {
+          "path": "assets/images/bt_yellow_port_press.png",
+          "bytes": 2518,
+          "sha256": "56036f205c5cd3c6d5710f4a199eb3acf7b45b9dd386dcc20d48283277c1bac0",
+          "gitBlob": "3409bc3741777e054d325f328db38fc8cb913424"
+        },
+        {
+          "path": "assets/images/clear_memory.png",
+          "bytes": 1501,
+          "sha256": "b8592e49c8946c2dc3a3c7a950864ba797d39622cc35eead5d481c858116c894",
+          "gitBlob": "9fcef027974405bf39bb4fdd2d21e84a1d7a7459"
+        },
+        {
+          "path": "assets/images/clear_memory_disable.png",
+          "bytes": 525,
+          "sha256": "be5d5e7848a16c9c76c11fb218bf749de67a8aa0a74e5e0ed8f386c7a5a6172e",
+          "gitBlob": "d3af25b67856d7b6879264f15b414d1df5890336"
+        },
+        {
+          "path": "assets/images/clear_memory_press.png",
+          "bytes": 2032,
+          "sha256": "4ddcd6c784d76263d432bcc2c75e87bdf20e89c9fc8048a47517c7b9d7d48b8f",
+          "gitBlob": "696f5f38775ec12d5584672306650d308a787882"
+        },
+        {
+          "path": "assets/images/clear_text.png",
+          "bytes": 895,
+          "sha256": "1423b99bb75be0355810b40a785beea7a36bbfe96a5a386c5b894e967fd6dfb3",
+          "gitBlob": "b90bf8daf47a010dbc59a42a4fdb8ceaa4f5d452"
+        },
+        {
+          "path": "assets/images/clear_text_press.png",
+          "bytes": 1406,
+          "sha256": "cd81a8d2fb0e46e2d1995c85cabfe65bbb0194b8f6ee8692fc0ea11ce2342865",
+          "gitBlob": "82498d5e76cf1772665e577cb106bfb96e6d42ff"
+        },
+        {
+          "path": "assets/images/ico_arrow_black.png",
+          "bytes": 312,
+          "sha256": "2d8f33867d2266e02c928cd60577b4904f80b78805eea0175fed8d6fe13c1399",
+          "gitBlob": "7d63b51c43df373f451125ed66120e6307f33276"
+        },
+        {
+          "path": "assets/images/ico_arrow_grey.png",
+          "bytes": 323,
+          "sha256": "3d365760a0af2431358c0fdc6f978ed1777850c5a8afb7edf7d0175b3f631178",
+          "gitBlob": "5e3dc8c5e08b779de3c8df60e99cca4f56beaf9d"
+        },
+        {
+          "path": "assets/images/ico_arrow_white.png",
+          "bytes": 327,
+          "sha256": "c4fb1516d67e037d1085f9605673a6d86b0a205a40373e28ed542103f7dcf65f",
+          "gitBlob": "a4eb655d757d4d50a2b8cd8bae169c51d9a7a1db"
+        },
+        {
+          "path": "assets/images/ico_back.png",
+          "bytes": 472,
+          "sha256": "c4dfb21fc061813a85de55cf8b7f72be800696a501cf79f05eba5941d65eed90",
+          "gitBlob": "5c051453d9e624e06c58a15a52a9196c929652f3"
+        },
+        {
+          "path": "assets/images/ico_mem_list.png",
+          "bytes": 153,
+          "sha256": "370770fe6461833bf66d14bd67cf1444a49187d08a367af87211590551ebab02",
+          "gitBlob": "ea7567db0dc02b127834609300f2208e5a1e2c70"
+        },
+        {
+          "path": "assets/images/icon_300.png",
+          "bytes": 26609,
+          "sha256": "238ca272acbc0e61612e54af8f34a6554ebf2efb7371beff7d9011e1e8447853",
+          "gitBlob": "9e0fdc220db048bfc671612aa914ccced85342e4"
+        },
+        {
+          "path": "assets/images/line_display_land.png",
+          "bytes": 126,
+          "sha256": "ab00cd0fc81f9d3b4970c4f7c9fdb2109325dacb508ace8bf33fe103490ebee2",
+          "gitBlob": "c18180a99bae88bf3db580631d29cb2e0f54449e"
+        },
+        {
+          "path": "assets/images/line_display_port.png",
+          "bytes": 123,
+          "sha256": "677f87012bb042e566839e0cf50cf06eabfdc94fa05d92e47e751e85867d0da1",
+          "gitBlob": "6f7c563ce72f2b887e56dcd344b2cd67e6f65362"
+        },
+        {
+          "path": "assets/images/line_history_hor2px_land.png",
+          "bytes": 131,
+          "sha256": "44bfe72c370a5b488638076e6a50e9029f1e26fcd597169436f80e6e506e497e",
+          "gitBlob": "83650647b87cf3035830a28fa07cea323c42071e"
+        },
+        {
+          "path": "assets/images/line_history_hor2px_port.png",
+          "bytes": 132,
+          "sha256": "0b04ab4e2455cc508f88f55127724746e1943acd9eaa74103a12e0f39d83124c",
+          "gitBlob": "e13b17f1c84f913899dcc5384664b82a6111108a"
+        },
+        {
+          "path": "assets/images/line_history_hor4px_land.png",
+          "bytes": 141,
+          "sha256": "39da0dd4ebe90dc91285acfd58ed3582bed25a509fb182bd0497642dc0b10ffc",
+          "gitBlob": "093b0d57e1e263f6a210885476a5779ff02c9bf1"
+        },
+        {
+          "path": "assets/images/line_history_hor4px_port.png",
+          "bytes": 140,
+          "sha256": "248ce2ac3fe76bf7a87c9dd9de9f750f9f615deb2d5efc486876360b0226ae5c",
+          "gitBlob": "561cf83a7d22d982c0bba6b89765282ca8f2ba31"
+        },
+        {
+          "path": "assets/images/line_history_vert_land.png",
+          "bytes": 133,
+          "sha256": "8c7d1e9e7a6b9e2d8f45840c3d165b650c170f5d30c0300f36d79ec19cc152c8",
+          "gitBlob": "6871f8b978fd9a6a0e49911f15383003f671e52f"
+        },
+        {
+          "path": "assets/images/line_history_vert_port.png",
+          "bytes": 136,
+          "sha256": "f20b413d8556162cf674e9068bebfdeb5b2ab6b58cdbd6eb0b1edff6b3543b86",
+          "gitBlob": "cd086e4a1215db33f3aa9550ac5dfd02a2e5c2df"
+        },
+        {
+          "path": "assets/images/line_keyboard_land.png",
+          "bytes": 137,
+          "sha256": "73fee80bd3027aba9b3ceed4934dd8476ee6618a2583bd691debd39974a33449",
+          "gitBlob": "1d68ff8229372b76b03a30ca219dff2cf63277e0"
+        },
+        {
+          "path": "assets/images/line_keyboard_port.png",
+          "bytes": 141,
+          "sha256": "27e8e9863f196fd745e85ebb419cdd2e2843081ec8c97d9edb88c4b8320204a7",
+          "gitBlob": "211cad02ddd41623f0ddb94b7a64a8f72342eae6"
+        },
+        {
+          "path": "assets/images/pencil.png",
+          "bytes": 1274,
+          "sha256": "80cf621e55cc941f4fcb19c2df0e9f93d3655d9066c2af57eab227b006b00cbb",
+          "gitBlob": "580820c6340d759e4905af4a96ca5b926c880d5d"
+        },
+        {
+          "path": "assets/images/pencil_disable.png",
+          "bytes": 1996,
+          "sha256": "0166cd144ecea8409abbad444427c6d04e3b7e1526efc6e14806a31fdaa8d7ec",
+          "gitBlob": "c1dd85efbf904b69435b979b3e4c54f7a65e28e2"
+        },
+        {
+          "path": "assets/images/pencil_press.png",
+          "bytes": 2260,
+          "sha256": "7728858c486d2f07db492776f75ccd99bb03e6e84b61f19314013ff45fafcba7",
+          "gitBlob": "6d724b78f1581fe38071b213f33336e2591a4fb1"
+        },
+        {
+          "path": "assets/images/scrollbar_bottom.png",
+          "bytes": 159,
+          "sha256": "54e75850a86c8e5a326db4742e72d26ad6552e097a0a34c6da0b79370d21de64",
+          "gitBlob": "509b65c421a70af98d0ca006ba672f31757d8786"
+        },
+        {
+          "path": "assets/images/scrollbar_middle.png",
+          "bytes": 111,
+          "sha256": "1a0ca890c53a34a8c80620e3eef90c211bcb021310ebac438898c61906482c8b",
+          "gitBlob": "c1891f129bb9df9101ae112b30e73e443c8df061"
+        },
+        {
+          "path": "assets/images/scrollbar_top.png",
+          "bytes": 161,
+          "sha256": "6b5906086955afb0eca7627546b7fce1494150130a8540e96650f39d0829ed13",
+          "gitBlob": "204d5eec47d0049d7b9e20caa0633f8802e2b71c"
+        },
+        {
+          "path": "assets/images/switch_land_left_act.png",
+          "bytes": 310,
+          "sha256": "30c328230ef0150a0c11cf9493e12fd1e80b6d44a02af67e69e1de2121e43666",
+          "gitBlob": "edfdcbfa7ed7dcebf78b0a0f95148322bbe74174"
+        },
+        {
+          "path": "assets/images/switch_land_press.png",
+          "bytes": 956,
+          "sha256": "37bef6159e6f22aa854e266eb970228deda1ef70ffec72a7a11b9a8c37874d07",
+          "gitBlob": "3187fa6912d74436deaa0600203da74e95195202"
+        },
+        {
+          "path": "assets/images/switch_land_right_act.png",
+          "bytes": 310,
+          "sha256": "6eb113fcb910bcde20bcc5c18dbf39bb6404c39ddb47a8b02892a86595095d91",
+          "gitBlob": "a1fa3a77028fd2df81ffb739d3baa248ad1de4e3"
+        },
+        {
+          "path": "assets/images/switch_port_left_act.png",
+          "bytes": 313,
+          "sha256": "b12bf600d45cb005f54f190c4684ae35ecac047400936c041906912ac70b86c1",
+          "gitBlob": "0dc2aedaf505ba6522cd84c94c95b70cb4adb0e9"
+        },
+        {
+          "path": "assets/images/switch_port_press.png",
+          "bytes": 960,
+          "sha256": "4d0fc24f08ce00b9303b8f3acd4a45d7fb26eebc8a8ff36cbd2159fc34771e1b",
+          "gitBlob": "384c95ec976e75fa0260646bbb52c393ea95cecb"
+        },
+        {
+          "path": "assets/images/switch_port_right_act.png",
+          "bytes": 303,
+          "sha256": "9b831d682d3caaa9b8f9045b6263ed5731e8747c8728900493b208489992ad74",
+          "gitBlob": "0428423b81e01e984ed7046d26c5ca960dee9bf1"
+        },
+        {
+          "path": "assets/images/switch_science_land.png",
+          "bytes": 233,
+          "sha256": "be4b100d1979f944a5c09cd48b2e012792c164cfdd0ea222a74882364e2019ec",
+          "gitBlob": "04ddd9b18376e15396cc44fad347ad18028a2082"
+        },
+        {
+          "path": "assets/images/switch_science_land_act.png",
+          "bytes": 254,
+          "sha256": "1d2d57cecb1e20d228f87d809253157b71f30a50039bc96507585daa034d32a6",
+          "gitBlob": "cb857e34ce5ebe9cbeedb986d2dad5a1debfe319"
+        },
+        {
+          "path": "assets/images/switch_science_land_press.png",
+          "bytes": 1166,
+          "sha256": "ca845bf2809e90253a7067452ad02f122a6cab08e5a9f508bf7e91babe043832",
+          "gitBlob": "0489b4d99b33cfab85050b91af068e993ee10521"
+        },
+        {
+          "path": "assets/images/switch_science_port.png",
+          "bytes": 232,
+          "sha256": "1c2d1b89fd13d0758e07b9b9672800ccea19408efac7669ac09562092c545b70",
+          "gitBlob": "81f2a4c86aec8bc429a9dc73e7aec34570ade8b5"
+        },
+        {
+          "path": "assets/images/switch_science_port_act.png",
+          "bytes": 252,
+          "sha256": "f8168303ec06b835c45f160c8a74ec08a544bea894e27042899dc56416f70779",
+          "gitBlob": "e1669d51eacee9d32dc0bef9722fc2986c7616fa"
+        },
+        {
+          "path": "assets/images/switch_science_port_press.png",
+          "bytes": 1464,
+          "sha256": "fad753df6cc233296e3e810dfd48f568db1d21a422d85dc9b07931348c5c3a2b",
+          "gitBlob": "ad9d4b4c6329901cdf5d01ca7291b9e506081be9"
+        },
+        {
+          "path": "assets/images/switch_single_land.png",
+          "bytes": 232,
+          "sha256": "390c141359f7ae54e86f6833201db3762811952e7f72bbd07060c570b03e4f30",
+          "gitBlob": "dd7e74b15b2bf3fc96b054011a60b9ebf1766e44"
+        },
+        {
+          "path": "assets/images/switch_single_land_act.png",
+          "bytes": 234,
+          "sha256": "ebd5683b4367b9eba35b1b1305de998c4c3b5955291a2d860f9dd7093dd6cd93",
+          "gitBlob": "50766c491b68b18760d0ab5dd5c00210fe73b584"
+        },
+        {
+          "path": "assets/images/switch_single_land_press.png",
+          "bytes": 886,
+          "sha256": "5d6fa432605da357503459ac89c6683df6f5550f7d28131b884b2defe6421ec5",
+          "gitBlob": "3fb75b0697b95d5b892711d185e7d2c848ef221e"
+        },
+        {
+          "path": "assets/images/switch_single_port.png",
+          "bytes": 229,
+          "sha256": "3703ba05d827927826fab1795ac24314672cf14380a04d5c4ae3294823256079",
+          "gitBlob": "248391c986d7e944429d8fd204905459ebcd5870"
+        },
+        {
+          "path": "assets/images/switch_single_port_act.png",
+          "bytes": 230,
+          "sha256": "83e36d41552790cb00e2f23685fff5cbf0b6a74ebcfdd40e30faa5d76e243785",
+          "gitBlob": "ff3795b85b6973f52cbc9c95b1525bd8a5129964"
+        },
+        {
+          "path": "assets/images/switch_single_port_press.png",
+          "bytes": 886,
+          "sha256": "6bb9047b5ff4ea6a8edb840a1c85ed052c4189281d2309adf057edd15c6afbc3",
+          "gitBlob": "a274ad4cb3ff7bd1ea0b35405d229f2ff735c32b"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 11244,
+          "sha256": "afe8a3be53968f030dd253ff92cbbc754db0a12a644f17882795ef78917fef42",
+          "gitBlob": "45ec55a314fffc37cd8f07a2ac72bddf1bdde0e2"
+        },
+        {
+          "path": "assets/js/calc.js",
+          "bytes": 41186,
+          "sha256": "9d4f6748b9fafe4550d949418a96f5ceaaadc5643580d1bbc709ad07ae5fc259",
+          "gitBlob": "56d37a12c7e2e21e42bfc2e91611e4de46d66685"
+        },
+        {
+          "path": "assets/js/help.js",
+          "bytes": 813,
+          "sha256": "e0bb9059d85308e326d242a888ae36030014603293c276f8fa6089774023e6c4",
+          "gitBlob": "6d85162ab6b220a72e6fa807f70be6ee6bd06165"
+        },
+        {
+          "path": "assets/js/license.js",
+          "bytes": 2086,
+          "sha256": "8e061b297227e1d70823502bbaeeccc119c785c88ef98f933f154cde0b8d5d39",
+          "gitBlob": "9b1df5196c5b52c3af9889fe500bba3fca9281d4"
+        },
+        {
+          "path": "assets/js/localizer.js",
+          "bytes": 2209,
+          "sha256": "6b87fe7a3e01a5e60cd81139ed38f91370d0f339858884660d335be643c619a2",
+          "gitBlob": "20e0c47d5d6ce7391f685d6b8e7790b9a16afa2f"
+        },
+        {
+          "path": "assets/lazy.html",
+          "bytes": 15484,
+          "sha256": "3d978d4966e4296c2cb458c02fe5b868f4aeb8fe22b858a2494a7314aaf61b46",
+          "gitBlob": "3569a1638ad517096291ecef3caa625cd06c57e7"
+        },
+        {
+          "path": "assets/lib/es6-promise/es6-promise.min.js",
+          "bytes": 6484,
+          "sha256": "c54d7286e4a0a52530538bd22385d60e5603a9d327fa321f11bc5a7cb090fc36",
+          "gitBlob": "6af5903ab5813437d6b4c268781dc239fcb9f966"
+        },
+        {
+          "path": "assets/lib/fetch/fetch.js",
+          "bytes": 5162,
+          "sha256": "25d4f3c3fbe920a50d92b319e23749b2470464daf948aba626fb6c0245171a75",
+          "gitBlob": "c788aa91355105e62cc1d506f19ff0a20e5e1d97"
+        },
+        {
+          "path": "assets/lib/iscroll/dist/iscroll-lite-min.js",
+          "bytes": 27797,
+          "sha256": "76dfc2f6fd875693130fa3ee1798f750db2859df60933e8efac35c41ad535901",
+          "gitBlob": "27dc170ee3ef167fce4017fa50601696349488ca"
+        },
+        {
+          "path": "assets/lib/open-sans-light/index.woff",
+          "bytes": 22656,
+          "sha256": "7e7fd69ff0a1671b508800f38f6ad3690650c27c0a1f3f505629ecbe6ba51942",
+          "gitBlob": "99f335326a5b23d67abcc13b75ab12c63be79e24"
+        },
+        {
+          "path": "assets/lib/open-sans-semibold/index.woff",
+          "bytes": 22604,
+          "sha256": "a851d97fcc71c78ca279754fabc2289a600aabecec4d9e4387cab9c7400aa2d0",
+          "gitBlob": "e83bb333d2ea4655120d1791947d19d28ac710bc"
+        },
+        {
+          "path": "assets/lib/open-sans/index.woff",
+          "bytes": 21956,
+          "sha256": "90556675373ea9ed1d0e9b5678426d69296b6801c906ca378bb426aa3d6acdc3",
+          "gitBlob": "55b25f867099eb26c436b1c9fecff14a51290d46"
+        },
+        {
+          "path": "assets/lib/pegjs/peg-0.9.0.min.js",
+          "bytes": 124411,
+          "sha256": "1135a2ddb907d170aa0d840a275badfa07fea0edf59b6f8d441319db94e7b50d",
+          "gitBlob": "e15b9ca4831153986e98084e11939bda996308d6"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 307,
+          "sha256": "57e4b3f6b509f70e8c69e9aea05c7d732d27023af2fb79249034796bff8eb4a2",
+          "gitBlob": "a006b2f9e3cd13012b21cf15196fe777baac9735"
+        }
+      ]
+    },
+    "M38": {
+      "directory": "forum",
+      "manifest": {
+        "displayName": "Forum",
+        "version": "1.0.1",
+        "schemaVersion": null,
+        "permissions": [
+          "EXCHANGE_MESSAGES_WITH_FRIENDS",
+          "ACCESS_PROFILE_PHOTO"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 6,
+      "literalHttpHosts": [
+        "fontawesome.io",
+        "getbootstrap.com",
+        "github.com",
+        "stackoverflow.com",
+        "www.w3schools.com"
+      ],
+      "files": [
+        {
+          "path": "assets/css/bebop.css",
+          "bytes": 5239,
+          "sha256": "6599d91b0bc4816edde4b3e62f115e7b69a17c7ce13373e52f9e79e0326da0f4",
+          "gitBlob": "5ce32e8b07df294cdd0e397aaa421ce207d9f250"
+        },
+        {
+          "path": "assets/css/bootstrap-markdown.min.css",
+          "bytes": 2704,
+          "sha256": "ba631909c13f2d4709dc5dd5fc3e8d9af431766dce5ad44c88c02990d9c320ec",
+          "gitBlob": "388b2f5f646e978737fe381dee241b5c8bdd14d8"
+        },
+        {
+          "path": "assets/css/bootstrap.min.css",
+          "bytes": 121200,
+          "sha256": "f75e846cc83bd11432f4b1e21a45f31bc85283d11d372f7b19accd1bf6a2635c",
+          "gitBlob": "ed3905e0e0c91d4ed7d8aa14412dffeb038745ff"
+        },
+        {
+          "path": "assets/css/font-awesome.min.css",
+          "bytes": 31000,
+          "sha256": "799aeb25cc0373fdee0e1b1db7ad6c2f6a0e058dfadaa3379689f583213190bd",
+          "gitBlob": "540440ce89f2a408aa699b65100e18f15e0f09ca"
+        },
+        {
+          "path": "assets/fonts/FontAwesome.otf",
+          "bytes": 134808,
+          "sha256": "444dd4366615ffc4a16d012b2fa90137065d3ccb410fa6fd5e4ddd7b5e4ffcd5",
+          "gitBlob": "401ec0f36e4f73b8efa40bd6f604fe80d286db70"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.eot",
+          "bytes": 165742,
+          "sha256": "7bfcab6db99d5cfbf1705ca0536ddc78585432cc5fa41bbd7ad0f009033b2979",
+          "gitBlob": "e9f60ca953f93e35eab4108bd414bc02ddcf3928"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.svg",
+          "bytes": 444379,
+          "sha256": "ad6157926c1622ba4e1d03d478f1541368524bfc46f51e42fe0d945f7ef323e4",
+          "gitBlob": "855c845e538b65548118279537a04eab2ec6ef0d"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.ttf",
+          "bytes": 165548,
+          "sha256": "aa58f33f239a0fb02f5c7a6c45c043d7a9ac9a093335806694ecd6d4edc0d6a8",
+          "gitBlob": "35acda2fa1196aad98c2adf4378a7611dd713aa3"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.woff",
+          "bytes": 98024,
+          "sha256": "ba0c59deb5450f5cb41b3f93609ee2d0d995415877ddfa223e8a8a7533474f07",
+          "gitBlob": "400014a4b06eee3d0c0d54402a47ab2601b2862b"
+        },
+        {
+          "path": "assets/fonts/fontawesome-webfont.woff2",
+          "bytes": 77160,
+          "sha256": "2adefcbc041e7d18fcf2d417879dc5a09997aa64d675b7a3c4b6ce33da13f3fe",
+          "gitBlob": "4d13fc60404b91e398a37200c4a77b645cfd9586"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 25885,
+          "sha256": "0a1b5f7f18ef23e55ea784a4c7d391dda4f9396d9a0cb4fbff274c40e20d214b",
+          "gitBlob": "857390f25be2f2abf40705b8c5779da5dabe1f42"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 46622,
+          "sha256": "0c556517a05d56a461ce0c03c0a5358bdc7285dab9065179470449c1ff95a394",
+          "gitBlob": "8146fcdf11dec92996a001022c53f8387d9af580"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 401,
+          "sha256": "b573b507ef9aacb25c05d20810e5317431015e29627020e9713aac638e3b0e94",
+          "gitBlob": "b2570f55eea850863c7d8fb0fc07d201f936fb5e"
+        }
+      ]
+    },
+    "M39": {
+      "directory": "chat",
+      "manifest": {
+        "displayName": "Chat",
+        "version": "1.0.2",
+        "schemaVersion": null,
+        "permissions": [
+          "EXCHANGE_MESSAGES_WITH_FRIENDS",
+          "ACCESS_PROFILE_PHOTO"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [],
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 19,
+      "literalHttpHosts": [
+        "animista.net",
+        "book.peergos.org",
+        "en.wikipedia.org",
+        "flow.org",
+        "getbootstrap.com",
+        "github.com",
+        "html.spec.whatwg.org",
+        "html5sec.org",
+        "mathiasbynens.be",
+        "mths.be",
+        "stackoverflow.com",
+        "twemoji.maxcdn.com",
+        "vuejs.org",
+        "www.apache.org",
+        "www.jsdelivr.com",
+        "www.matts411.com",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "CompileSubmodule.java",
+          "bytes": 1046,
+          "sha256": "1950aa24d8e25c0a9692404f1dd877eff0c5fa4f3dd8d04d5c84c8d494c1c008",
+          "gitBlob": "0f62859c4b428e1fd536f0fc41b0cb7a2f59883f"
+        },
+        {
+          "path": "JPack.jar",
+          "bytes": 12674,
+          "sha256": "9ee29c318ab3220c6997781dd0fd2c539b54aced21c0b1ee78a23da713d199a3",
+          "gitBlob": "3513ad52a912e445bf8e423c24a383b28c2673e5"
+        },
+        {
+          "path": "README.md",
+          "bytes": 196,
+          "sha256": "fce550b9750ac427de24e6121284ea9fe5390daf698514a87bd6c1d97f46a183",
+          "gitBlob": "008d4a649ccda0f2a4b7ea3308a7b1712cbdb5c0"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 1300,
+          "sha256": "4dbf4f9131541aef4a6b95bf46c44d85f1dfabd731acb6fac9334ff1bb3a65f9",
+          "gitBlob": "1aea6ab1cd490cecee4782f854f06bd2deb7493c"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 556,
+          "sha256": "fd930e063627700822235b1103c3a19abbbdd389dc12c8c5be3e845f3c9c8b0a",
+          "gitBlob": "d7ec4afaf2ba05c5a3d110efbadc541febdf24f4"
+        },
+        {
+          "path": "build.xml",
+          "bytes": 3154,
+          "sha256": "f08e7baacad3448e05f42d5389f5e93b1794807c53555d2fd1199c3b3a907b8f",
+          "gitBlob": "3e28b835519b9692ed4857d34e37c4391c2b9071"
+        },
+        {
+          "path": "lib/graal-sdk-21.1.0.jar",
+          "bytes": 579214,
+          "sha256": "2375c7c1590d4e887bba6e01c1991187d13804cf874e035e47bb6d5b9e7f1411",
+          "gitBlob": "f90e5c0d20b81ee65eb1d38bd999d15505ad20ff"
+        },
+        {
+          "path": "lib/graaljs-launcher.jar",
+          "bytes": 47118,
+          "sha256": "d2dfca9be20a2fd84ade9410a7869e02c1bd5e05349b3e15ab5c520db1cd323b",
+          "gitBlob": "1787fcfafc36b7f5df898adff4ea28731c6f9d8b"
+        },
+        {
+          "path": "lib/graaljs.jar",
+          "bytes": 18270686,
+          "sha256": "69e2ee3af886c9ee7b5f5cc88350c89af34da2b58682d40f9fb2d70bb6aa9544",
+          "gitBlob": "095abac155e5c4f98f9a4a053189ef64ec7a1dc5"
+        },
+        {
+          "path": "lib/icu4j.jar",
+          "bytes": 13298680,
+          "sha256": "9bd7bf869a44ba8aeb0cddd7e6616e88cd4795ba5bfce2230447cb0e185a646c",
+          "gitBlob": "b0674fb1cf9ec9d6f76a81b12533be818b6a1548"
+        },
+        {
+          "path": "lib/launcher-common.jar",
+          "bytes": 1591550,
+          "sha256": "b19bc40cc1017840509533b0c29ca00eb561316245c7b15b3d5a53ccb731d795",
+          "gitBlob": "0ca303fc08cf81364490ea7ba6b015c501ecea75"
+        },
+        {
+          "path": "lib/tregex.jar",
+          "bytes": 2812351,
+          "sha256": "02465410a4caf0f2567aa4a10e0b96f67c6567f5f85a33b38be177cab5bb0975",
+          "gitBlob": "eea66e05c4712ce334a30f4788c9356973d4bf49"
+        },
+        {
+          "path": "lib/truffle-api.jar",
+          "bytes": 8348256,
+          "sha256": "b05865eaee58821c5b91e54cfaad87218afbae1e2c023aa3aa972653e1832a67",
+          "gitBlob": "282a9b9716ee0336e056b36450ad30108b5b94e2"
+        },
+        {
+          "path": "lib/watch-task-1.0.jar",
+          "bytes": 8971,
+          "sha256": "289e673ecc2da8d8d0fdc0ef018f1d2ba301752d301b78c7adfc6cab83179aef",
+          "gitBlob": "66569a53958701978260599ef0d77a9ab4e77abe"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 382,
+          "sha256": "cfac337ca7d05addda0b4fa0e068148477a6214632db7dbe1bc22ca4acd870c0",
+          "gitBlob": "317d68f748ca214e31d5cce89169288fa98f5316"
+        },
+        {
+          "path": "src/app.css",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "gitBlob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        },
+        {
+          "path": "src/app.js",
+          "bytes": 850,
+          "sha256": "21f602c9a2571a4b3816b643680ffe7e4907f4d576d8b1a8be3e0f39d3b859d5",
+          "gitBlob": "1c27008376206b5dc1e5faba5ae6a2901d634dbd"
+        },
+        {
+          "path": "src/components/App.vue",
+          "bytes": 126800,
+          "sha256": "2fab4b70c7734e24a7b98f37e9fdcf4c075c53c3e4574148a2ce8abd88f34a35",
+          "gitBlob": "90e84ff495e6369ec4e9e294f7301de1878b68f2"
+        },
+        {
+          "path": "src/components/AppIcon.vue",
+          "bytes": 435,
+          "sha256": "314ab9f43ed068d4a93cc95029f7caab2ed289b8c1f4ad4aaff63cfa28111767",
+          "gitBlob": "6643ed6bbb8f8fd8731c820408d2a7feca305bd4"
+        },
+        {
+          "path": "src/components/confirm/confirm.html",
+          "bytes": 667,
+          "sha256": "6d97b48cf04002cde252d5fa9dc0ec95c83fa88140cab848b2dbd9164823cb25",
+          "gitBlob": "5702b35b4d4e8d7d12d4976e3a3b394a439a198c"
+        },
+        {
+          "path": "src/components/confirm/index.js",
+          "bytes": 538,
+          "sha256": "b6b3e9d56a468529174ea708e39f4301eefb8020f7e13ad2615f9e168d1dc2a4",
+          "gitBlob": "571d5ad5a0234b30ae238cce2fd6aee6940ec767"
+        },
+        {
+          "path": "src/components/spinner/index.js",
+          "bytes": 2013,
+          "sha256": "0c1d72e74760ac523c0bd3803020e00ec5e43e559ff13b7c930b00ed60ea43fd",
+          "gitBlob": "cb078fc9ab89cff656e28490458cc79b8d02a67f"
+        },
+        {
+          "path": "src/components/spinner/spinner.html",
+          "bytes": 237,
+          "sha256": "252316ed30b77ae0546d2a755ea3d84fdb7dc0815299f971630c9151c9694b2b",
+          "gitBlob": "9fefdebb0ce900a3107fb53d65e6131b15245524"
+        },
+        {
+          "path": "template-compiler.js",
+          "bytes": 233003,
+          "sha256": "13ab4f2460c339855711957d00f4a41dd5069da412502f55f220232bd6de3f3c",
+          "gitBlob": "1e20c37d504ee69e3f613336b48318d3734fd097"
+        },
+        {
+          "path": "vendor/common/bootstrap-theme.min.css",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "gitBlob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        },
+        {
+          "path": "vendor/common/bootstrap.min.css",
+          "bytes": 113498,
+          "sha256": "d699f303990ce9bd7d7c97e9bd3cad6a46ecf2532f475cf22ae58213237821b9",
+          "gitBlob": "b6fe4e0fbceb8ec00001531beb7fb16fc8681c8f"
+        },
+        {
+          "path": "vendor/common/emoji-button-3.1.1.min.js",
+          "bytes": 227442,
+          "sha256": "6fd966357c65973da66ad086083cf2906c5af068ed69e00f814fb875120f0225",
+          "gitBlob": "e9847b5d7c48ee8441a611738b6c9ca914ed8c5a"
+        },
+        {
+          "path": "vendor/common/emoji-button.css",
+          "bytes": 11243,
+          "sha256": "68f5a1382f406ab4ba9fb3c7c8db2faa9435943fd28405de45933cb0ee32ab1d",
+          "gitBlob": "da59974ca08ccc24f8dd93c72abef08a93326477"
+        },
+        {
+          "path": "vendor/common/spin.css",
+          "bytes": 594,
+          "sha256": "2394ae574c4a4496012f47c3fe4045b3a41c538a6c4c060204f0324dfacdc0d6",
+          "gitBlob": "fef22d7edd246ffb617d438de7e798378638fe0c"
+        },
+        {
+          "path": "vendor/common/spin.umd.js",
+          "bytes": 7274,
+          "sha256": "3a1338d70c4c6fa4301160249d7e718f53eef0233b643ff6671c95222407e261",
+          "gitBlob": "e55a5b9dba011ad173e9a3816257027c2704db17"
+        },
+        {
+          "path": "vendor/common/vue-toastification.css",
+          "bytes": 15474,
+          "sha256": "6bb0c4a48c38b19ea9b8949540968e0fea89fb61d5a2754d5301623e95dd549c",
+          "gitBlob": "362560d6e7e910d642405cec35fa020f2b4d542b"
+        },
+        {
+          "path": "vendor/common/vue-toastification.js",
+          "bytes": 22036,
+          "sha256": "7a6c83ac4d6f409ab440ea2828d7a8e396a81bbd507402dc3b9a5e6b063c8a0c",
+          "gitBlob": "d24e25aca5d24a73513d0eaa08c98ac56f880531"
+        },
+        {
+          "path": "vendor/dev/vue.js",
+          "bytes": 344009,
+          "sha256": "69b75483b270421e1a89426dd59387ba090772313561c3e9fa415396a78e8936",
+          "gitBlob": "d800532ab6931d2ab130927113cffb2d451cc0fd"
+        }
+      ]
+    },
+    "M40": {
+      "directory": "email",
+      "manifest": {
+        "displayName": "Email",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": [
+          "USE_MAILBOX"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": [],
+        "fileTypes": null,
+        "mimeTypes": []
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 13,
+      "literalHttpHosts": [
+        "fontawesome.io",
+        "getbootstrap.com",
+        "github.com",
+        "opensource.org",
+        "owasp.org",
+        "popper.js.org",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/css/bootstrap-tokenfield.min.css",
+          "bytes": 4038,
+          "sha256": "c8fbb4cf582d94e3badd58a9d22f1ca0eb210bbab2e17492330233d9dd2037da",
+          "gitBlob": "4a063b02ac5faff89e324420b27cff181669218d"
+        },
+        {
+          "path": "assets/css/bootstrap.css",
+          "bytes": 124962,
+          "sha256": "9bf87f7140c085febf881462c536ee73cf9183670811342d3dc1fd0f7a762a0d",
+          "gitBlob": "622b5a94dc9be58634f8d4f118faa056c6d9f526"
+        },
+        {
+          "path": "assets/css/font-awesome.css",
+          "bytes": 23739,
+          "sha256": "541ac58217a8ade1a5e292a65a0661dc9db7a49ae13654943817a4fbc6761afd",
+          "gitBlob": "24fcc04c4ed56775bffd4597800eb544bac91178"
+        },
+        {
+          "path": "assets/css/style.css",
+          "bytes": 5863,
+          "sha256": "24036b8cf673f18036c9a09abe7810e87827cc7dca977879b6d9538cf0e59f8d",
+          "gitBlob": "68ac5d8375c27918f2d1656e8f7c88bd4fe5b884"
+        },
+        {
+          "path": "assets/css/typeahead.css",
+          "bytes": 1470,
+          "sha256": "c1287ac00d5bed717ea371d9330dabaf3dde9c92e16aafd357356ba66f6c0f81",
+          "gitBlob": "700c08b06322dc78c252017a5cd766da50544f64"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 784,
+          "sha256": "ae106d4a41269afd4667094744b43308c0724803ba2c74bd66f9f556a1fce1c5",
+          "gitBlob": "76524664de7022275a8995a684cbec14cfe34d65"
+        },
+        {
+          "path": "assets/images/archive.svg",
+          "bytes": 432,
+          "sha256": "ba044abb39ec2d754e208e2ee0961d0824551eccd2707ac9c69040bc0ef3e293",
+          "gitBlob": "235415e1d09cdbcb6dc5614f08fbab15160f5477"
+        },
+        {
+          "path": "assets/images/ban.svg",
+          "bytes": 478,
+          "sha256": "8f7097b129625c6db0f901fa9c3db26eb7629e958b86c7c323a48afaa8e46ad4",
+          "gitBlob": "7b3c3df7bf40663e6873647269c0f3ab73512f22"
+        },
+        {
+          "path": "assets/images/calendar.svg",
+          "bytes": 916,
+          "sha256": "b52beeb895a33c730139782cfb513593400430d43b608dfacfaa9c4c8e44c412",
+          "gitBlob": "3f7990b6eb3405c2b29dc992505ffc0930ed0caf"
+        },
+        {
+          "path": "assets/images/check-square-o.svg",
+          "bytes": 612,
+          "sha256": "7260cd32a7363a7fbc89a2b448c486a93a5a14ef43a77d1ebe2f84cd8be3a245",
+          "gitBlob": "0d07b95e33302fa73d025bc47076d38a82c665ef"
+        },
+        {
+          "path": "assets/images/envelope-o.svg",
+          "bytes": 703,
+          "sha256": "3c76b41c05c39528b76473b26a8939e5daaf53de741945b2d62b2f18c4eb74e5",
+          "gitBlob": "f58d3aea0b75ec0a3e5831b7eb0640d0f325bbbf"
+        },
+        {
+          "path": "assets/images/envelope.svg",
+          "bytes": 580,
+          "sha256": "aa2e2336d6b3d06d8eda175a4892749e4bc79ff094474233034b1735b50134b8",
+          "gitBlob": "91f14860189b216695599a401576fe8e501ae746"
+        },
+        {
+          "path": "assets/images/folder.svg",
+          "bytes": 282,
+          "sha256": "cd3bd7b487a6c4c6f88a259d341778daa7e2a085a5ccf51d7516c65a7dc7339d",
+          "gitBlob": "3351c6731fd559bf238df34516dd44a75ab2693b"
+        },
+        {
+          "path": "assets/images/inbox.svg",
+          "bytes": 392,
+          "sha256": "4db4822f8cc254c025f963e8118c6b58d428744055d5e954f8012213fd43c037",
+          "gitBlob": "e4ae6418a0cccf7f1ccb3b8d4f9a3a4f36d1b04c"
+        },
+        {
+          "path": "assets/images/mail-forward.svg",
+          "bytes": 476,
+          "sha256": "aaa76280c7f2e13fb162a292f67d1e16befb56a2304091e4b2ecaf651a7a2919",
+          "gitBlob": "e087dd6bdf3693233a4ab833fa2c0d6aec05c531"
+        },
+        {
+          "path": "assets/images/mail-reply-all.svg",
+          "bytes": 548,
+          "sha256": "ea5eff7dc053e9fd038ce0a9c1db7bbef5c9307cfeafe18aa3d43af68631a7b2",
+          "gitBlob": "9ecf745b9e45eab1ffabf63e9a7e8b9f463e1d60"
+        },
+        {
+          "path": "assets/images/mail-reply.svg",
+          "bytes": 467,
+          "sha256": "c822f4a2d8dfa8f8507bf1f0a0d924f724b3165c7e4e85ba7de78a8d35d5184d",
+          "gitBlob": "ff641c8ed2ba30db122c79996d99d00b0e3202d1"
+        },
+        {
+          "path": "assets/images/paperclip.svg",
+          "bytes": 602,
+          "sha256": "7a11d243f31c4a12394ecb4e0405f25ecc52aeea66bfa69da5e7d402f7f6797d",
+          "gitBlob": "66ae24d7209bfed9666f3b85e4bc16bacc25df9e"
+        },
+        {
+          "path": "assets/images/refresh.svg",
+          "bytes": 657,
+          "sha256": "ea6d02c8a05e89d9d62c86ff1a2569bdad48dd4ea4a771e2727ffdf33cf59b66",
+          "gitBlob": "e5464ee54f9b46bc08575de43a95e35233e9c0d2"
+        },
+        {
+          "path": "assets/images/rocket.svg",
+          "bytes": 479,
+          "sha256": "f6ea665c1face7583a2518fec6d345f68833dc623cea3f79ad4bd5851eb7fb2e",
+          "gitBlob": "90750b7ced60d3f06383c88c9f2c09923d1bb50e"
+        },
+        {
+          "path": "assets/images/search.svg",
+          "bytes": 481,
+          "sha256": "6b5eeeae573fbb9b0763e3af90a6e89213b9852f2181a1684352f694c7d204f1",
+          "gitBlob": "2c6d7acc13e1f45c751c37cd486b7ff678af52dc"
+        },
+        {
+          "path": "assets/images/square-o.svg",
+          "bytes": 397,
+          "sha256": "57db5b9ac7d14dbc9b9a10e8f760b892c081b4f2b13cc06469d1258a6a7141c0",
+          "gitBlob": "5fdd04b9997b39a6abcfa9181a4fdc002f56315b"
+        },
+        {
+          "path": "assets/images/star-o.svg",
+          "bytes": 458,
+          "sha256": "82ee774f87729c696251e702ae39db363e728de6a34e09325894d9ab49a1b4a5",
+          "gitBlob": "3ebec69d1d2d6927a41d1ec5daa838fe2090c682"
+        },
+        {
+          "path": "assets/images/star.svg",
+          "bytes": 395,
+          "sha256": "903a33c4d24c439e6c7fb943403328ea0b96a8f263980853be46bcfaa447d413",
+          "gitBlob": "1bb2ccf715324591775379481e9071535b510ca7"
+        },
+        {
+          "path": "assets/images/trash-o.svg",
+          "bytes": 753,
+          "sha256": "ff8ecb9023bc06ac0d069f72653f9be7f3ea0db90caef1315b11e74f9aff88d2",
+          "gitBlob": "3a2d079cd20323ab3f8f94c622d1c8da94e65c7b"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 11540,
+          "sha256": "04cc5667c28c8e0a9c46a3ddb978c508a3c7c44c7c87f6f7187bd4ecd8e5342b",
+          "gitBlob": "340cdc7246b6589ada26ff5a4500d892808a61f9"
+        },
+        {
+          "path": "assets/js/bootstrap-tokenfield.min.js",
+          "bytes": 17060,
+          "sha256": "4d3700671e28a6b44bfc105283a5ae295c889f1b856bf50f12e3a0b86df053d6",
+          "gitBlob": "1a3c90f41ec2a5f71009d08b89de5813a40e584a"
+        },
+        {
+          "path": "assets/js/bootstrap.js",
+          "bytes": 51143,
+          "sha256": "0e25895d7caaf355a53d19c37c69a06198f668e5422b211d27597ed93983b80b",
+          "gitBlob": "e1874769b74562eaee4dbb330e4f1df33413e53c"
+        },
+        {
+          "path": "assets/js/init.js",
+          "bytes": 51143,
+          "sha256": "e8cfb35d0fb84cc00625c1d015cf518ddc7376fe7c6a94faaa8d28f49a8392b7",
+          "gitBlob": "1800320d0b0ed9409731dcdb8f6d201924ab017c"
+        },
+        {
+          "path": "assets/js/jquery.min.js",
+          "bytes": 84281,
+          "sha256": "faf66faa87ac674e1d786080468fd714f437638acd869726a9eed3ed223c590f",
+          "gitBlob": "9c71568d82c9c3aa6ee9625a7005840eead16640"
+        },
+        {
+          "path": "assets/js/popper.js",
+          "bytes": 20973,
+          "sha256": "587c080125b135d29a931ed371e50ffc1a9641831c1087de2cd74532815f4560",
+          "gitBlob": "9b7dbeb9468022ed618968bb99c9ee4fc1479b88"
+        },
+        {
+          "path": "assets/js/typeahead.bundle.min.js",
+          "bytes": 39768,
+          "sha256": "edb03252d4ba9d92c99270a201eed59c1219ba115851059de470fa27dc1010e4",
+          "gitBlob": "69969c1f3ddf4ccb19e9c5216f4b93d5f7ed2e4d"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 322,
+          "sha256": "c18b1513b13664378461ef39a2dd80c1f54edfe65593e0cc2a18708334aae321",
+          "gitBlob": "98ca66a49b3bb3bf935b2620dac3314a1dcbcbcd"
+        }
+      ]
+    },
+    "M41": {
+      "directory": "address-book",
+      "manifest": {
+        "displayName": "Address Book",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": [
+          "MANAGE_CONTACTS"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 2,
+      "literalHttpHosts": [],
+      "files": [
+        {
+          "path": "assets/icon.png",
+          "bytes": 6499,
+          "sha256": "e542c9933df65ac71659cea5814f278489cc07f6cbe652e84a44e9512ae0c980",
+          "gitBlob": "b98e6fafd2357d23ef01a19c608258a0e9a7fcfe"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 33828,
+          "sha256": "7ef8826e65c076cdcda8232ebba5d142972f141516d464232e59a9af867a3a62",
+          "gitBlob": "3ce36264e3c085d6dc1b16e6604a8d0dce6b914e"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 287,
+          "sha256": "85ef83ed8289b048e64ee4dbaa0f07203fa18c2f3ccc7b9cf94c99c4e07a94dc",
+          "gitBlob": "a0cb8ffe1146c2ba8aefa2fac03edc33759731c9"
+        }
+      ]
+    },
+    "M42": {
+      "directory": "passwords",
+      "manifest": {
+        "displayName": "Passwords",
+        "version": "1.2.0",
+        "schemaVersion": null,
+        "permissions": [
+          "STORE_APP_DATA"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [
+        "assets/fonts/inter/LICENSE.txt",
+        "assets/lib/hash-wasm/LICENSE",
+        "assets/lib/jsqr/LICENSE",
+        "assets/lib/kdbxweb/LICENSE"
+      ],
+      "textFilesScanned": 19,
+      "literalHttpHosts": [
+        "en.wikipedia.org",
+        "github.com",
+        "mail.example.com",
+        "scripts.sil.org",
+        "www.npmjs.com"
+      ],
+      "files": [
+        {
+          "path": "assets/app.js",
+          "bytes": 118430,
+          "sha256": "35a425894d365893e8a8cbfc0738ffe77ddac3066524b5a6c885fadfa08f50ec",
+          "gitBlob": "249c85c17420c4e866788feeaa3c4f1f76a4a0b5"
+        },
+        {
+          "path": "assets/editor.js",
+          "bytes": 42784,
+          "sha256": "f728474d14c8bc309e09398e747aef4e9352e1b18a13e8a1b794f292f9201a99",
+          "gitBlob": "3737c850bc84d6597734fbc01143f1e9a416ad8a"
+        },
+        {
+          "path": "assets/fonts/inter/Inter-Regular.woff2",
+          "bytes": 98868,
+          "sha256": "d612f1212b452af07f1a5defb2b672e76a91f7139e7499fa48bb9b2b985c22d6",
+          "gitBlob": "6c2b6893d593201d7c94e52687f78b2ef28b357e"
+        },
+        {
+          "path": "assets/fonts/inter/Inter-SemiBold.woff2",
+          "bytes": 105804,
+          "sha256": "152261291c938aa5aad6a56d52b47ffcb893d1c0387e76d7f270a7382ff786d5",
+          "gitBlob": "611e90c958f1b784ada6be1c603b923d57ca88b9"
+        },
+        {
+          "path": "assets/fonts/inter/LICENSE.txt",
+          "bytes": 4426,
+          "sha256": "4d7d9c95e7d7f2f0ebf76d5e0b344826b74e903a34028ee18ab54bb639e45906",
+          "gitBlob": "ff80f8c615684e796c37ab5ff82a9b31d7390d6e"
+        },
+        {
+          "path": "assets/formats.js",
+          "bytes": 40563,
+          "sha256": "9be9f879d4e0ec3055e11d14f038c0a675fbd20cbfd99c8997e9e280b202becc",
+          "gitBlob": "7ca809313312ff4b284321afe368be32533b3254"
+        },
+        {
+          "path": "assets/i18n.js",
+          "bytes": 237130,
+          "sha256": "cbeda04f80b057927cf7204c62dffbe15d38df6a880bb1f77ddb7f5329219dab",
+          "gitBlob": "f377eba2f2892bc3f566ded5fd7c135871afcd07"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 3300,
+          "sha256": "d4140f2c3abfe31cfc2dbd64a9104c77337ce25b150871ba2439f8f049df0e4d",
+          "gitBlob": "51f50c60f4a1d8e845aea9085d6c72ef0999e882"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 7308,
+          "sha256": "90e93d213ba999be006e66ecc49538b4b53630ab4edc7decce2a07712d065739",
+          "gitBlob": "4b8803d5d0f8f39a04bcb1c50c23aac06d794c6b"
+        },
+        {
+          "path": "assets/keepass.js",
+          "bytes": 26184,
+          "sha256": "d285fa8303bfdf53bff24006768deed85fbd48b05c890c275e8dbdb00c7f7238",
+          "gitBlob": "177c87c2add6749d3907dbf044972c9cc1e3a922"
+        },
+        {
+          "path": "assets/lib/hash-wasm/LICENSE",
+          "bytes": 1630,
+          "sha256": "c14dea172f72f2714284a0ac2ab1b00b5352a01409d58255a46227ffc541debd",
+          "gitBlob": "ffdbc89118315ea26c8e25425eddc13c643565e1"
+        },
+        {
+          "path": "assets/lib/hash-wasm/dist/argon2.umd.min.js",
+          "bytes": 29467,
+          "sha256": "dcec617a2e1b700fa132d1583a186cb70611113395e869f2dd6cc82b415d3094",
+          "gitBlob": "ade8f2185af103501fd23d6c78e661b70e1c9e06"
+        },
+        {
+          "path": "assets/lib/jsqr/LICENSE",
+          "bytes": 11358,
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "gitBlob": "8f71f43fee3f78649d238238cbde51e6d7055c82"
+        },
+        {
+          "path": "assets/lib/jsqr/dist/jsQR.js",
+          "bytes": 256885,
+          "sha256": "bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859",
+          "gitBlob": "429896a9d087eb3977cf67521f738d01af17c808"
+        },
+        {
+          "path": "assets/lib/kdbxweb/LICENSE",
+          "bytes": 1050,
+          "sha256": "5328cd70623b0154a3d13ce41d57d6d4e9fda5b6db2e8ed994d29c3598c374a8",
+          "gitBlob": "d49bdeddc43aaf39bd5ec0903e4d11c8765b9ece"
+        },
+        {
+          "path": "assets/lib/kdbxweb/dist/kdbxweb.min.js",
+          "bytes": 134767,
+          "sha256": "d11e4d4f5316adcaadb349dad6df568e7a861faf0582bcc948a40efb21a41f98",
+          "gitBlob": "a3963969801d8811310c524a229fb1ef9a960fe0"
+        },
+        {
+          "path": "assets/passwords.css",
+          "bytes": 34929,
+          "sha256": "b7df6783590937c4384af9e2f7bfa619c17d4bf80b06efd849833196ddb7bf9b",
+          "gitBlob": "b9e77fb8fde0ab8af1d35f797876a3be039d17a7"
+        },
+        {
+          "path": "assets/protected.js",
+          "bytes": 4828,
+          "sha256": "864518868be3aa7426fb6352cfee11dc352dfe4a1c569c5fd65947e3f1842946",
+          "gitBlob": "1954e98911bbb813f6ad803b0490477d8ec9e5ae"
+        },
+        {
+          "path": "assets/qr-worker.js",
+          "bytes": 428,
+          "sha256": "6691422a6fbf1c5d3ca67110d6be6b4884f350aa4c664051d34d80ccdc5888e4",
+          "gitBlob": "b98ffb5783badcba086f7ee3e08b04059299e4f5"
+        },
+        {
+          "path": "assets/qr.js",
+          "bytes": 4004,
+          "sha256": "20d79f306f9c5db00e8bcbe064bd14817ff21e09bbf2c63a7326e0cef1b2d281",
+          "gitBlob": "daa97abfe7fda55b8f78c6f4a59c3fbd43844a91"
+        },
+        {
+          "path": "assets/totp.js",
+          "bytes": 9396,
+          "sha256": "5538277e73b8b7d1f03f9f544b957fa8ea6e9ea8c33634a225311ba75a3674cd",
+          "gitBlob": "1bf5167a4225ece78d6b4cb1da006b5a516c3ac8"
+        },
+        {
+          "path": "assets/types.js",
+          "bytes": 5478,
+          "sha256": "78b130d8a39e33eef3a43abf5fa8106cb11ff89e8acf577d7cc102c9361a1ac9",
+          "gitBlob": "e2f190e1bc222a0f9cc76d8edb289f15f93b11a4"
+        },
+        {
+          "path": "assets/ui.js",
+          "bytes": 14665,
+          "sha256": "a68e15365f07eb31933b0d0a39f9aa7fc5e2634a2498ddefa4a8350239d09cea",
+          "gitBlob": "a3ae5d93cd386dbf502913d4529c77e904b5e04d"
+        },
+        {
+          "path": "assets/vault.js",
+          "bytes": 10060,
+          "sha256": "a00f546c7d28c141ae0602d13063e430b3510d53bfaf76d7c28d559bda8fd8f3",
+          "gitBlob": "7a10cd9e56f413707f7ec7c7a61ed7fc06d3eb3a"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 320,
+          "sha256": "d2463317dbe06909b7090219ec79208755ef5b51a2a32464e38ef44afbd8940b",
+          "gitBlob": "4d5426ad6eb5bedfe0b1ab9695aa0b3c48f11d9d"
+        }
+      ]
+    },
+    "M43": {
+      "directory": "chess",
+      "manifest": {
+        "displayName": "Chess",
+        "version": "1.0.1",
+        "schemaVersion": null,
+        "permissions": [
+          "EXCHANGE_MESSAGES_WITH_FRIENDS"
+        ],
+        "launchable": true,
+        "folderAction": null,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 6,
+      "literalHttpHosts": [
+        "bit.ly",
+        "github.com",
+        "handlebarsjs.com",
+        "stackoverflow.com",
+        "www.w3.org"
+      ],
+      "files": [
+        {
+          "path": "assets/assets/img/bB.svg",
+          "bytes": 1282,
+          "sha256": "ba67da76ce919addc60ecb8b46801def073dd54149b2c038a2d07a16d904d5e4",
+          "gitBlob": "b6a8006147a6d7e5828d5e7826efcd0f2c7f9379"
+        },
+        {
+          "path": "assets/assets/img/bK.svg",
+          "bytes": 1456,
+          "sha256": "025eea92e0ef8eb1fd06b1c58d0d112948f08bf66cea6b5d003659569949b41c",
+          "gitBlob": "ba2ac9fbcef040d1ba98f9802f779197d7cb9b61"
+        },
+        {
+          "path": "assets/assets/img/bN.svg",
+          "bytes": 1620,
+          "sha256": "735cc58315b123a56632d4877a6b976c827481fa97bf9a5c8f459ec969bc2549",
+          "gitBlob": "203c6fea853f78c40207a51f9f47d53660e4d4a0"
+        },
+        {
+          "path": "assets/assets/img/bP.svg",
+          "bytes": 766,
+          "sha256": "4413bf7c18a341f9723d97e6f92c985e30b6167b037e80842cea59b7541bb074",
+          "gitBlob": "b534de8f724f4fbeb01ac04b9f6cbb9408c6babc"
+        },
+        {
+          "path": "assets/assets/img/bQ.svg",
+          "bytes": 1422,
+          "sha256": "70191a3fbc729ef629661e2419a66ab8024c49277aab8ccae3a5ef61372ab802",
+          "gitBlob": "e55773452c6721d8d177702852c7aa912cde2c87"
+        },
+        {
+          "path": "assets/assets/img/bR.svg",
+          "bytes": 1818,
+          "sha256": "6abf617a9e26902e0734d85897c9ca55e29d7be2928142aa21032c38967e34ba",
+          "gitBlob": "4eec43c42b1bc84a3985a8f3556d4a7c03b51f84"
+        },
+        {
+          "path": "assets/assets/img/board-background.png",
+          "bytes": 537,
+          "sha256": "f7afd4570b5ae4c33bf5e8fd0fd786eb0dae3c42ad4f3d96cc7c9462c8c196b3",
+          "gitBlob": "c858945203070c8a1eaf48412f24565957994bae"
+        },
+        {
+          "path": "assets/assets/img/wB.svg",
+          "bytes": 1283,
+          "sha256": "ae07da77ae0b078fd4959fb130acae7ba105ef15da5951d1cddc5ffe59ffab67",
+          "gitBlob": "1fcc90b0bb14ae7dcf8ad07c100ca2cc3d1fdc91"
+        },
+        {
+          "path": "assets/assets/img/wK.svg",
+          "bytes": 1345,
+          "sha256": "cb3fe1fb3acdb4917f85080af4f7f58136252fa70f9616f1359ffc616a1a7225",
+          "gitBlob": "16f96e49ed952a45e4999b6250a1a2a82b038244"
+        },
+        {
+          "path": "assets/assets/img/wN.svg",
+          "bytes": 1325,
+          "sha256": "5486791207156f7ae8b8678187648df45085d726334c2862e73b077dea00641e",
+          "gitBlob": "92feeee00048ff463c967004861f9c8705933138"
+        },
+        {
+          "path": "assets/assets/img/wP.svg",
+          "bytes": 766,
+          "sha256": "cc7de30708dcec8f4d593a89d10893d5f9c063682039a1c441e86c44cf2096db",
+          "gitBlob": "b265fe1b41d1bd3bbe1ec07df4f881c6e26c985c"
+        },
+        {
+          "path": "assets/assets/img/wQ.svg",
+          "bytes": 1087,
+          "sha256": "b72b864e2a5b6c8f8afb7f260130c10e649ff063f4ef58190c00a35c56364327",
+          "gitBlob": "8df7c8f92b5227eaa8db8d326e094c0a9b8d3a07"
+        },
+        {
+          "path": "assets/assets/img/wR.svg",
+          "bytes": 1198,
+          "sha256": "4d42ab45afd862c704eb9b35317102d453a7a6b9b71d40f18958c8eadc829e4b",
+          "gitBlob": "ac03578ecfe15336d28ebfe49c3e9cc5be10f007"
+        },
+        {
+          "path": "assets/css/bundle.css",
+          "bytes": 2284,
+          "sha256": "6242abd3c5763bb4653dfc56b24a4d9886ea944a5142dfa4235911255ddfacd2",
+          "gitBlob": "bfaa9a99e903344d178e5cf69d3eb26b5e7959f9"
+        },
+        {
+          "path": "assets/eruda.min.js",
+          "bytes": 543809,
+          "sha256": "5ecd09f1e4a2f066d1d6c03143270472734db419019b74cef91746617985ff86",
+          "gitBlob": "b31cbdf4d31a0344ed3d4d981dfdd7da892cf46d"
+        },
+        {
+          "path": "assets/icon.png",
+          "bytes": 4776,
+          "sha256": "6fb76a89e0c2712f184c5e331f3f2e8854e0fce5202ed6c43a34377138c66c25",
+          "gitBlob": "65b6dae5c3b4729288d809863f0398dbf236007d"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 391,
+          "sha256": "d9875532d259a5695a0c787d7eb4fd0f22fa765420972b7d6833e5cc69c3c729",
+          "gitBlob": "b164eb41db5c2a3af11813ff0e6858274f20648d"
+        },
+        {
+          "path": "assets/js/bundle.js",
+          "bytes": 166999,
+          "sha256": "2b8cb261fbc6dc3bb0d65607d1d2e7ccce1c029f1824931bc109c7bcac95a589",
+          "gitBlob": "25e1e59682a1ffffaf00ef8eb433c58a8fd719f8"
+        },
+        {
+          "path": "assets/manifest.toml",
+          "bytes": 81,
+          "sha256": "44191c51c823f9d9bd926df094afbd846552eadf06176393342230e3fd8c4033",
+          "gitBlob": "2c89e5552e6782f30170ab08d6a90569bfd57def"
+        },
+        {
+          "path": "assets/webxdc.js",
+          "bytes": 6158,
+          "sha256": "cda976caf05666c1e65dd0430893c267448790bd4c65dcd25e88e3502715f9b8",
+          "gitBlob": "cc3babc00f35e7b6a81b02b774820a3b5fa5a83f"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 271,
+          "sha256": "1f725d3d7ce9102ff9e3e444d1db0b47ee259ac7f3e1d3fbd5a0f56d27d82228",
+          "gitBlob": "abb1383e54784bccf22e3e0fcdf585b017879b14"
+        }
+      ]
+    },
+    "M47": {
+      "directory": "doom",
+      "manifest": {
+        "displayName": "Doom",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": null,
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 9,
+      "literalHttpHosts": [
+        "api",
+        "code.google.com",
+        "dl.dropboxusercontent.com",
+        "jdosbox.sf.net",
+        "some.url",
+        "sourceforge.net",
+        "www.dosbox.com",
+        "www.dropbox.com"
+      ],
+      "files": [
+        {
+          "path": "assets/Jsdosbox.css",
+          "bytes": 568,
+          "sha256": "bd5242d05ca1a3179a804bac9b43d639f9f4ecfad3244c053d5a599a9f3da127",
+          "gitBlob": "7aca7ac7b6517dc9131fe455673cd4b8e59d71a2"
+        },
+        {
+          "path": "assets/browserfs.min.js",
+          "bytes": 233417,
+          "sha256": "b10cdc6dbf90a46801516a81d7ebc4b79b8389af13fa424d02068896c39bbd45",
+          "gitBlob": "4c61c58f0cb99565d0130aef6943139b24d05aa6"
+        },
+        {
+          "path": "assets/doom.raw",
+          "bytes": 6291456,
+          "sha256": "ce61389468c9012360ab8cf3f8994ae1d1ac73071f252bd2b1c054dd7ac910b9",
+          "gitBlob": "a3d1732268b51136513716a9d09ef259ad342b7a"
+        },
+        {
+          "path": "assets/dropbox.min.js",
+          "bytes": 59867,
+          "sha256": "c93110e9e622a990869822a541559b7e314b78437f408b67ebda1ebba7bf776f",
+          "gitBlob": "8e9ad50e383c6ee4382b08873efcc5456b0ca1bd"
+        },
+        {
+          "path": "assets/favicon.ico",
+          "bytes": 1082,
+          "sha256": "a6b0f1b17a72894c97fa2ae848bf2c7d95167171cfdee110a261ac6aa8040998",
+          "gitBlob": "858a707523f540b16b6bd2cd79d8e870e5be524e"
+        },
+        {
+          "path": "assets/index.html",
+          "bytes": 1551,
+          "sha256": "b83bf24e26b5f125ddb2d8512f60081da6a48a7d9cf106f2111ce5428a89387f",
+          "gitBlob": "a619fe935167a90f849f67b5446cd969bc769207"
+        },
+        {
+          "path": "assets/jsdosbox/clear.cache.gif",
+          "bytes": 43,
+          "sha256": "afe0dcfca292a0fae8bce08a48c14d3e59c9d82c6052ab6d48a22ecc6c48f277",
+          "gitBlob": "e565824aafafe632011b281cba976baf8b3ba89a"
+        },
+        {
+          "path": "assets/jsdosbox/gwt/clean/clean.css",
+          "bytes": 24581,
+          "sha256": "f3cec71cdcc2906a486c135a199991d139419548b643234763f2cd2d5eebd1c5",
+          "gitBlob": "3e26b8a1330745ce5741cbf50f7a4743cbcd9a22"
+        },
+        {
+          "path": "assets/jsdosbox/gwt/clean/clean_rtl.css",
+          "bytes": 24609,
+          "sha256": "e63845d7a2236777a560cbcf81c509261c9f5fd291beee06d6c7ac03025f5dc6",
+          "gitBlob": "946ad9744a5a92b1b63a4a541064f2e4b00a4f4f"
+        },
+        {
+          "path": "assets/jsdosbox/gwt/clean/images/circles.png",
+          "bytes": 1492,
+          "sha256": "066cec77658c65cc046f513bb469ec16c380212ba003e2388f2c53eb1c00a6b0",
+          "gitBlob": "2a84b9c32066c484aaa8ad28c0e6f3ff77cd072c"
+        },
+        {
+          "path": "assets/jsdosbox/gwt/clean/images/corner.png",
+          "bytes": 1140,
+          "sha256": "2a751ce4e39401432301f7387970fe773fbe82632e2b96617a1304d8961e64d7",
+          "gitBlob": "51aa4582aa3bd35c0178c337f83bf75e6b9024cf"
+        },
+        {
+          "path": "assets/jsdosbox/gwt/clean/images/hborder.png",
+          "bytes": 1995,
+          "sha256": "0f1ec9292bec78c780d8a05c3ab517c492ddec308592ac3118f3f2b982518fd6",
+          "gitBlob": "ec58ae6126a0f189b14bcaaf06a8cfebaaacffe3"
+        },
+        {
+          "path": "assets/jsdosbox/gwt/clean/images/thumb_horz.png",
+          "bytes": 222,
+          "sha256": "92e4a658ce9ad46acca6442f175aed1f1f0ad0d5e35d3085938056fccd8d4f58",
+          "gitBlob": "b43e683e1fc8ff563a0e90c465ed6bf0c12c3924"
+        },
+        {
+          "path": "assets/jsdosbox/gwt/clean/images/thumb_vertical.png",
+          "bytes": 231,
+          "sha256": "374eab3d5031ad1f82db099b574bff32360c94100298e173bf8d6253b5637901",
+          "gitBlob": "bd57f594ac98980f6eda313abba3f4ed1bed2ae6"
+        },
+        {
+          "path": "assets/jsdosbox/gwt/clean/images/vborder.png",
+          "bytes": 298,
+          "sha256": "00dd918eed02e681d52b9e2c458221e9c1b3c17d1c8a1c938129bb28f0adc94e",
+          "gitBlob": "6840d11a1227e163a012e526e821babed6736814"
+        },
+        {
+          "path": "assets/jsdosbox/jsdosbox.nocache.js",
+          "bytes": 1745429,
+          "sha256": "43c1b6505fc947183fd07bcf8cbb23df3573051e6dcc2739e1cd012fa7c29093",
+          "gitBlob": "2fd20390ddf36fef7c1e8ab97de3bf6387622a81"
+        },
+        {
+          "path": "assets/oauth_receiver.html",
+          "bytes": 320,
+          "sha256": "f9e4f4602f0d0bccced82de5f261f7a673c38c231f2922a66878f2d20f7a194c",
+          "gitBlob": "7b91c46af13c09cea336166881728db6a6741ef1"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 234,
+          "sha256": "c92e4ff27bc9285d9c2b70d24784258c831c307f1d9bfad33cdd9845656850f5",
+          "gitBlob": "e69b2d5d5dddb9755e44e6104f91b569c3925516"
+        }
+      ]
+    },
+    "M48": {
+      "directory": "chat-api",
+      "manifest": {
+        "displayName": "Chat-api",
+        "version": null,
+        "schemaVersion": null,
+        "permissions": [
+          "EXCHANGE_MESSAGES_WITH_FRIENDS"
+        ],
+        "launchable": true,
+        "folderAction": null,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 2,
+      "literalHttpHosts": [],
+      "files": [
+        {
+          "path": "assets/index.html",
+          "bytes": 9269,
+          "sha256": "c311c2bd781cc3a04418d4a809483c179d33db4aea76ad7eba1cddd29f2629f5",
+          "gitBlob": "cd879bcd656fab74d2aee600cf3572ac5dd3b7f6"
+        },
+        {
+          "path": "assets/paper-plane.png",
+          "bytes": 552,
+          "sha256": "93ed2c32146382c23068baaf7668a7ecdfd380e050d9e3deb3818c120b839bc7",
+          "gitBlob": "affde77e590d27a5ecdddc6cbc0e030a6982e2fb"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 166,
+          "sha256": "8d0eaf37a903547adcc09d28480099a9eed0147683af5e91ec5d4a3f0bae53c9",
+          "gitBlob": "a7e24d6e09180cc2dff03623ab18bee752dfd55f"
+        }
+      ]
+    },
+    "M49": {
+      "directory": "file-picker",
+      "manifest": {
+        "displayName": "file picker",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": null,
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 2,
+      "literalHttpHosts": [],
+      "files": [
+        {
+          "path": "assets/index.html",
+          "bytes": 1097,
+          "sha256": "fd736e3c8709281e7b2138da4d5140db201ee0d410d732a6294ed5747a0d93b7",
+          "gitBlob": "8be908edc257118d3eef6d90503a42212c15d207"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 179,
+          "sha256": "b0f1aac937b137c76b81f823067f2b9ef41f1ecb8d24df38f0617a19bd3a4d2b",
+          "gitBlob": "12314632ebb33aa08847ebaf8f4c204410434f1f"
+        }
+      ]
+    },
+    "M50": {
+      "directory": "folder-picker",
+      "manifest": {
+        "displayName": "folder picker",
+        "version": "1.0.0",
+        "schemaVersion": null,
+        "permissions": [
+          "READ_CHOSEN_FOLDER"
+        ],
+        "launchable": true,
+        "folderAction": false,
+        "libraryFolders": null,
+        "fileExtensions": null,
+        "fileTypes": null,
+        "mimeTypes": null
+      },
+      "licenseFilePaths": [],
+      "textFilesScanned": 2,
+      "literalHttpHosts": [],
+      "files": [
+        {
+          "path": "assets/index.html",
+          "bytes": 1572,
+          "sha256": "e567496d64af7e8bb67cc731c4c3c6e41026b0973b8d806ab1dc06d28a1e4674",
+          "gitBlob": "ce357040e6eb76b90bec5d128d79a8b9180aad28"
+        },
+        {
+          "path": "peergos-app.json",
+          "bytes": 229,
+          "sha256": "4add6cb1f30965784561d77bf5295c0e620719a490cc0e5834d4a021e8ee924f",
+          "gitBlob": "9e8eff7847bd8ab6ac7fcbd4afd7afe42f0487b8"
+        }
+      ]
+    }
+  }
+}
