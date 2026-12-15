@@ -541,7 +541,7 @@ index ffeea5d..4e92774 100644
  	},
  };
 diff --git a/src/components/sandbox/AppSandbox.vue b/src/components/sandbox/AppSandbox.vue
-index b14e009..7ca768c 100644
+index b14e009..1e02223 100644
 --- a/src/components/sandbox/AppSandbox.vue
 +++ b/src/components/sandbox/AppSandbox.vue
 @@ -1,8 +1,9 @@
@@ -594,7 +594,7 @@ index b14e009..7ca768c 100644
  
  module.exports = {
  	mixins:[mixins, downloaderMixins, router, sandboxMixin, sandboxResponses, launcherMixin, contactsMixin, UriDecoder, offlineMixin, errorsMixin],
-@@ -205,6 +212,16 @@ module.exports = {
+@@ -205,6 +212,17 @@ module.exports = {
      },
      data: function() {
          return {
@@ -604,6 +604,7 @@ index b14e009..7ca768c 100644
 +            guuuNavigationTimer: null,
 +            guuuNavigationSequence: 0,
 +            guuuNavigationRequest: null,
++            guuuNavigationTarget: null,
 +            guuuQueuedExit: false,
 +            guuuExitTimer: null,
 +            guuuExitSequence: 0,
@@ -611,7 +612,7 @@ index b14e009..7ca768c 100644
              showSpinner: false,
              spinnerMessage: '',
              startedAt: Date.now(),
-@@ -348,6 +365,10 @@ module.exports = {
+@@ -348,6 +366,10 @@ module.exports = {
          }
      },
      computed: {
@@ -622,7 +623,7 @@ index b14e009..7ca768c 100644
          ...Vuex.mapState([
              'quotaBytes',
              'usageBytes',
-@@ -367,12 +388,14 @@ module.exports = {
+@@ -367,12 +389,14 @@ module.exports = {
          }
      },
      // openedAt: when the user asked, if what opens it looked something up first
@@ -638,7 +639,7 @@ index b14e009..7ca768c 100644
          this.keepAccessOnClose();
          window.removeEventListener('message', this.messageHandler);
          window.removeEventListener("resize", this.resizeHandler);
-@@ -500,6 +523,57 @@ module.exports = {
+@@ -500,6 +524,59 @@ module.exports = {
          }
      },
      methods: {
@@ -678,10 +679,12 @@ index b14e009..7ca768c 100644
 +                this.guuuQueuedNavigation = null;
 +                const requestId = ++this.guuuNavigationSequence;
 +                this.guuuNavigationRequest = requestId;
++                this.guuuNavigationTarget = id;
 +                clearTimeout(this.guuuNavigationTimer);
 +                this.guuuNavigationTimer = setTimeout(() => {
 +                    if (this.guuuNavigationRequest !== requestId) return;
 +                    this.guuuNavigationRequest = null;
++                    this.guuuNavigationTarget = null;
 +                    this.showError('Le module ne répond pas. Réessayez après son ouverture.');
 +                }, 20000);
 +                iframe.contentWindow.postMessage({type: 'guuu-navigate', module: id, requestId}, this.frameDomain());
@@ -696,7 +699,7 @@ index b14e009..7ca768c 100644
          getMailboxPropertiesFile: function() {
              let that = this;
              let filePath = peergos.client.PathUtils.directoryToPath([this.mailboxFolderPrefix, this.MAILBOX_CONFIG_FILENAME]);
-@@ -695,11 +769,25 @@ module.exports = {
+@@ -695,11 +772,25 @@ module.exports = {
                  console.log('App configured as NOT a FolderAction, but Path is a folder!');
                  return false;
              }
@@ -724,7 +727,7 @@ index b14e009..7ca768c 100644
                  if (!this.permissionsMap.get(this.PERMISSION_READ_CHOSEN_FOLDER)) {
                      console.log('App configured as a FolderAction, but permission READ_CHOSEN_FOLDER not set!');
                      return false;
-@@ -767,7 +855,42 @@ module.exports = {
+@@ -767,7 +858,45 @@ module.exports = {
                  that.closeSandbox();
              } else {
                  if ((e.origin === "null" || e.origin === that.frameDomain()) && e.source === iframe.contentWindow) {
@@ -738,15 +741,18 @@ index b14e009..7ca768c 100644
 +                        }
 +                    } else if (e.origin === that.frameDomain() && that.inline && that.isGuuuSuite &&
 +                               e.data?.action === 'guuu-navigate-pending' &&
-+                               that.guuuNavigationRequest !== null && e.data.requestId === that.guuuNavigationRequest) {
++                               that.guuuNavigationRequest !== null && e.data.requestId === that.guuuNavigationRequest &&
++                               e.data.module === that.guuuNavigationTarget) {
 +                        clearTimeout(that.guuuNavigationTimer);
 +                        that.guuuNavigationTimer = null;
 +                    } else if (e.origin === that.frameDomain() && that.inline && that.isGuuuSuite &&
 +                               e.data?.action === 'guuu-navigate-result' && typeof e.data.allowed === 'boolean' &&
-+                               that.guuuNavigationRequest !== null && e.data.requestId === that.guuuNavigationRequest) {
++                               that.guuuNavigationRequest !== null && e.data.requestId === that.guuuNavigationRequest &&
++                               e.data.module === that.guuuNavigationTarget) {
 +                        clearTimeout(that.guuuNavigationTimer);
 +                        that.guuuNavigationTimer = null;
 +                        that.guuuNavigationRequest = null;
++                        that.guuuNavigationTarget = null;
 +                        // The next document announces itself when its scripts are ready.
 +                        if (e.data.allowed && e.data.module !== that.guuuCurrentModule) that.guuuReady = false;
 +                    } else if (e.origin === that.frameDomain() && that.inline && that.isGuuuSuite &&
@@ -768,7 +774,7 @@ index b14e009..7ca768c 100644
                          that.isIframeInitialised = true;
                      } else if (e.data.action == 'pageShown') {
                          that.pageShown = true;
-@@ -846,6 +969,10 @@ module.exports = {
+@@ -846,6 +975,10 @@ module.exports = {
                  let allowUnsafeEvalInCSP = that.permissionsMap.get(that.PERMISSION_CSP_UNSAFE_EVAL) != null;
                  let props = { appDevMode: appName === localAppDev, allowUnsafeEvalInCSP: allowUnsafeEvalInCSP, isPathWritable: that.isPathWritable(),
                      htmlAnchor: that.htmlAnchor == null ? "" : that.htmlAnchor, isAppGallery: that.isAppGalleryMode};
@@ -779,7 +785,7 @@ index b14e009..7ca768c 100644
                  let func = function() {
                      that.postMessage({type: 'init', appName: appName, appPath: that.appPath,
                      allowBrowsing: that.browserMode, theme: theme, chatId: that.currentChatId,
-@@ -4578,4 +4705,15 @@ module.exports = {
+@@ -4578,4 +4711,15 @@ module.exports = {
  }
  </script>
  <style>
