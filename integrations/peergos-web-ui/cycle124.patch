@@ -86,7 +86,7 @@ index 35c24e74ef89bc8b21182deb0eb001ca64c35285..6dfce476d7ad7487002b8b495564cc26
 \ No newline at end of file
 +}
 diff --git a/src/components/App.vue b/src/components/App.vue
-index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b8837148260 100644
+index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..280aee7b8e5df4a95d6007479196a2e18f93de6c 100644
 --- a/src/components/App.vue
 +++ b/src/components/App.vue
 @@ -9,7 +9,8 @@
@@ -99,7 +99,7 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
  
  		<!-- needs restyle -->
  		<section v-if="isSecretLink && this.context == null">
-@@ -115,12 +116,12 @@
+@@ -115,12 +116,19 @@
  		<!-- Main view container -->
  		<section class="content" :class="{ 'sidebar-margin': isSidebarOpen }" v-if="isLoggedIn || isSecretLink">
  			<!-- App views (pages) ex-filesystem-->
@@ -109,33 +109,42 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
 -					v-if="isLoggedIn || isSecretLink"
 -					:is="currentView"
 -				/>
-+			<AppSandbox v-if="guuuSidebarOpen && isLoggedIn" ref="guuuSandbox" :inline="true"
-+                :sandboxAppName="guuuAppName" :guuuModule="guuuInitialModule"
-+                @guuu-module-change="guuuActiveModule = $event" @guuu-exit-result="finishNativeView"
-+                @hide-app-sandbox="resetGuuuView" />
++            <template v-if="guuuSidebarOpen && isLoggedIn">
++                <header class="guuu-mobile-header">
++                    <AppButton class="mobile-menu--trigger" size="small" round icon="dot-menu"
++                               aria-label="Open menu" :aria-expanded="isSidebarOpen"
++                               @click="$store.commit('TOGGLE_SIDEBAR')" />
++                </header>
++                <AppSandbox ref="guuuSandbox" :inline="true"
++                    :sandboxAppName="guuuAppName" :guuuModule="guuuInitialModule"
++                    @guuu-module-change="guuuActiveModule = $event" @guuu-exit-result="finishNativeView"
++                    @hide-app-sandbox="resetGuuuView" />
++            </template>
 +            <transition v-else name="fade" mode="out-in">
 +				<component ref="appView" v-if="isLoggedIn || isSecretLink" :is="currentView" />
  			</transition>
  		</section>
  
-@@ -191,6 +192,8 @@ const Sync = require("../views/Sync.vue");
+@@ -191,6 +199,9 @@ const Sync = require("../views/Sync.vue");
  const Mount = require("../views/Mount.vue");
  
  const ServerMessages = require("./ServerMessages.vue");
++const AppButton = require("./AppButton.vue");
 +const AppSandbox = require("./sandbox/AppSandbox.vue");
 +const guuuSuite = require("../guuu-suite.js");
  
  const routerMixins = require("../mixins/router/index.js");
  const launcherMixin = require("../mixins/launcher/index.js");
-@@ -200,6 +203,7 @@ const i18n = require("../i18n/index.js");
+@@ -200,6 +211,8 @@ const i18n = require("../i18n/index.js");
  
  module.exports = {
  	components: {
++		AppButton,
 +		AppSandbox,
  		Toaster,
  	    AppIcon,
  		DialogClose,
-@@ -239,6 +243,11 @@ module.exports = {
+@@ -239,6 +252,11 @@ module.exports = {
  
  	data() {
  		return {
@@ -147,7 +156,7 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
  		    token: "",
                      showLinkPassword: false,
                      // the reason a secret link could not be opened, shown in place of the loading page
-@@ -299,6 +308,11 @@ module.exports = {
+@@ -299,6 +317,11 @@ module.exports = {
  	mixins: [routerMixins, sandboxAppMixins, launcherMixin, i18n, localServer, UriDecoder, offlineMixin],
  
  	watch: {
@@ -159,7 +168,7 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
  	    offline(isOffline) {
  		clearTimeout(this.offlineProbeTimer);
  		if (! isOffline)
-@@ -382,6 +396,36 @@ module.exports = {
+@@ -382,6 +405,36 @@ module.exports = {
      },
  
  	methods: {
@@ -196,6 +205,28 @@ index 17cdbb318736e8027ab2b77a4f6b7b54d14e39a2..30605b68cb553096cd5be08efcb96b88
          onCoarsePointerChange(e) {
              this.$store.commit("SET_COARSE_POINTER", e.matches);
          },
+@@ -940,6 +993,21 @@ section.login-register .demo-warning a {
+ 	text-decoration: underline;
+ }
+ 
++.guuu-mobile-header { display: none; }
++
++@media screen and (max-width: 1024px) {
++    .guuu-mobile-header {
++        display: flex;
++        align-items: center;
++        justify-content: flex-end;
++        height: 64px;
++        padding: 0 16px;
++        background: var(--bg);
++        border-bottom: 1px solid var(--border-color);
++    }
++    section.content .guuu-inline { height: calc(100dvh - 64px); }
++}
++
+ section.content {
+ 	position: relative;
+ 	right: 0;
 diff --git a/src/components/navigation/AppNavigation.vue b/src/components/navigation/AppNavigation.vue
 index fbea48061e6919c07d87d87c9b796d46cd02686e..fd8202ba92058416ea1fc1d9999f4faf390a4e10 100644
 --- a/src/components/navigation/AppNavigation.vue
