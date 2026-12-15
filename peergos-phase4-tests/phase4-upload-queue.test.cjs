@@ -142,21 +142,16 @@ test('Media Center presents the folder uploader without changing the existing ex
     'uploads do not trigger a scan for every file');
 });
 
-test('upload introduction describes the 30% event-loop duty cycle without promising a CPU quota', () => {
+test('upload introduction explains bounded cooperative pacing and network wait', () => {
   const html = read('peergos-mediacenter/assets/index.html');
   const match = html.match(/<p\s+class=["']upload-intro["']>([\s\S]*?)<\/p>/i);
   assert.ok(match, 'the upload introduction is present');
   const intro = match[1];
-
-  assert.match(intro, /au plus 30\s*%/i, 'the displayed active-time cap is 30 percent');
-  assert.doesNotMatch(intro, /50\s*%/i, 'the stale 50-percent cap is not displayed');
-  assert.match(intro, /retard de la boucle JavaScript, un signal indirect/i,
-    'the observed signal is described as indirect');
-  assert.match(intro, /ni un quota CPU/i, 'the duty cycle is not called a CPU quota');
-  assert.match(intro, /(?:ni une mesure|ne mesure pas) du CPU global/i,
-    'the copy disclaims host CPU measurement');
-  assert.match(intro, /ne garantit aucun plafond de consommation/i,
-    'the copy makes no CPU-consumption guarantee');
+  assert.match(intro, /un par un/i, 'transfers remain sequential');
+  assert.match(intro, /1 Mio maximum/i, 'the technical block limit is visible');
+  assert.match(intro, /temps passé à attendre le réseau est déduit/i, 'network time is accounted for');
+  assert.match(intro, /25 ms/, 'the cooperative wait is bounded');
+  assert.match(intro, /ni chargées intégralement en mémoire ni converties/i);
 });
 
 test('upload queue avoids full-file reads and range recovery uses bounded windows', () => {
@@ -712,3 +707,59 @@ test('a failed chunk is retryable only after range verification confirms the ack
   assert.equal(queue.getItems().find((item) => item.id === entry.id).status, 'done');
 });
 
+
+test('network wait counts toward pacing and never causes an additional upload delay', async () => {
+  let clock = 0;
+  let activeRequests = 0;
+  let maxActiveRequests = 0;
+  const sleeps = [];
+  const writes = [];
+  const { queue } = makeQueue({
+    now: () => clock,
+    sleep: async (ms) => { sleeps.push(ms); clock += ms; },
+    fetchImpl: async (_url, request) => {
+      activeRequests += 1;
+      maxActiveRequests = Math.max(maxActiveRequests, activeRequests);
+      writes.push({ method: request.method, size: request.body.size });
+      clock += 750;
+      await Promise.resolve();
+      activeRequests -= 1;
+      return okResponse(request.method === 'PUT' ? 201 : 204);
+    },
+  });
+  const file = fakeFile('Library/network-bound.mp4', MAX_CHUNK * 2 + 17, 'video/mp4');
+  queue.enqueue([file]);
+  await queue.start(testGrant());
+  assert.equal(queue.getItems()[0].status, 'done');
+  assert.equal(maxActiveRequests, 1, 'a new chunk never starts before the previous acknowledgement');
+  assert.deepEqual(writes.map((entry) => entry.method), ['PUT', 'PATCH', 'PATCH']);
+  assert.deepEqual(writes.map((entry) => entry.size), [MAX_CHUNK, MAX_CHUNK, 17]);
+  assert.deepEqual(sleeps, [], 'network time already exceeds the pacing target');
+  assert.equal(queue.getState().chunkSize, MAX_CHUNK);
+});
+
+test('a late visible timer cannot permanently shrink chunks or the effective duty cycle', async () => {
+  let clock = 0;
+  const sleeps = [];
+  const writes = [];
+  const { queue } = makeQueue({
+    now: () => clock,
+    document: { hidden: false, visibilityState: 'visible' },
+    onCheckpoint: (reason) => { if (reason === 'upload-attempt') clock += 5; },
+    sleep: async (ms) => { sleeps.push(ms); clock += ms + 120; },
+    fetchImpl: async (_url, request) => {
+      writes.push(request.body.size);
+      return okResponse(request.method === 'PUT' ? 201 : 204);
+    },
+  });
+  const before = queue.getState();
+  queue.enqueue([fakeFile('Library/timer-lag.mkv', MAX_CHUNK * 3 + 1, 'video/x-matroska')]);
+  await queue.start(testGrant());
+  const after = queue.getState();
+  assert.equal(queue.getItems()[0].status, 'done');
+  assert.ok(sleeps.length > 0, 'synthetic synchronous work invokes cooperative yielding');
+  assert.ok(sleeps.every((ms) => ms > 0 && ms <= 25), 'each yield is bounded');
+  assert.equal(after.chunkSize, before.chunkSize);
+  assert.equal(after.effectiveUploadDutyCyclePercent, before.effectiveUploadDutyCyclePercent);
+  assert.deepEqual(writes, [MAX_CHUNK, MAX_CHUNK, MAX_CHUNK, 1]);
+});
