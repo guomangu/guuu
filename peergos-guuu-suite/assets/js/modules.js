@@ -6,19 +6,11 @@
   'use strict';
 
   const modules = Object.freeze([
-    Object.freeze({ id: 'peergos-mediacenter', title: 'Media Center', icon: '▶', category: 'Médias', description: 'Films, séries et musique dans votre bibliothèque.', extensions: ['mp4', 'webm', 'mkv', 'mp3', 'flac', 'ogg', 'm4a'], folderAction: false }),
-    Object.freeze({ id: 'peergos-pdf-studio', title: 'PDF Studio', icon: '▤', category: 'Documents', description: 'Fusionnez, extrayez, tournez et signez vos PDF.', extensions: ['pdf'], folderAction: false }),
-    Object.freeze({ id: 'peergos-kanban', title: 'Kanban', icon: '▥', category: 'Organisation', description: 'Organisez vos tâches et vos listes.', extensions: ['kanban'], folderAction: false }),
-    Object.freeze({ id: 'peergos-clip-studio', title: 'Clip Studio', icon: '✂', category: 'Médias', description: 'Préparez vos opérations de découpe et conversion.', extensions: ['mp4', 'webm', 'mkv', 'avi', 'mov'], folderAction: false }),
-    Object.freeze({ id: 'peergos-calendar-view', title: 'Agenda', icon: '▦', category: 'Organisation', description: 'Consultez et gérez vos calendriers iCalendar.', extensions: ['ics'], folderAction: false }),
-    Object.freeze({ id: 'peergos-podcaster', title: 'Podcaster', icon: '♫', category: 'Médias', description: 'Écoutez vos livres audio et retrouvez votre progression.', extensions: ['m4b', 'mp3', 'ogg', 'opus', 'm4a'], folderAction: true }),
+    Object.freeze({ id: 'peergos-mediacenter', title: 'Media Center', icon: '▶', category: 'Médias', description: 'Films, séries et musique dans votre bibliothèque.', extensions: ['mp4', 'webm', 'mkv', 'mp3', 'flac', 'ogg', 'm4a'], folderAction: true }),
     Object.freeze({ id: 'peergos-comic-reader', title: 'Comics & Manga', icon: '▧', category: 'Lecture', description: 'Lisez vos archives CBZ et ZIP.', extensions: ['cbz', 'zip'], folderAction: false }),
-    Object.freeze({ id: 'peergos-wiki', title: 'Wiki', icon: '✎', category: 'Documents', description: 'Parcourez, recherchez et éditez vos notes Markdown.', extensions: ['md', 'markdown'], folderAction: true }),
   ]);
   const moduleIds = new Set(modules.map((item) => item.id));
   const mediaCenterId = 'peergos-mediacenter';
-  const wikiId = 'peergos-wiki';
-  const transientModules = new Set(['peergos-pdf-studio', 'peergos-clip-studio']);
 
   function asParams(search) {
     if (search instanceof URLSearchParams) return new URLSearchParams(search);
@@ -154,17 +146,6 @@
       const guard = currentWindow && currentWindow.MediaCenterUploadNavigation;
       if (!guard || typeof guard.navigateFromShell !== 'function') return false;
       return Boolean(await guard.navigateFromShell(action, confirmAction));
-    }
-    if (currentId === wikiId) {
-      const lifecycle = currentWindow && currentWindow.GUUUModuleLifecycle;
-      if (!lifecycle || typeof lifecycle.navigateFromShell !== 'function') return false;
-      return Boolean(await lifecycle.navigateFromShell(action, confirmAction));
-    }
-    if (transientModules.has(currentId)) {
-      const confirm = typeof confirmAction === 'function' ? confirmAction : (root && typeof root.confirm === 'function' ? root.confirm.bind(root) : () => false);
-      const module = modules.find((item) => item.id === currentId);
-      const message = `${module ? module.title : 'Ce module'} contient des résultats ou des sélections locaux. Exportez ou enregistrez tout ce que vous souhaitez garder avant de le quitter. Continuer ?`;
-      if (!await confirm(message)) return false;
     }
     action();
     return true;
