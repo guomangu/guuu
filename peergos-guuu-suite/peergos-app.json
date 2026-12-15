@@ -1,17 +1,29 @@
 {
   "schemaVersion": 1,
   "displayName": "Peergos_GUUU",
-  "version": "1.0.4-cycle125",
-  "description": "Suite unifiée de huit outils privés dans Peergos.",
+  "version": "1.0.5-active2",
+  "description": "Suite privée Media Center et lecteur de comics dans Peergos.",
   "author": "guuu",
   "launchable": true,
   "folderAction": true,
   "libraryFolders": true,
   "fileExtensions": [
-    "avi", "cbz", "flac", "ics", "kanban", "markdown", "md", "m4a", "m4b", "mkv", "mov", "mp3", "mp4", "ogg", "opus", "pdf", "webm", "zip"
+    "cbz",
+    "flac",
+    "m4a",
+    "mkv",
+    "mp3",
+    "mp4",
+    "ogg",
+    "webm",
+    "zip"
   ],
-  "fileTypes": ["audio", "text", "video"],
-  "mimeTypes": ["application/pdf", "text/calendar"],
-  "newFileExtensions": [{ "extension": "kanban", "name": "Tableau Kanban" }],
-  "permissions": ["READ_CHOSEN_FOLDER", "EDIT_CHOSEN_FILE", "STORE_APP_DATA"]
+  "fileTypes": [
+    "audio",
+    "video"
+  ],
+  "permissions": [
+    "READ_CHOSEN_FOLDER",
+    "STORE_APP_DATA"
+  ]
 }

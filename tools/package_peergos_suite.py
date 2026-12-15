@@ -35,14 +35,13 @@ SUITE_FILES = (
     "assets/js/native-navigation.js",
     "assets/css/native-navigation.css",
 )
-SUITE_PERMISSIONS = frozenset({"READ_CHOSEN_FOLDER", "EDIT_CHOSEN_FILE", "STORE_APP_DATA"})
-SUITE_EXTENSIONS = frozenset({
-    "avi", "cbz", "flac", "ics", "kanban", "markdown", "md", "m4a", "m4b",
-    "mkv", "mov", "mp3", "mp4", "ogg", "opus", "pdf", "webm", "zip",
-})
-SUITE_FILE_TYPES = frozenset({"audio", "text", "video"})
-SUITE_MIME_TYPES = frozenset({"application/pdf", "text/calendar"})
-MODULES = app_bundle.EXPECTED_APPS
+# Only these modules are distributed in the active suite. The individual app
+# packager retains the historical modules for independent releases.
+MODULES = ("peergos-mediacenter", "peergos-comic-reader")
+SUITE_PERMISSIONS = frozenset({"READ_CHOSEN_FOLDER", "STORE_APP_DATA"})
+SUITE_EXTENSIONS = frozenset({"cbz", "flac", "m4a", "mkv", "mp3", "mp4", "ogg", "webm", "zip"})
+SUITE_FILE_TYPES = frozenset({"audio", "video"})
+SUITE_MIME_TYPES = frozenset()
 MAX_SUITE_BYTES = 1024 * 1024 * 1024
 DISPLAY_NAME = "Peergos_GUUU"
 
@@ -110,7 +109,7 @@ def _load_suite_manifest(path: Path) -> dict[str, Any]:
     permissions = data.get("permissions")
     if (not isinstance(permissions, list) or not all(isinstance(item, str) for item in permissions)
             or len(permissions) != len(set(permissions)) or frozenset(permissions) != SUITE_PERMISSIONS):
-        raise BundleError("The unified app must request exactly the three permissions used by its modules.")
+        raise BundleError("The unified app must request exactly the permissions used by its active modules.")
     extensions = data.get("fileExtensions")
     if (not isinstance(extensions, list) or not all(
             isinstance(item, str) and re.fullmatch(r"[a-z0-9][a-z0-9.+-]{0,20}", item) for item in extensions)
@@ -127,8 +126,8 @@ def _load_suite_manifest(path: Path) -> dict[str, Any]:
             or len(file_types) != len(set(file_types)) or frozenset(file_types) != SUITE_FILE_TYPES):
         raise BundleError("The unified app fileTypes do not match the reviewed union of module types.")
     new_extensions = data.get("newFileExtensions", [])
-    if new_extensions != [{"extension": "kanban", "name": "Tableau Kanban"}]:
-        raise BundleError("The unified app must preserve the Kanban new-file action.")
+    if new_extensions != []:
+        raise BundleError("The active suite must not register additional new-file actions.")
     return data
 
 
@@ -268,9 +267,10 @@ def _validate_suite_assets(root: Path, manifest: dict[str, Any], files: tuple[st
 
     modules_file = root / "assets/js/modules.js"
     modules_source = modules_file.read_text(encoding="utf-8")
-    for module in MODULES:
-        if f'"{module}"' not in modules_source and f"'{module}'" not in modules_source:
-            raise BundleError("The suite module map does not include every installed module.")
+    for source in (modules_source, (root / "assets/js/native-navigation.js").read_text(encoding="utf-8")):
+        ids = set(re.findall(r"""['"](peergos-[a-z0-9-]+)['"]""", source))
+        if ids != set(MODULES):
+            raise BundleError("The suite module map and navigation must contain exactly the active modules.")
     if "modules/" not in modules_source or "assets/index.html" not in modules_source:
         raise BundleError("The suite module map must resolve each local module entry point.")
     if manifest.get("appIcon") is not None:
@@ -384,8 +384,8 @@ def build_bundle(source_root: Path, output_dir: Path) -> dict[str, object]:
     media_config = _public_config(project)
     media_config_bytes = media_config.encode("utf-8")
     generated_assets = [
-        ("peergos-mediacenter", app_bundle.GENERATED_ASSETS["peergos-mediacenter"]),
-        ("peergos-clip-studio", app_bundle.GENERATED_ASSETS["peergos-clip-studio"]),
+        (module, app_bundle.GENERATED_ASSETS[module])
+        for module in MODULES if module in app_bundle.GENERATED_ASSETS
     ]
     for module, generated_path in generated_assets:
         relative = generated_path

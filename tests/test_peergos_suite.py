@@ -43,25 +43,12 @@ permission_audit = load_module(
     "guuu_peergos_permission_audit", TOOLS_DIR / "audit_peergos_permissions.py"
 )
 
-MODULES = (
-    "peergos-mediacenter",
-    "peergos-pdf-studio",
-    "peergos-kanban",
-    "peergos-clip-studio",
-    "peergos-calendar-view",
-    "peergos-podcaster",
-    "peergos-comic-reader",
-    "peergos-wiki",
-)
-EXPECTED_PERMISSIONS = {"READ_CHOSEN_FOLDER", "EDIT_CHOSEN_FILE", "STORE_APP_DATA"}
-EXPECTED_EXTENSIONS = {
-    "avi", "cbz", "flac", "ics", "kanban", "markdown", "md", "m4a", "m4b",
-    "mkv", "mov", "mp3", "mp4", "ogg", "opus", "pdf", "webm", "zip",
-}
+MODULES = ("peergos-mediacenter", "peergos-comic-reader")
+EXPECTED_PERMISSIONS = {"READ_CHOSEN_FOLDER", "STORE_APP_DATA"}
+EXPECTED_EXTENSIONS = {"cbz", "flac", "m4a", "mkv", "mp3", "mp4", "ogg", "webm", "zip"}
 API_BASE = "https://api.example.test/peergos-api/v0"
 GENERATED_MEDIA_ASSETS = {
     "peergos-mediacenter": "assets/js/media-limits.generated.js",
-    "peergos-clip-studio": "assets/js/media-limits.generated.js",
 }
 
 
@@ -91,8 +78,13 @@ def copy_synthetic_source(source_root: Path, destination: Path) -> None:
     """Copy only the public suite inputs; never copy .env or Peergos state."""
     destination.mkdir()
     shutil.copytree(source_root / "peergos-guuu-suite", destination / "peergos-guuu-suite")
-    for app in MODULES:
-        shutil.copytree(source_root / app, destination / app)
+    for app in permission_audit.EXPECTED_PERMISSIONS:
+        if app in MODULES:
+            shutil.copytree(source_root / app, destination / app)
+        else:
+            (destination / app).mkdir()
+            shutil.copy2(source_root / app / "peergos-app.json", destination / app / "peergos-app.json")
+            shutil.copytree(source_root / app / "assets/js", destination / app / "assets/js")
     shutil.copy2(source_root / ".env.example", destination / ".env.example")
     shutil.copy2(source_root / "PEERGOS_SUITE_INSTALL.md", destination / "PEERGOS_SUITE_INSTALL.md")
     if (destination / ".env").exists() or (destination / "peergos-data").exists():
@@ -147,7 +139,7 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
                               "the initially hidden module frame must load without viewport activation")
 
     def test_bundle_contains_one_native_launcher_app_with_exact_permissions(self):
-        self.assertEqual(self.first_result["module_count"], 8)
+        self.assertEqual(self.first_result["module_count"], 2)
         self.assertEqual(self.first_result["modules"], list(MODULES))
         self.assertEqual(self.app_dir, self.first / "upload" / "peergos-guuu-suite")
         self.assertEqual(
@@ -168,9 +160,10 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
         self.assertEqual(len(manifest["permissions"]), len(EXPECTED_PERMISSIONS))
         self.assertEqual(set(manifest["fileExtensions"]), EXPECTED_EXTENSIONS)
         self.assertEqual(len(manifest["fileExtensions"]), len(EXPECTED_EXTENSIONS))
-        self.assertEqual(set(manifest.get("mimeTypes", [])), {"application/pdf", "text/calendar"})
-        self.assertEqual(set(manifest.get("fileTypes", [])), {"audio", "text", "video"})
-        self.assertEqual(len(manifest["fileTypes"]), 3)
+        self.assertEqual(set(manifest.get("mimeTypes", [])), set())
+        self.assertNotIn("newFileExtensions", manifest)
+        self.assertEqual(set(manifest.get("fileTypes", [])), {"audio", "video"})
+        self.assertEqual(len(manifest["fileTypes"]), 2)
         self.assertTrue((self.app_dir / "assets/index.html").is_file())
         self.assertEqual(
             (self.first / "INSTALLATION.md").read_bytes(),
@@ -198,14 +191,9 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(self.first_result["file_count"], len(actual))
 
-        required_vendors = (
-            "peergos-pdf-studio/assets/vendor/pdf-lib.min.js",
-            "peergos-clip-studio/assets/vendor/ffmpeg/ffmpeg-core.wasm",
-            "peergos-clip-studio/assets/vendor/ffmpeg/FFMPEG-CORE-LICENSE.md",
-            "peergos-calendar-view/assets/vendor/ical.min.js",
-            "peergos-calendar-view/assets/vendor/fullcalendar.global.min.js",
-            "peergos-comic-reader/assets/vendor/jszip.min.js",
-        )
+        required_vendors = ("peergos-comic-reader/assets/vendor/jszip.min.js",)
+        module_dir = self.app_dir / "assets/modules"
+        self.assertEqual({path.name for path in module_dir.iterdir()}, set(MODULES))
         for relative in required_vendors:
             packaged = self.app_dir / "assets/modules" / relative
             self.assertTrue(packaged.is_file(), relative)
@@ -241,7 +229,7 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
             timeout=30,
         )
         self.assertEqual(cli.returncode, 0, msg=cli.stderr)
-        self.assertIn("Prepared one app with 8 modules", cli.stdout)
+        self.assertIn("Prepared one app with 2 modules", cli.stdout)
         self.assertEqual(tree_digest(self.first), tree_digest(cli_output))
         self.assertEqual(self.generated_source_before, {
             f"{module}/{relative}": (
@@ -307,6 +295,12 @@ class PeergosUnifiedSuiteBundleTests(unittest.TestCase):
 
         map_path = suite / "assets/js/modules.js"
         saved_map = map_path.read_bytes()
+        map_path.write_bytes(saved_map + b"\n// 'peergos-kanban'\n")
+        rejected_module = self.temp_root / "reject-removed-module"
+        with self.assertRaises(suite_bundle.BundleError):
+            suite_bundle.build_bundle(source, rejected_module)
+        self.assertFalse(rejected_module.exists())
+        map_path.write_bytes(saved_map)
         outside = self.temp_root / "outside-modules.js"
         outside.write_bytes(saved_map)
         map_path.unlink()
@@ -384,21 +378,30 @@ class PeergosUnifiedSuitePermissionAuditTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def test_audit_accepts_suite_permission_union_and_all_eight_sources(self):
+    def test_audit_accepts_active_suite_permission_union_and_all_sources(self):
         diagnostics = permission_audit.audit_permissions(self.root)
         self.assertEqual(diagnostics, [])
 
     def test_audit_rejects_suite_permission_union_mismatch(self):
         manifest_path = self.root / "peergos-guuu-suite" / "peergos-app.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest["permissions"].remove("EDIT_CHOSEN_FILE")
+        manifest["permissions"].remove("STORE_APP_DATA")
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
         diagnostics = permission_audit.audit_permissions(self.root)
         self.assertTrue(
-            any("peergos-guuu-suite" in item and "EDIT_CHOSEN_FILE" in item for item in diagnostics),
+            any("peergos-guuu-suite" in item and "STORE_APP_DATA" in item for item in diagnostics),
             diagnostics,
         )
+
+    def test_legacy_suite_audit_is_explicit_and_active_rejects_extra_permission(self):
+        manifest_path = self.root / "peergos-guuu-suite" / "peergos-app.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["permissions"].append("EDIT_CHOSEN_FILE")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        active = permission_audit.audit_permissions(self.root)
+        self.assertTrue(any("peergos-guuu-suite: EDIT_CHOSEN_FILE" in item for item in active), active)
+        self.assertEqual(permission_audit.audit_permissions(self.root, "legacy"), [])
 
     def test_audit_rejects_missing_direct_file_source_marker(self):
         kanban_source = self.root / "peergos-kanban" / "assets/js/app.js"

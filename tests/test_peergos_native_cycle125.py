@@ -65,7 +65,8 @@ class NativeCycle125Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "bundle"
             result = packager.build_bundle(ROOT, output)
-            self.assertEqual(result["module_count"], 8)
+            self.assertEqual(result["modules"], ["peergos-mediacenter", "peergos-comic-reader"])
+            self.assertEqual(result["module_count"], 2)
             app = output / "upload/peergos-guuu-suite/assets/modules"
             for module in result["modules"]:
                 with self.subTest(module=module):
