@@ -638,38 +638,6 @@ const syntheticWritableGrant = {
   granted: 1,
 };
 
-test('upload duty cycle pauses between acknowledged chunks by the computed idle time', async () => {
-  let monotonicNow = 0;
-  const sleeps = [];
-  let sleepBeforeSecondRequest = null;
-  const { queue, uploadCalls } = makeSyntheticUploadQueue({
-    limits: { uploadDutyCyclePercent: 30 },
-    options: {
-      chunkSize: 2,
-      now: () => monotonicNow,
-      sleep: async (durationMs) => {
-        sleeps.push(durationMs);
-        monotonicNow += durationMs;
-      },
-    },
-    fetchHandler: async (_url, _request, callNumber) => {
-      if (callNumber === 2) sleepBeforeSecondRequest = sleeps.reduce((total, duration) => total + duration, 0);
-      monotonicNow += 40;
-      return { ok: true, status: 201 };
-    },
-  });
-
-  queue.enqueue([syntheticVideoFile(4)]);
-  assert.equal(queue.getState().uploadDutyCyclePercent, 30);
-  await queue.start(syntheticWritableGrant);
-
-  assert.equal(uploadCalls.length, 2);
-  assert.ok(Math.abs(sleepBeforeSecondRequest - 93.33333333333334) < 1e-9,
-    '30% duty allows 93.33 ms idle after 40 ms of active transfer');
-  assert.ok(sleeps.length > 0, 'idle time should be split into cooperative waits');
-  assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
-});
-
 test('device hints set a conservative advisory upload-duty ceiling', () => {
   const mediaQueue = loadMediaUploadQueue();
   const ceiling = mediaQueue.deviceDutyCycleCeiling;
@@ -718,82 +686,6 @@ test('upload chunk ceilings adapt to advisory device hints and configured caps w
     'the queue respects the configured cap even with strong device hints');
 });
 
-test('event-loop lag halves only subsequent upload chunks down to 64 KiB', async () => {
-  let monotonicNow = 0;
-  let queue;
-  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
-    limits: { uploadChunkBytes: 1024 * 1024, uploadDutyCyclePercent: 30 },
-    options: {
-      now: () => monotonicNow,
-      sleep: async (requestedMs) => {
-        monotonicNow += requestedMs + 60;
-        if (queue.getItems()[0].offset > 0) void queue.pause();
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 100;
-      return { ok: true, status: 201 };
-    },
-  });
-  queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(2 * 1024 * 1024)]);
-
-  for (let block = 0; block < 5; block += 1) await queue.start(syntheticWritableGrant);
-
-  assert.deepEqual(uploadCalls.map((call) => call.body.size), [
-    1024 * 1024,
-    512 * 1024,
-    256 * 1024,
-    128 * 1024,
-    64 * 1024,
-  ], 'the already-sent block is unchanged and later blocks adapt after each slow wake');
-  assert.equal(queue.getState().lastEventLoopLagMs, 60);
-  assert.equal(queue.getState().chunkSize, 64 * 1024, 'repeated lag cannot reduce below 64 KiB');
-  assert.equal(queue.getState().chunkSizeCeiling, 1024 * 1024);
-});
-
-test('unknown device hints start conservatively and never recover above their ceiling', async () => {
-  let monotonicNow = 0;
-  let queue;
-  let slowWake = true;
-  let responsiveSleepMs = 0;
-  const { queue: createdQueue } = makeSyntheticUploadQueue({
-    navigator: null,
-    limits: { uploadDutyCyclePercent: 30 },
-    options: {
-      chunkSize: 1,
-      now: () => monotonicNow,
-      sleep: async (requestedMs) => {
-        monotonicNow += requestedMs + (slowWake ? 100 : 0);
-        if (slowWake) {
-          slowWake = false;
-          void queue.pause();
-          return;
-        }
-        responsiveSleepMs += requestedMs;
-        if (responsiveSleepMs >= 30_000) void queue.pause();
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 10_000;
-      return { ok: true, status: 201 };
-    },
-  });
-  queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(3)]);
-
-  assert.equal(queue.getState().deviceUploadDutyCycleCeilingPercent, 10);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 10);
-  await queue.start(syntheticWritableGrant);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 5);
-  assert.equal(queue.getState().uploadDutyCyclePercent, 30, 'the configured cap remains separate from the advisory device ceiling');
-
-  await queue.start(syntheticWritableGrant);
-  assert.ok(responsiveSleepMs >= 30_000, 'recovery requires the full responsive interval');
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 6);
-  assert.ok(queue.getState().effectiveUploadDutyCyclePercent <= 10, 'recovery must stay under the unknown-device ceiling');
-});
-
 test('configured upload duty ceiling defaults to 30% and clamps higher values for a capable synthetic device', () => {
   const defaultQueue = makeSyntheticUploadQueue();
   const oversizedConfigQueue = makeSyntheticUploadQueue({
@@ -809,300 +701,6 @@ test('configured upload duty ceiling defaults to 30% and clamps higher values fo
   assert.equal(oversizedConfigQueue.queue.getState().effectiveUploadDutyCyclePercent, 30);
   assert.equal(oversizedSettingQueue.queue.getState().uploadDutyCyclePercent, 30);
   assert.equal(oversizedSettingQueue.queue.getState().effectiveUploadDutyCyclePercent, 30);
-});
-
-test('a late wake recalculates the remaining idle time toward the reduced duty target in the same block', async () => {
-  let monotonicNow = 0;
-  let injectSlowWake = true;
-  const sleeps = [];
-  const stateSnapshots = [];
-  const { queue } = makeSyntheticUploadQueue({
-    limits: { uploadDutyCyclePercent: 30 },
-    options: {
-      chunkSize: 1,
-      now: () => monotonicNow,
-      onChange: (_items, state) => stateSnapshots.push(state),
-      sleep: async (requestedMs) => {
-        sleeps.push(requestedMs);
-        monotonicNow += requestedMs + (injectSlowWake ? 60 : 0);
-        injectSlowWake = false;
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 50;
-      return { ok: true, status: 201 };
-    },
-  });
-
-  queue.enqueue([syntheticVideoFile(1)]);
-  await queue.start(syntheticWritableGrant);
-
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15);
-  const reducedState = stateSnapshots.find((state) => state.lastDutyCycleAdjustmentPercent === -15);
-  assert.ok(reducedState);
-  assert.equal(reducedState.lastEventLoopLagMs, 60);
-  assert.ok(Math.abs(sleeps.reduce((total, durationMs) => total + durationMs, 0) - 223.33333333333334) < 1e-9,
-    'after 85 ms of rest, the new 283.33 ms target is recomputed at 15% duty');
-  assert.ok(sleeps.every((durationMs) => durationMs > 0 && durationMs <= 25));
-});
-
-test('severe event-loop lag quickly reduces upload duty to one percent across six synthetic wakes', async () => {
-  let monotonicNow = 0;
-  let queue;
-  let slowWakes = 0;
-  const { queue: createdQueue } = makeSyntheticUploadQueue({
-    limits: { uploadDutyCyclePercent: 30 },
-    options: {
-      chunkSize: 1,
-      now: () => monotonicNow,
-      sleep: async (requestedMs) => {
-        monotonicNow += requestedMs + 100;
-        slowWakes += 1;
-        void queue.pause();
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 50;
-      return { ok: true, status: 201 };
-    },
-  });
-  queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(8)]);
-
-  for (let wake = 0; wake < 6; wake += 1) {
-    await queue.start(syntheticWritableGrant);
-    const state = queue.getState();
-    assert.equal(state.lastEventLoopLagMs, 100);
-    assert.equal(queue.getItems()[0].offset, wake + 1, 'only confirmed chunks advance progress');
-  }
-
-  const throttled = queue.getState();
-  assert.equal(slowWakes, 6);
-  assert.equal(throttled.effectiveUploadDutyCyclePercent, 1);
-  assert.equal(throttled.lastDutyCycleAdjustmentPercent, -0.875);
-  assert.ok(throttled.effectiveUploadDutyCyclePercent <= throttled.uploadDutyCyclePercent);
-  assert.equal(queue.getItems()[0].status, 'paused');
-  assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
-});
-
-test('hidden-document timer throttling does not reduce upload duty or chunk size', async () => {
-  let monotonicNow = 0;
-  let queue;
-  const document = { hidden: true, visibilityState: 'hidden' };
-  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
-    document,
-    options: {
-      now: () => monotonicNow,
-      sleep: async (requestedMs) => {
-        monotonicNow += requestedMs + 1000;
-        void queue.pause();
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 50;
-      return { ok: true, status: 201 };
-    },
-  });
-  queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(2 * 1024 * 1024)]);
-
-  await queue.start(syntheticWritableGrant);
-
-  assert.equal(uploadCalls[0].body.size, 1024 * 1024);
-  assert.equal(queue.getItems()[0].offset, 1024 * 1024, 'only the acknowledged block advances progress');
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 30);
-  assert.equal(queue.getState().chunkSize, 1024 * 1024);
-  assert.equal(queue.getState().lastDutyCycleAdjustmentPercent, 0);
-});
-
-test('a timer wake that starts hidden and finishes visible is ignored by upload adaptation', async () => {
-  let monotonicNow = 0;
-  let queue;
-  const document = { hidden: true, visibilityState: 'hidden' };
-  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
-    document,
-    options: {
-      now: () => monotonicNow,
-      sleep: async (requestedMs) => {
-        monotonicNow += requestedMs + 1000;
-        document.hidden = false;
-        document.visibilityState = 'visible';
-        void queue.pause();
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 50;
-      return { ok: true, status: 201 };
-    },
-  });
-  queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(2 * 1024 * 1024)]);
-
-  await queue.start(syntheticWritableGrant);
-
-  assert.equal(uploadCalls[0].body.size, 1024 * 1024);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 30);
-  assert.equal(queue.getState().chunkSize, 1024 * 1024);
-  assert.equal(queue.getState().lastDutyCycleAdjustmentPercent, 0);
-});
-
-test('a timer wake that starts visible and finishes hidden is ignored by upload adaptation', async () => {
-  let monotonicNow = 0;
-  let queue;
-  const document = { hidden: false, visibilityState: 'visible' };
-  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
-    document,
-    options: {
-      now: () => monotonicNow,
-      sleep: async (requestedMs) => {
-        monotonicNow += requestedMs + 1000;
-        document.hidden = true;
-        document.visibilityState = 'hidden';
-        void queue.pause();
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 50;
-      return { ok: true, status: 201 };
-    },
-  });
-  queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(2 * 1024 * 1024)]);
-
-  await queue.start(syntheticWritableGrant);
-
-  assert.equal(uploadCalls[0].body.size, 1024 * 1024);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 30);
-  assert.equal(queue.getState().chunkSize, 1024 * 1024);
-  assert.equal(queue.getState().lastDutyCycleAdjustmentPercent, 0);
-});
-
-test('responsive timer sleeps while hidden do not count toward upload recovery', async () => {
-  let monotonicNow = 0;
-  let queue;
-  let hiddenSleepMs = 0;
-  let phase = 'visible-slow';
-  const document = { hidden: false, visibilityState: 'visible' };
-  const { queue: createdQueue } = makeSyntheticUploadQueue({
-    document,
-    options: {
-      now: () => monotonicNow,
-      sleep: async (requestedMs) => {
-        if (phase === 'visible-slow') {
-          monotonicNow += requestedMs + 100;
-          phase = 'hidden';
-          void queue.pause();
-          return;
-        }
-        if (phase === 'hidden') {
-          document.hidden = true;
-          document.visibilityState = 'hidden';
-          monotonicNow += requestedMs;
-          hiddenSleepMs += requestedMs;
-          if (hiddenSleepMs >= 30_000) void queue.pause();
-          return;
-        }
-        monotonicNow += requestedMs;
-        void queue.pause();
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 10_000;
-      return { ok: true, status: 201 };
-    },
-  });
-  queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(4 * 1024 * 1024)]);
-
-  await queue.start(syntheticWritableGrant);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15, 'a visible delayed wake still lowers the duty cycle');
-  assert.equal(queue.getState().chunkSize, 512 * 1024, 'a visible delayed wake still shrinks later chunks');
-
-  await queue.start(syntheticWritableGrant);
-  assert.ok(hiddenSleepMs >= 30_000, 'the hidden synthetic wait spans the recovery interval');
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15, 'hidden sleeps do not recover duty cycle');
-  assert.equal(queue.getState().chunkSize, 512 * 1024, 'hidden sleeps do not recover chunk size');
-
-  document.hidden = false;
-  document.visibilityState = 'visible';
-  phase = 'visible-responsive';
-  await queue.start(syntheticWritableGrant);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 15, 'a short visible recovery sample is still below the 30-second threshold');
-  assert.equal(queue.getState().chunkSize, 512 * 1024);
-});
-
-test('upload duty and chunk size recover only after 30000 ms of responsive timer sleep', async () => {
-  let monotonicNow = 0;
-  let queue;
-  let injectSlowWake = true;
-  let responsiveWakes = 0;
-  let responsiveSleepMs = 0;
-  const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
-    limits: { uploadChunkBytes: 256 * 1024, uploadDutyCyclePercent: 30 },
-    navigator: { deviceMemory: 2, hardwareConcurrency: 2 },
-    document: { hidden: false, visibilityState: 'visible' },
-    options: {
-      now: () => monotonicNow,
-      sleep: async (requestedMs) => {
-        const eventLoopLag = injectSlowWake ? 100 : 0;
-        monotonicNow += requestedMs + eventLoopLag;
-        if (injectSlowWake) {
-          injectSlowWake = false;
-          void queue.pause();
-          return;
-        }
-        responsiveWakes += 1;
-        responsiveSleepMs += requestedMs;
-        if (responsiveSleepMs >= 29_975) void queue.pause();
-      },
-    },
-    fetchHandler: async () => {
-      monotonicNow += 10_000;
-      return { ok: true, status: 201 };
-    },
-  });
-  queue = createdQueue;
-  queue.enqueue([syntheticVideoFile(1024 * 1024)]);
-
-  await queue.start(syntheticWritableGrant);
-  assert.equal(queue.getState().effectiveUploadDutyCyclePercent, 5);
-  assert.equal(queue.getState().chunkSize, 128 * 1024);
-
-  await queue.start(syntheticWritableGrant);
-  const beforeRecovery = queue.getState();
-  assert.equal(responsiveWakes, 1199);
-  assert.equal(responsiveSleepMs, 29_975);
-  assert.equal(beforeRecovery.effectiveUploadDutyCyclePercent, 5);
-  assert.equal(beforeRecovery.chunkSize, 128 * 1024, 'chunk recovery must wait for the full responsive interval');
-  assert.equal(beforeRecovery.lastDutyCycleAdjustmentPercent, -5);
-  assert.ok(monotonicNow >= 30_000, 'recovery must require a long synthetic pacing window');
-
-  await queue.start(syntheticWritableGrant);
-  const recovered = queue.getState();
-  assert.equal(responsiveWakes, 1200);
-  assert.equal(responsiveSleepMs, 30_000);
-  assert.equal(recovered.effectiveUploadDutyCyclePercent, 6);
-  assert.equal(recovered.chunkSize, 192 * 1024, 'a responsive interval restores one 64 KiB step');
-  assert.equal(recovered.chunkSizeCeiling, 256 * 1024, 'recovery never exceeds the initial advisory ceiling');
-  assert.equal(recovered.lastDutyCycleAdjustmentPercent, 1);
-  assert.deepEqual(uploadCalls.map((call) => call.body.size), [256 * 1024, 128 * 1024, 128 * 1024]);
-  assert.equal(queue.getItems()[0].status, 'paused');
-  assert.equal(queue.getItems()[0].progress, queue.getItems()[0].offset / queue.getItems()[0].size);
-});
-
-test('upload status describes timer lag as an indirect signal and disclaims global CPU measurement', () => {
-  const source = fs.readFileSync(path.join(appRoot, 'assets', 'js', 'app.js'), 'utf8');
-  assert.match(source, /bloc courant/);
-  assert.match(source, /plafond indicatif selon l’appareil\/configuration/);
-  assert.match(source, /cap technique absolu : 1 Mio/);
-  assert.match(source, /n’imposent aucune limite système de CPU ou de mémoire/);
-  assert.match(source, /retard de r[eé]veil des timers/i);
-  assert.match(source, /derni[eè]re mesure visible/i,
-    'the UI identifies the timer value as the last visible sample');
-  assert.match(source, /timers?.{0,120}(?:onglet|document)(?: est| reste| devient)? masqu[eé]/i,
-    'the UI explains that hidden-page timers are ignored by adaptation');
-  assert.match(source, /ne mesure pas l’usage CPU global/i);
-  assert.match(source, /ne garantit pas de vitesse de transfert/i);
 });
 
 test('upload chunks stay sequential and clamp configured chunk size to one MiB', async () => {
@@ -1143,6 +741,7 @@ test('pause during duty wait preserves confirmed progress and resume continues a
   let requestedPause = false;
   const { queue: createdQueue, uploadCalls } = makeSyntheticUploadQueue({
     options: {
+      onCheckpoint: (reason) => { if (reason === 'upload-attempt') monotonicNow += 5; },
       chunkSize: 2,
       uploadDutyCyclePercent: 30,
       now: () => monotonicNow,
@@ -1155,7 +754,7 @@ test('pause during duty wait preserves confirmed progress and resume continues a
       },
     },
     fetchHandler: async () => {
-      monotonicNow += 20;
+      monotonicNow += 0;
       return { ok: true, status: 201 };
     },
   });
@@ -4401,7 +4000,11 @@ function progressPersistenceElement() {
     hidden: true,
     disabled: false,
     dataset: {},
-    style: {},
+    style: {
+      setProperty(name, value) { this[name] = String(value); },
+      removeProperty(name) { const previous = this[name] || ''; delete this[name]; return previous; },
+      getPropertyValue(name) { return this[name] || ''; },
+    },
     classList: {
       add(value) { classes.add(value); },
       remove(value) { classes.delete(value); },
@@ -5192,7 +4795,11 @@ function catalogSaveTestElement(tagName = 'div', focusState = null) {
     tagName: String(tagName).toUpperCase(),
     children: [],
     dataset: {},
-    style: {},
+    style: {
+      setProperty(name, value) { this[name] = String(value); },
+      removeProperty(name) { const previous = this[name] || ''; delete this[name]; return previous; },
+      getPropertyValue(name) { return this[name] || ''; },
+    },
     hidden: false,
     disabled: false,
     className: '',
@@ -5254,6 +4861,13 @@ function catalogSaveTestElement(tagName = 'div', focusState = null) {
       text = '';
       this.children = [...nodes];
     },
+    insertBefore(node, before) {
+      const currentIndex = this.children.indexOf(node);
+      if (currentIndex >= 0) this.children.splice(currentIndex, 1);
+      const index = before ? this.children.indexOf(before) : -1;
+      if (index < 0) this.children.push(node);
+      else this.children.splice(index, 0, node);
+    },
     querySelectorAll() { return []; },
     remove() {},
   };
@@ -5295,6 +4909,7 @@ function loadCatalogSaveHarness(options = {}) {
     if (!elements.has(selector)) {
       const element = catalogSaveTestElement(selector.startsWith('#') ? 'div' : 'div', focusState);
       if (selector.startsWith('#')) element.id = selector.slice(1);
+      if (selector === '#player-stage') element.dataset.videoFit = 'contain';
       if (selector === '#catalog-save-warning') element.hidden = true;
       if (selector === '#retry-catalog-save') element.textContent = 'Réessayer la sauvegarde';
       if (selector === '#detail-back') {
@@ -5437,7 +5052,7 @@ function loadCatalogSaveHarness(options = {}) {
   ] : [];
   const instrumented = arrayOperationInstrumentation + source.replace(bootstrap, [
     ...renderHomeInstrumentation,
-    '  window.__catalogSaveTestHooks = { state, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, refreshGrants, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress, prepareProgressKeys, getProgressStorageKey };',
+    '  window.__catalogSaveTestHooks = { state, renderUploadQueue, loadCatalogCache, scanLibrary, saveCatalogSnapshot, retryCatalogSave, bindEvents, refreshGrants, renderHome, renderLibrary, openLibrary, openSearch, showDetails, openPlayer, setView, persistProgress, prepareProgressKeys, getProgressStorageKey };',
     bootstrap,
   ].join('\n'));
   const context = {
@@ -6319,4 +5934,175 @@ test('Media Center keeps the catalog snapshot and warning after a failed Retry P
   );
   assert.equal(harness.hooks.state.catalogSaveBlocked, true);
   assert.equal(harness.getScanCount(), 1, 'failed Retry still does not rescan');
+});
+
+test('video fit controls adapt to intrinsic dimensions, expose their state, and ignore invalid sizes', async () => {
+  const { harness, player } = await createPlaybackStartHarness();
+  const stage = harness.getElement('#player-stage');
+  const controls = harness.getElement('#player-fit-controls');
+  const contain = harness.getElement('#video-fit-contain');
+  const cover = harness.getElement('#video-fit-cover');
+  assert.equal(controls.hidden, false);
+  assert.equal(stage.dataset.mediaKind, 'video');
+  assert.equal(stage.dataset.videoFit, 'contain');
+  player.videoWidth = 1080;
+  player.videoHeight = 1920;
+  player.onloadedmetadata();
+  assert.equal(stage.style.getPropertyValue('--video-ratio'), String(1080 / 1920));
+  await cover.dispatch('click');
+  assert.equal(stage.dataset.videoFit, 'cover');
+  assert.equal(cover.getAttribute('aria-pressed'), 'true');
+  assert.equal(contain.getAttribute('aria-pressed'), 'false');
+  player.videoWidth = 1920;
+  player.videoHeight = 1080;
+  player.onresize();
+  assert.equal(stage.style.getPropertyValue('--video-ratio'), String(1920 / 1080));
+  player.videoWidth = 0;
+  player.videoHeight = 0;
+  player.onresize();
+  assert.equal(stage.style.getPropertyValue('--video-ratio'), String(1920 / 1080), 'invalid dimensions leave the last valid ratio');
+  await contain.dispatch('click');
+  assert.equal(stage.dataset.videoFit, 'contain');
+  assert.equal(contain.getAttribute('aria-pressed'), 'true');
+  assert.equal(cover.getAttribute('aria-pressed'), 'false');
+});
+
+test('audio hides video fit controls and clears the previous video ratio', async () => {
+  const { harness } = await createPlaybackStartHarness({ type: 'music' });
+  assert.equal(harness.getElement('#player-fit-controls').hidden, true);
+  assert.equal(harness.getElement('#player-stage').dataset.mediaKind, 'audio');
+  assert.equal(harness.getElement('#player-stage').style.getPropertyValue('--video-ratio'), '');
+});
+
+test('video fit layout provides an accessible group and preserves aspect ratio within the viewport', () => {
+  const group = pageElementOpeningTag('player-fit-controls');
+  assert.equal(pageElementAttribute(group, 'role'), 'group');
+  assert.ok(pageElementAttribute(group, 'aria-label'));
+  for (const id of ['video-fit-contain', 'video-fit-cover']) {
+    const button = pageElementOpeningTag(id);
+    assert.match(button, /^<button\b/i);
+    assert.equal(pageElementAttribute(button, 'type'), 'button');
+    assert.match(pageElementAttribute(button, 'aria-pressed'), /^(true|false)$/);
+  }
+  const css = fs.readFileSync(path.join(appRoot, 'assets/css/app.css'), 'utf8');
+  assert.match(css, /aspect-ratio:\s*var\(--video-ratio/);
+  assert.match(css, /object-fit:\s*contain/);
+  assert.match(css, /\[data-video-fit=["']?cover["']?\]\s+video\s*\{[^}]*object-fit:\s*cover/);
+  assert.match(css, /75vh/);
+});
+
+test('upload pacing subtracts network wait and bounds the remaining cooperative yield', async () => {
+  for (const [networkMs, expectedWait] of [[0, 25], [5, 23], [40, 0], [1000, 0]]) {
+    let clock = 0;
+    const waits = [];
+    const { queue, uploadCalls } = makeSyntheticUploadQueue({
+      options: {
+        chunkSize: 2,
+        now: () => clock,
+        onCheckpoint: (reason) => { if (reason === 'upload-attempt') clock += 12; },
+        sleep: async (ms) => { waits.push(ms); clock += ms; },
+      },
+      fetchHandler: async () => { clock += networkMs; return { ok: true, status: 201 }; },
+    });
+    queue.enqueue([syntheticVideoFile(4)]);
+    await queue.start(syntheticWritableGrant);
+    assert.deepEqual(waits, expectedWait ? [expectedWait] : [], 'network time reduces the capped wait');
+    assert.equal(uploadCalls.length, 2);
+    assert.equal(queue.getItems()[0].status, 'done');
+  }
+});
+
+test('visible and hidden timer delays remain diagnostic without reducing upload limits', async () => {
+  for (const [beforeHidden, afterHidden] of [[false, false], [true, false], [false, true], [true, true]]) {
+    let clock = 0;
+    const document = { hidden: beforeHidden, visibilityState: beforeHidden ? 'hidden' : 'visible' };
+    const waits = [];
+    const { queue, uploadCalls } = makeSyntheticUploadQueue({
+      document,
+      options: {
+        chunkSize: 2,
+        now: () => clock,
+        onCheckpoint: (reason) => { if (reason === 'upload-attempt') clock += 5; },
+        sleep: async (ms) => {
+          waits.push(ms);
+          clock += ms + 100;
+          document.hidden = afterHidden;
+          document.visibilityState = afterHidden ? 'hidden' : 'visible';
+        },
+      },
+    });
+    const initial = queue.getState();
+    queue.enqueue([syntheticVideoFile(6)]);
+    await queue.start(syntheticWritableGrant);
+    const final = queue.getState();
+    assert.equal(waits.length, 2);
+    assert.ok(waits.every((ms) => ms > 0 && ms <= 25));
+    assert.deepEqual(uploadCalls.map((call) => call.body.size), [2, 2, 2]);
+    assert.equal(final.chunkSize, initial.chunkSize);
+    assert.equal(final.effectiveUploadDutyCyclePercent, initial.effectiveUploadDutyCyclePercent);
+    assert.equal(final.lastEventLoopLagMs, afterHidden ? 0 : 100, "only visible-to-visible samples are retained");
+  }
+});
+
+test('upload copy explains the bounded cooperative wait without promising a CPU quota', () => {
+  const html = fs.readFileSync(path.join(appRoot, 'assets/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(appRoot, 'assets/js/app.js'), 'utf8');
+  const intro = html.match(/<p class="upload-intro">([\s\S]*?)<\/p>/)?.[1] || '';
+  assert.match(intro, /temps passé à attendre le réseau est déduit/i);
+  assert.match(intro, /25 ms/);
+  assert.match(app, /temps réseau déjà écoulé est déduit/i);
+  assert.match(app, /ne constitue pas un quota CPU/i);
+  assert.match(app, /retards de timers ne réduisent pas la taille des blocs/i);
+});
+
+test('upload panel stays on Home while active work remains reachable from other views', async () => {
+  const harness = loadCatalogSaveHarness({ playerControls: true });
+  const panel = harness.getElement('#upload-panel');
+  const activity = harness.getElement('#upload-activity');
+  harness.hooks.bindEvents();
+  for (const view of ['library', 'details', 'player']) {
+    harness.hooks.setView(view);
+    assert.equal(panel.hidden, true, view + ': upload controls must not precede the view');
+    assert.equal(activity.hidden, true, view + ': no activity indicator for an empty queue');
+  }
+  harness.hooks.state.uploadHasWork = true;
+  harness.hooks.setView('player');
+  assert.equal(activity.hidden, false);
+  assert.match(harness.getElement('#upload-activity-status').textContent, /attendent/i);
+  harness.hooks.state.uploadRunning = true;
+  harness.hooks.setView('library');
+  assert.equal(activity.hidden, false);
+  assert.match(harness.getElement('#upload-activity-status').textContent, /en cours/i);
+  await harness.getElement('#upload-activity-open').dispatch('click');
+  assert.equal(harness.hooks.state.activeView, 'home');
+  assert.equal(panel.hidden, false);
+  assert.equal(activity.hidden, true);
+  assert.equal(harness.document.activeElement, harness.getElement('#upload-title'), 'return action focuses the upload heading');
+});
+
+test('upload activity follows queue changes while playback remains visible', () => {
+  const harness = loadCatalogSaveHarness();
+  const { hooks } = harness;
+  let items = [{ id: 'one', relativePath: 'Film.mp4', size: 10, offset: 0, status: 'queued' }];
+  let running = false;
+  hooks.state.uploadQueue = {
+    getItems: () => items,
+    getState: () => ({
+      running, maxFiles: 1000, maxBytes: 1024, chunkSize: 1024, chunkSizeCeiling: 1024,
+      effectiveUploadDutyCyclePercent: 30, crossTabLockAvailable: true,
+    }),
+  };
+  hooks.setView('player');
+  hooks.renderUploadQueue();
+  assert.equal(harness.getElement('#upload-panel').hidden, true);
+  assert.equal(harness.getElement('#upload-activity').hidden, false, 'queued work is discoverable');
+  running = true;
+  items = [{ ...items[0], status: 'uploading', offset: 5 }];
+  hooks.renderUploadQueue();
+  assert.match(harness.getElement('#upload-activity-status').textContent, /en cours/i);
+  running = false;
+  items = [{ ...items[0], status: 'done', offset: 10 }];
+  hooks.renderUploadQueue();
+  assert.equal(harness.getElement('#upload-activity').hidden, true, 'completed work clears the indicator');
+  assert.equal(hooks.state.activeView, 'player', 'queue updates do not navigate away from playback');
 });
