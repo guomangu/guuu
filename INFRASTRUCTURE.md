@@ -342,13 +342,17 @@ podman exec <conteneur-peergos> sh -c 'cat /sys/fs/cgroup/memory.max /sys/fs/cgr
 Si ces fichiers sont absents, indiquent `max`, `memory.swap.max` n’est pas `0`
 ou leur valeur ne correspond pas au budget/controller reporté, arrêter
 Peergos et refuser le test média jusqu’à ce que le runtime applique les
-limites. Le réglage JVM utilise `JAVA_TOOL_OPTIONS`. Le runner dérive `-Xmx` à
-la moitié du hard budget mémoire de démarrage (arrondi vers le bas au Mio),
-plafonné par la valeur maximale demandée dans `.env.example`. `-Xms` est aussi
-abaissé pour les petits heaps. Dans le scénario synthétique à 1845 MiB
+limites. Le réglage JVM utilise `JAVA_TOOL_OPTIONS`. Le runner borne `-Xmx`
+par le minimum du plafond configuré, de la moitié de `memory.max` et de
+75 % du `memory.high` initial, arrondi vers le bas au Mio. Il refuse un heap
+inférieur à 64 Mio. `-Xms` est borné par la valeur configurée et le quart de
+`-Xmx`, arrondi au Mio. `ActiveProcessorCount` est borné par la valeur
+configurée et le quota CPU arrondi vers le bas, avec un minimum de 1. Dans le
+scénario synthétique à 1845 MiB
 `MemAvailable`, le hard calculé à 30 % est `memory.max=553 MiB`, tandis que le
 palier swap host de 15 % donne un `memory.high` initial de 276 MiB; le runner
-calcule `Xmx=276 MiB` (la moitié du hard) et au moins un processeur Java. Le
+calcule un plafond de heap de 207 MiB avant application du plafond configuré
+et au moins un processeur Java. Le
 readback `memory.swap.max=0` reste exigé. La mémoire restante hors heap est une
 marge arithmétique, pas une mesure de RSS ni une garantie de mémoire suffisante.
 Metaspace, piles de threads, buffers directs, bibliothèques natives et autres
@@ -373,6 +377,14 @@ S3 doivent alors être vérifiées avant toute reprise, jamais supprimées
 automatiquement. Contrôler
 les mesures et les readbacks cgroup avant un essai média. `JAVA_TOOL_OPTIONS`
 est visible dans la configuration du conteneur; ne jamais y placer de secret.
+
+Le profil compact de reprise peut être demandé dans la configuration privée
+avec `JAVA_TOOL_OPTIONS=-Xms48m -Xmx192m -XX:ActiveProcessorCount=2`.
+Le runner peut abaisser ces valeurs selon les budgets calculés. Cette demande
+ne garantit ni la mémoire totale du processus ni la stabilité du service.
+Ne pas modifier la configuration de production ou relancer un transfert pour
+reproduire le profil. Pour vérifier le calcul sans runtime, lancer les tests
+hermétiques avec `python3 -B tools/run_validation.py`.
 
 Les valeurs de `.env` peuvent remplacer temporairement celles du fichier lors
 de l’appel à Compose. Le plafond de ressources s’applique uniquement au
