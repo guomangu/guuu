@@ -36,7 +36,7 @@ test('the sidebar renders eight independent native rows and no GUUU menu or moda
   assert.match(menu, /@click="\$emit\('open-guuu-module', module\.id\)"/);
   assert.doesNotMatch(menu, /<(?:details|summary|select|dialog)\b/i);
   assert.match(menu, /modules: suite\.modules/);
-  assert.match(app, /<AppSandbox\s+v-if="guuuSidebarOpen[^"]*"[^>]*:inline="true"/);
+  assert.match(app, /<template v-if="guuuSidebarOpen && isLoggedIn">[\s\S]*?<AppSandbox\s+[^>]*:inline="true"/);
   assert.match(app, /<transition v-else name="fade"/);
   assert.match(sandbox, /:role="inline \? undefined : 'dialog'"/);
   assert.match(sandbox, /'pg-viewer__mask': !inline/);
@@ -210,4 +210,30 @@ test('native navigation selection is suppressed while GUUU owns the main view', 
   assert.equal(current.call(ctx), false, 'Drive must not remain selected while GUUU is active');
   ctx.beforeNavigate = null;
   assert.equal(current.call(ctx), true, 'Drive can be selected again after leaving GUUU');
+});
+
+test('mobile GUUU view exposes an accessible sidebar trigger above its content', () => {
+  const view = /<template v-if="guuuSidebarOpen && isLoggedIn">([\s\S]*?)<\/template>/.exec(app);
+  assert.ok(view, 'missing inline GUUU view');
+  const header = /<header class="guuu-mobile-header">([\s\S]*?)<\/header>\s*<AppSandbox\b/.exec(view[1]);
+  assert.ok(header, 'menu header must precede the inline sandbox in normal flow');
+  const button = /<AppButton\b([\s\S]*?)\/>/.exec(header[1]);
+  assert.ok(button, 'missing mobile menu button');
+  assert.match(button[1], /aria-label="Open menu"/);
+  assert.match(button[1], /:aria-expanded="isSidebarOpen"/);
+  const click = /@click="([^"]+)"/.exec(button[1]);
+  assert.ok(click, 'missing click handler');
+  const commits = [];
+  const store = {commit(name) { commits.push(name); }};
+  vm.runInNewContext(click[1], {$store: store});
+  assert.deepEqual(commits, ['TOGGLE_SIDEBAR']);
+
+  assert.match(app, /\.guuu-mobile-header\s*\{\s*display:\s*none\s*;/);
+  const mobile = /@media screen and \(max-width: 1024px\)\s*\{\s*\.guuu-mobile-header\s*\{([^}]*)\}\s*section\.content\s+\.guuu-inline\s*\{([^}]*)\}/.exec(app);
+  assert.ok(mobile, 'missing mobile breakpoint and reserved content height');
+  assert.match(mobile[1], /display:\s*flex\s*;/);
+  assert.match(mobile[1], /height:\s*64px\s*;/);
+  assert.doesNotMatch(mobile[1], /position:\s*(?:absolute|fixed)\s*;/);
+  assert.match(mobile[2], /height:\s*calc\(100dvh\s*-\s*64px\)\s*;/);
+  assert.match(sandbox, /class="guuu-inline__body"|guuu-inline__body/);
 });
