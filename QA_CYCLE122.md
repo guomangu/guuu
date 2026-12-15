@@ -22,6 +22,18 @@ Le contrôleur conserve les limites de mémoire et CPU. Le superviseur exécuté
 depuis l’état local a une copie identique dans `tools/run_peergos_release.py`.
 Ne jamais démarrer simultanément les deux conteneurs sur le même volume.
 
+## Route API publique à corriger
+
+Le GET de lecture `/api/v0/blockstore/props` répond 200 sur `guuu.fr` et
+404 sur `api.guuu.fr`, avec TLS valide pour les deux. Dans le conteneur, le
+même GET répond 200 avec `Host: guuu.fr` et 404 avec `Host: api.guuu.fr`.
+Cela indique une incompatibilité possible de l’en-tête transmis par le proxy
+ou de la sélection de sa règle. La configuration effective de Zoraxy n’a pas
+été inspectée. Vérifier la priorité de la règle explicite `api.guuu.fr`, son
+backend HTTP `10.8.0.4:3333` et l’en-tête `Host: guuu.fr` transmis à Peergos.
+Les sous-domaines d’isolation doivent conserver leur Host original. Refaire le
+GET public après correction et vérifier le routage dans les journaux du VPS.
+
 ## Vérification dans BrowserOS Neo
 
 Sur `https://guuu.fr`, le navigateur a confirmé un contexte sécurisé et isolé.
