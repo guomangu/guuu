@@ -15,6 +15,41 @@ const PODCASTER = 'peergos-podcaster';
 const COMIC_READER = 'peergos-comic-reader';
 const WIKI = 'peergos-wiki';
 
+test('suite themes honor Peergos settings and system preference', () => {
+  assert.equal(moduleMap.resolveTheme('dark-mode', false), 'dark');
+  assert.equal(moduleMap.resolveTheme('', true), 'light');
+  assert.equal(moduleMap.resolveTheme('light-mode', true), 'light');
+  assert.equal(moduleMap.resolveTheme(null, true), 'dark');
+  assert.equal(moduleMap.resolveTheme(null, false), 'light');
+  const lightRoute = moduleMap.routeContext('?theme=');
+  const lightUrl = new URL(moduleMap.moduleUrl(PDF_STUDIO, moduleMap.contextForModule(PDF_STUDIO, lightRoute), 'https://suite.example.test/'));
+  assert.equal(lightUrl.searchParams.has('theme'), true);
+  assert.equal(lightUrl.searchParams.get('theme'), '');
+});
+
+test('shell theme tokens provide accessible text and focus contrast', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/css/app.css'), 'utf8');
+  const tokens = (rule) => Object.fromEntries([...rule.matchAll(/--([\w-]+):\s*(#[\da-f]{6});/gi)].map((match) => [match[1], match[2]]));
+  const dark = tokens(css.match(/:root\s*\{([^}]+)\}/)[1]);
+  const light = tokens(css.match(/:root\[data-theme="light"\]\s*\{([^}]+)\}/)[1]);
+  const luminance = (hex) => {
+    const rgb = hex.slice(1).match(/../g).map((part) => parseInt(part, 16) / 255)
+      .map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+    return .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
+  };
+  const contrast = (a, b) => {
+    const values = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (values[0] + .05) / (values[1] + .05);
+  };
+  for (const theme of [dark, light]) {
+    for (const foreground of ['text', 'muted', 'accent', 'focus']) {
+      assert.ok(contrast(theme[foreground], theme.surface) >= 4.5, `${foreground} on ${theme.surface}`);
+    }
+  }
+  assert.match(css, /button:focus-visible, a:focus-visible, iframe:focus-visible/);
+  assert.match(css, /\[data-theme="light"\] \.navigation-confirm/);
+});
+
 test('browser factory resolves its own base and rejects external module origins', () => {
   const sandbox = {
     URL, URLSearchParams,
@@ -182,15 +217,18 @@ test('landing shell renders all eight tool cards to match navigation and count',
   }
 
   const elements = new Map();
+  let onPreferenceChange;
+  const preference = { matches: false, addEventListener(type, callback) { if (type === 'change') onPreferenceChange = callback; } };
   const document = {
     baseURI: 'https://suite.example.test/',
+    documentElement: { dataset: {} },
     querySelector(selector) {
       if (!elements.has(selector)) elements.set(selector, new FakeElement());
       return elements.get(selector);
     },
     createElement(tag) { return new FakeElement(tag); },
   };
-  const window = { GUUUModules: moduleMap, location: { search: '' }, confirm: () => false };
+  const window = { GUUUModules: moduleMap, location: { search: '' }, confirm: () => false, matchMedia: () => preference };
   const source = fs.readFileSync(path.join(repoRoot, 'peergos-guuu-suite/assets/js/app.js'), 'utf8');
   vm.runInNewContext(source, { window, document, URL, URLSearchParams });
 
@@ -199,6 +237,10 @@ test('landing shell renders all eight tool cards to match navigation and count',
   assert.deepEqual(cards.map((card) => card.dataset.moduleId).sort(), moduleMap.modules.map((entry) => entry.id).sort());
   assert.equal(elements.get('#tool-count').textContent, '8 outils');
   assert.equal(elements.get('#module-nav').children.length, 8);
+  assert.equal(document.documentElement.dataset.theme, 'light');
+  preference.matches = true;
+  onPreferenceChange();
+  assert.equal(document.documentElement.dataset.theme, 'dark');
 });
 
 test('file extensions shared by modules present an explicit chooser', () => {

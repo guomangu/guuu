@@ -18,6 +18,17 @@
   const confirmCancel = $('#navigation-cancel');
   const confirmAccept = $('#navigation-accept');
   const route = { ...api.routeContext(window.location.search) };
+  const colorPreference = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function applyTheme() {
+    if (document.documentElement && document.documentElement.dataset) {
+      document.documentElement.dataset.theme = api.resolveTheme(route.theme, Boolean(colorPreference && colorPreference.matches));
+    }
+  }
+  applyTheme();
+  if (route.theme === null && colorPreference) {
+    if (typeof colorPreference.addEventListener === 'function') colorPreference.addEventListener('change', applyTheme);
+    else if (typeof colorPreference.addListener === 'function') colorPreference.addListener(applyTheme);
+  }
   let activeModule = null;
   let pendingModule = null;
   let frameLoaded = false;
