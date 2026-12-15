@@ -17,6 +17,10 @@
   const confirmDialog = $('#navigation-confirm');
   const confirmCancel = $('#navigation-cancel');
   const confirmAccept = $('#navigation-accept');
+  const requestedModule = api.requestedModule(window.location.search);
+  const nativeMode = Boolean(requestedModule && new URLSearchParams(window.location.search).get('native') === '1'
+    && window.parent && window.parent !== window);
+  if (nativeMode) document.documentElement.dataset.nativeSuite = 'true';
   const route = { ...api.routeContext(window.location.search) };
   const launchRoute = { ...route };
   const colorPreference = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
@@ -276,6 +280,7 @@
       $('#module-error').hidden = false;
       frame.hidden = true;
       announce('Le document du module est introuvable ou ne respecte pas l’origine locale de la suite. Vous pouvez réessayer.');
+      notifyNativeModule(activeModule);
     }
     pendingModule = null;
   });
@@ -315,7 +320,15 @@
       if (!window.parent || window.parent === window || !window.location.origin || window.location.origin === 'null'
         || event.source !== window.parent || event.origin !== window.location.origin) return;
       const message = event.data;
-      if (!message || typeof message !== 'object' || message.type !== 'guuu-navigate' || typeof message.module !== 'string' || !findModule(message.module)) return;
+      if (!message || typeof message !== 'object') return;
+      if (message.type === 'guuu-exit' && nativeMode) {
+        let allowed = false;
+        try { allowed = await authorizedChange(null, () => {}); }
+        catch { announce('Le module ne peut pas être quitté en sécurité.'); }
+        window.parent.postMessage({ type: 'guuu-exit-result', allowed: Boolean(allowed) }, window.location.origin);
+        return;
+      }
+      if (message.type !== 'guuu-navigate' || typeof message.module !== 'string' || !findModule(message.module)) return;
       // Reuse the same confirmation, upload wait and dirty-editor guards as
       // local navigation. A canceled request restores the wrapper's selection.
       const allowed = await openModule(message.module);
@@ -327,7 +340,6 @@
   renderLaunchContext();
   // A native menu selection uses the same guarded entry point as the shell
   // navigation. Invalid IDs and invalid launch paths stay on the safe view.
-  const requestedModule = api.requestedModule(window.location.search);
   if (requestedModule && route.contextKind !== 'invalid') openModule(requestedModule);
   else notifyNativeModule('');
 })();
