@@ -1,6 +1,6 @@
 # Roadmap Autonome — guuu
 
-_Dernière mise à jour : 2026-12-15T01:37:47+01:00_
+_Dernière mise à jour : 2026-12-15T01:43:24+01:00_
 
 - [x] **Phase 1 — Socle, sécurité et infrastructure reproductible** (`DONE` — 2026-12-11T17:43:19+01:00)
   - Intégré dans main : docker-compose.yml, Caddyfile, .env.example, .gitignore, INFRASTRUCTURE.md et QA_PHASE1.md. QA rapporte que les validations YAML, variables d’environnement et git diff --check passent. Docker/Caddy ne sont pas installés et aucun domaine ni identifiant S3 n’est provisionné; les vérifications réelles TLS/S3 et le déploiement restent hors de ce jalon.
@@ -260,5 +260,5 @@ Résultat : framework racine corrigé et commité (845be9d) : service systemd ut
   - Suite native unique intégrée dans main : huit modules, permissions minimales, chemins fichier/dossier choisis explicitement, pgi validé, navigation protégée et thèmes clair/sombre. Packager reproductible, guide et bundle autonome hors dépôt. Validation locale 8/8 suites, syntaxe JS et diff-check ; BrowserOS sur un seul onglet synthétique : huit modules ouverts, clavier, dialogues, thèmes, PDF, Agenda, dossiers Wiki/Podcaster et choix média vérifiés. Préview loopback 18889 avec API fictive. Aucune installation, migration, modification S3 ou action sur le transfert réel ; validation sur Peergos, grants, CSP, codecs et upload à effectuer après fin du transfert et stabilité.
 - [-] **Cycle 114 — Installation et validation sur guuu.fr** (`BLOCKED` — 2026-12-15T01:26:56+01:00)
   - Suite du cycle 113 prête et validée localement. Peergos redémarré avec les limites vérifiées ; S3 HEAD authentifié HTTP 200. Les accès publics guuu.fr et api.guuu.fr expirent ou retournent 521 ; les ports VPN ne sont pas joignables depuis cet environnement malgré les écouteurs. Reprendre dès que le VPS confirme un GET HTTP fonctionnel vers 10.8.0.4:8888 et :3333 et que les domaines répondent ; vérifier ensuite connexion du compte, installation du dossier de la suite et persistance via Peergos/S3. Aucun fichier utilisateur modifié.
-- [ ] **Cycle 115 — Fiabiliser le contrôleur sous pression mémoire** (`IN_PROGRESS` — 2026-12-15T01:37:47+01:00)
-  - Le démarrage contrôlé a répondu temporairement, puis le conteneur compact s’est arrêté (143) et le contrôleur a signalé un échec de commande Podman. Diagnostiquer les délais de contrôle et limiter les mises à jour coûteuses, tout en conservant la vérification des limites strictes et l’arrêt en cas de perte de contrôle. Ajouter des régressions hermétiques et documenter le profil JVM de reprise.
+- [x] **Cycle 115 — Fiabiliser le contrôleur sous pression mémoire** (`DONE` — 2026-12-15T01:43:24+01:00)
+  - Corrections intégrées : réserve JVM, CPU quantifié et hausses différées, retry borné des lectures, O_NONBLOCK pour memory.high avec readback. 117 tests ciblés et 8/8 suites passent. Cause exacte de l’arrêt antérieur inconnue ; validation runtime et installation restent distinctes.
